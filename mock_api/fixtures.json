@@ -1,0 +1,15 @@
+{
+  "users": {
+    "alice": { "user_id": 1, "username": "alice", "password": "alice123" },
+    "bob": { "user_id": 2, "username": "bob", "password": "bob123" }
+  },
+  "wrong_password": "wrong-pass",
+  "invalid_token": "invalid-token",
+  "orders": {
+    "alice_paid": 1001,
+    "alice_shipped": 1002,
+    "bob_paid": 1003,
+    "alice_cancelled": 1004,
+    "not_exist": 9999
+  }
+}

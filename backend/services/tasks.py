@@ -1,0 +1,221 @@
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from backend.config import Settings, get_settings
+from backend.database.models import (
+    DefectRecord,
+    Document,
+    Execution,
+    Requirement,
+    Task,
+    TaskEvent,
+    TestCaseRecord,
+)
+from backend.database.session import session_scope
+from backend.schemas.task import TaskCreate
+from backend.services.events import serialize_event
+
+
+def _iso(value: datetime | None) -> str | None:
+    return value.isoformat() + "Z" if value else None
+
+
+def create_task(payload: TaskCreate, settings: Settings | None = None) -> dict[str, Any]:
+    settings = settings or get_settings()
+    with session_scope() as session:
+        requirement_text = (payload.requirement_text or "").strip()
+        if payload.document_id is not None:
+            document = session.get(Document, payload.document_id)
+            if document is None:
+                raise ValueError(f"document {payload.document_id} not found")
+            requirement_text = document.text.strip()
+        if not requirement_text:
+            raise ValueError("需求文本不能为空")
+
+        task = Task(
+            id=str(uuid.uuid4()),
+            title=payload.title.strip(),
+            document_id=payload.document_id,
+            requirement_text=requirement_text,
+            target_base_url=(payload.target_base_url or settings.mock_api_base_url).rstrip("/"),
+            auto_approve=payload.auto_approve,
+            status="created",
+        )
+        session.add(task)
+        session.flush()
+        return serialize_task(task)
+
+
+def serialize_task(task: Task) -> dict[str, Any]:
+    return {
+        "id": task.id,
+        "title": task.title,
+        "status": task.status,
+        "current_node": task.current_node,
+        "requirement_text": task.requirement_text,
+        "target_base_url": task.target_base_url,
+        "auto_approve": task.auto_approve,
+        "error": task.error,
+        "report_path": task.report_path,
+        "token_in": task.token_in or 0,
+        "token_out": task.token_out or 0,
+        "document_id": task.document_id,
+        "created_at": _iso(task.created_at),
+        "updated_at": _iso(task.updated_at),
+        "finished_at": _iso(task.finished_at),
+    }
+
+
+def get_task(task_id: str) -> dict[str, Any] | None:
+    with session_scope() as session:
+        task = session.get(Task, task_id)
+        if task is None:
+            return None
+        data = serialize_task(task)
+        data["stats"] = _stats(session, task_id)
+        events = session.scalars(
+            select(TaskEvent).where(TaskEvent.task_id == task_id).order_by(TaskEvent.seq.desc()).limit(12)
+        ).all()
+        data["recent_events"] = [serialize_event(e) for e in reversed(events)]
+        return data
+
+
+def _stats(session: Session, task_id: str) -> dict[str, Any]:
+    cases_total = session.scalar(select(func.count()).select_from(TestCaseRecord).where(TestCaseRecord.task_id == task_id)) or 0
+    cases_approved = session.scalar(
+        select(func.count()).select_from(TestCaseRecord).where(
+            TestCaseRecord.task_id == task_id, TestCaseRecord.status == "approved"
+        )
+    ) or 0
+    rows = session.execute(
+        select(Execution.status, func.count()).where(Execution.task_id == task_id).group_by(Execution.status)
+    ).all()
+    execution_counts = {status: int(count) for status, count in rows}
+    total = sum(execution_counts.values())
+    passed = execution_counts.get("passed", 0)
+    defects = session.scalar(select(func.count()).select_from(DefectRecord).where(DefectRecord.task_id == task_id)) or 0
+    return {
+        "cases_total": int(cases_total),
+        "cases_approved": int(cases_approved),
+        "executed": int(total),
+        "passed": int(passed),
+        "failed": int(execution_counts.get("failed", 0)),
+        "error": int(execution_counts.get("error", 0)),
+        "pass_rate": round(passed / total, 4) if total else None,
+        "defects": int(defects),
+    }
+
+
+def list_tasks(limit: int = 20, offset: int = 0) -> dict[str, Any]:
+    with session_scope() as session:
+        total = session.scalar(select(func.count()).select_from(Task)) or 0
+        tasks = session.scalars(
+            select(Task).order_by(Task.created_at.desc()).limit(limit).offset(offset)
+        ).all()
+        return {
+            "items": [
+                {
+                    "id": t.id,
+                    "title": t.title,
+                    "status": t.status,
+                    "current_node": t.current_node,
+                    "created_at": _iso(t.created_at),
+                    "updated_at": _iso(t.updated_at),
+                }
+                for t in tasks
+            ],
+            "total": int(total),
+        }
+
+
+def list_events(task_id: str, after_seq: int = 0) -> list[dict[str, Any]]:
+    with session_scope() as session:
+        events = session.scalars(
+            select(TaskEvent).where(TaskEvent.task_id == task_id, TaskEvent.seq > after_seq).order_by(TaskEvent.seq)
+        ).all()
+        return [serialize_event(e) for e in events]
+
+
+def list_requirements(task_id: str) -> list[dict[str, Any]]:
+    with session_scope() as session:
+        rows = session.scalars(select(Requirement).where(Requirement.task_id == task_id).order_by(Requirement.id)).all()
+        return [
+            {
+                "req_key": r.req_key,
+                "title": r.title,
+                "description": r.description,
+                "priority": r.priority,
+                "rules": r.rules_json or [],
+                "acceptance_criteria": r.acceptance_json or [],
+                "ambiguities": r.ambiguities_json or [],
+            }
+            for r in rows
+        ]
+
+
+def list_cases(task_id: str) -> list[dict[str, Any]]:
+    with session_scope() as session:
+        rows = session.scalars(
+            select(TestCaseRecord).where(TestCaseRecord.task_id == task_id).order_by(TestCaseRecord.id)
+        ).all()
+        return [
+            {
+                "id": c.id,
+                "case_key": c.case_key,
+                "task_id": c.task_id,
+                "title": c.title,
+                "requirement_ids": c.requirement_ids_json or [],
+                "category": c.category,
+                "priority": c.priority,
+                "request": c.request_json or {},
+                "expected": c.expected_json or {},
+                "rationale": c.rationale,
+                "knowledge_refs": c.knowledge_refs_json or [],
+                "status": c.status,
+            }
+            for c in rows
+        ]
+
+
+def list_results(task_id: str) -> dict[str, Any]:
+    with session_scope() as session:
+        executions = session.scalars(
+            select(Execution).where(Execution.task_id == task_id).order_by(Execution.id)
+        ).all()
+        defects = session.scalars(
+            select(DefectRecord).where(DefectRecord.task_id == task_id).order_by(DefectRecord.id)
+        ).all()
+        return {
+            "executions": [
+                {
+                    "id": e.id,
+                    "case_key": e.case_key,
+                    "status": e.status,
+                    "http_status": e.http_status,
+                    "duration_ms": e.duration_ms,
+                    "response_excerpt": e.response_excerpt,
+                    "assertion_message": e.assertion_message,
+                }
+                for e in executions
+            ],
+            "defects": [
+                {
+                    "id": d.id,
+                    "case_key": d.case_key,
+                    "category": d.category,
+                    "severity": d.severity,
+                    "title": d.title,
+                    "evidence": d.evidence_json or {},
+                    "root_cause": d.root_cause,
+                    "suggestion": d.suggestion,
+                    "confidence": d.confidence,
+                }
+                for d in defects
+            ],
+        }

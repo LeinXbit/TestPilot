@@ -1,0 +1,56 @@
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+TaskStatus = Literal["created", "running", "waiting_review", "completed", "failed"]
+
+
+class TaskCreate(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    title: str = Field(min_length=1, max_length=200)
+    document_id: int | None = None
+    requirement_text: str | None = None
+    target_base_url: str | None = None
+    auto_approve: bool = False
+
+    @model_validator(mode="after")
+    def _need_source(self) -> "TaskCreate":
+        if self.document_id is None and not (self.requirement_text and self.requirement_text.strip()):
+            raise ValueError("document_id 或 requirement_text 至少提供一个")
+        return self
+
+
+class ApproveRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    approved_case_ids: list[str] | None = None
+    approve_all: bool = False
+
+
+class TaskListItem(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: str
+    title: str
+    status: TaskStatus
+    current_node: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class TaskDetail(TaskListItem):
+    model_config = ConfigDict(extra="ignore")
+
+    requirement_text: str
+    target_base_url: str
+    auto_approve: bool
+    error: str | None = None
+    report_path: str | None = None
+    token_in: int = 0
+    token_out: int = 0
+    stats: dict[str, Any] = Field(default_factory=dict)
+    finished_at: str | None = None
+    recent_events: list[dict[str, Any]] = Field(default_factory=list)

@@ -1,0 +1,108 @@
+# TestPilot 测试报告 · {{ task.title }}
+
+- 任务 ID：`{{ task.id }}`
+- 目标环境：`{{ task.target_base_url }}`
+- 创建时间：{{ task.created_at }}
+- 完成时间：{{ task.finished_at or "未完成" }}
+- 报告生成时间：{{ generated_at }}
+- Token 消耗：输入 {{ task.token_in }} / 输出 {{ task.token_out }}
+
+## 1. 执行概览
+
+| 指标 | 数值 |
+| --- | --- |
+| 生成用例数 | {{ stats.cases_total }} |
+| 批准用例数 | {{ stats.cases_approved }} |
+| 执行用例数 | {{ stats.executed }} |
+| 通过 | {{ stats.passed }} |
+| 失败 | {{ stats.failed }} |
+| 执行错误 | {{ stats.error }} |
+| 通过率 | {{ stats.pass_rate }}% |
+| 需求覆盖率 | {{ stats.requirement_coverage }}%（{{ stats.requirement_covered }}/{{ stats.requirement_total }}） |
+| 缺陷数 | {{ stats.defects }} |
+
+## 2. 需求与覆盖情况
+
+{% if requirements %}
+| 需求 | 标题 | 优先级 | 关联用例 | 通过 | 失败/错误 | 是否覆盖 |
+| --- | --- | --- | --- | --- | --- | --- |
+{% for req in requirements %}
+| {{ req.req_key }} | {{ req.title }} | {{ req.priority }} | {{ req.cases_total }} | {{ req.passed }} | {{ req.failed }} | {{ "是" if req.covered else "否" }} |
+{% endfor %}
+{% else %}
+暂无结构化需求记录。
+{% endif %}
+
+## 3. 用例执行结果
+
+{% if executions %}
+| 用例 | 标题 | 类别 | 结果 | HTTP | 耗时(ms) | 说明 |
+| --- | --- | --- | --- | --- | --- | --- |
+{% for e in executions %}
+| {{ e.case_key }} | {{ e.title }} | {{ e.category }} | **{{ e.status }}** | {{ e.http_status if e.http_status is not none else "-" }} | {{ e.duration_ms }} | {{ (e.assertion_message or "") | replace("|", "/") | truncate(140, True, "...") }} |
+{% endfor %}
+{% else %}
+暂无执行结果。
+{% endif %}
+
+{% if executions %}
+### 失败 / 错误用例详情
+
+{% for e in executions if e.status != "passed" %}
+#### {{ e.case_key }} · {{ e.title }}
+
+- 预期：`HTTP {{ e.expected.status_code }}`{% if e.expected.json_assertions %}，断言 `{{ e.expected.json_assertions | tojson }}`{% endif %}
+- 实际：`HTTP {{ e.http_status if e.http_status is not none else "-" }}`
+- 耗时：{{ e.duration_ms }} ms
+- 说明：{{ e.assertion_message or "-" }}
+
+实际响应（截断）：
+
+```json
+{{ e.response_excerpt }}
+```
+
+{% endfor %}
+{% endif %}
+
+## 4. 缺陷分析
+
+{% if defects %}
+{% for d in defects %}
+### [{{ d.severity | upper }}] {{ d.title }}
+
+- 用例：{{ d.case_key }} · {{ d.case_title }}
+- 分类：`{{ d.category }}`
+- 置信度：{{ "%.2f" | format(d.confidence) }}
+- 预期：{{ d.evidence.expected }}
+- 实际：{{ d.evidence.actual }}
+- 规则依据：{{ d.evidence.rule_ref or "无" }}
+- 根因分析：{{ d.root_cause or "无" }}
+- 修复建议：{{ d.suggestion or "无" }}
+
+{% endfor %}
+{% else %}
+本次执行未发现需要归因的失败用例。
+{% endif %}
+
+## 5. 知识库引用来源
+
+{% if knowledge_refs %}
+{% for k in knowledge_refs %}
+- **{{ k.chunk_key }}** · {{ k.heading }}：{{ k.excerpt }}...
+{% endfor %}
+{% else %}
+暂无知引用。
+{% endif %}
+
+## 6. 工作流时间线（Trace）
+
+| # | 节点 | 事件 | 耗时(ms) | 摘要 |
+| --- | --- | --- | --- | --- |
+{% for t in timeline %}
+| {{ t.seq }} | {{ t.node }} | {{ t.event_type }} | {{ t.duration_ms if t.duration_ms is not none else "-" }} | {{ t.payload | replace("|", "/") }} |
+{% endfor %}
+
+---
+
+> 本报告由 TestPilot 根据结构化执行结果自动生成；失败归因由 Defect Analysis Agent 给出，建议人工复核后提交缺陷单。

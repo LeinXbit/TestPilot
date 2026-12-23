@@ -1,0 +1,105 @@
+"""Test fixtures: placeholder catalogue, pre-login and placeholder resolution."""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from backend.config import Settings, get_settings
+
+PLACEHOLDER_RE = re.compile(r"\{\{([a-zA-Z0-9_]+:[a-zA-Z0-9_]+)\}\}")
+FIXTURES_PATH = Path(__file__).resolve().parents[2] / "mock_api" / "fixtures.json"
+
+
+class FixtureError(RuntimeError):
+    pass
+
+
+def load_fixture_file() -> dict[str, Any]:
+    return json.loads(FIXTURES_PATH.read_text(encoding="utf-8"))
+
+
+def placeholder_catalog() -> list[dict[str, str]]:
+    """Human-readable catalogue (no secrets / runtime values) injected into the prompt."""
+    data = load_fixture_file()
+    items: list[dict[str, str]] = []
+    for user_key, user in data["users"].items():
+        items.append({"placeholder": "{{token:%s}}" % user_key, "meaning": f"{user_key} 登录后获得的令牌（执行器预登录）"})
+        items.append({"placeholder": "{{username:%s}}" % user_key, "meaning": f"{user_key} 的用户名"})
+        items.append({"placeholder": "{{password:%s}}" % user_key, "meaning": f"{user_key} 的正确密码"})
+    items.append({"placeholder": "{{token:invalid}}", "meaning": "无效令牌"})
+    items.append({"placeholder": "{{password:wrong}}", "meaning": "错误密码"})
+    meanings = {
+        "alice_paid": "alice 名下状态 PAID 的订单（可取消）",
+        "alice_shipped": "alice 名下状态 SHIPPED 的订单（不可取消）",
+        "alice_cancelled": "alice 名下状态 CANCELLED 的订单（不可重复取消）",
+        "bob_paid": "bob 名下状态 PAID 的订单（alice 访问应被拒绝）",
+        "not_exist": "不存在的订单编号",
+    }
+    for order_key in data["orders"]:
+        items.append({"placeholder": "{{order:%s}}" % order_key, "meaning": meanings.get(order_key, order_key)})
+    return items
+
+
+def allowed_placeholder_keys() -> set[str]:
+    return {item["placeholder"][2:-2] for item in placeholder_catalog()}
+
+
+def reset_mock_state(settings: Settings) -> None:
+    try:
+        with httpx.Client(base_url=settings.mock_api_base_url, timeout=settings.request_timeout_s) as client:
+            response = client.post("/api/admin/reset")
+            if response.status_code >= 400:
+                raise FixtureError(f"mock reset failed: HTTP {response.status_code}")
+    except FixtureError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise FixtureError(f"mock API unreachable at {settings.mock_api_base_url}: {exc}") from exc
+
+
+def _login(settings: Settings, username: str, password: str) -> str:
+    with httpx.Client(base_url=settings.mock_api_base_url, timeout=settings.request_timeout_s) as client:
+        response = client.post("/api/login", json={"username": username, "password": password})
+        if response.status_code != 200:
+            raise FixtureError(f"pre-login failed for {username}: HTTP {response.status_code} {response.text[:200]}")
+        token = response.json().get("token")
+        if not token:
+            raise FixtureError(f"pre-login returned no token for {username}")
+        return token
+
+
+def build_placeholder_map(settings: Settings | None = None, reset_state: bool = True) -> dict[str, str]:
+    settings = settings or get_settings()
+    data = load_fixture_file()
+    if reset_state:
+        reset_mock_state(settings)
+
+    mapping: dict[str, str] = {}
+    for user_key, user in data["users"].items():
+        mapping[f"username:{user_key}"] = user["username"]
+        mapping[f"password:{user_key}"] = user["password"]
+        mapping[f"token:{user_key}"] = _login(settings, user["username"], user["password"])
+    mapping["password:wrong"] = data["wrong_password"]
+    mapping["token:invalid"] = data["invalid_token"]
+    for order_key, order_id in data["orders"].items():
+        mapping[f"order:{order_key}"] = str(order_id)
+    return mapping
+
+
+def resolve_placeholders(value: Any, mapping: dict[str, str]) -> Any:
+    if isinstance(value, str):
+        def _replace(match: re.Match) -> str:
+            key = match.group(1)
+            if key not in mapping:
+                raise FixtureError(f"unknown or unavailable placeholder: {{{{{key}}}}}")
+            return mapping[key]
+
+        return PLACEHOLDER_RE.sub(_replace, value)
+    if isinstance(value, dict):
+        return {k: resolve_placeholders(v, mapping) for k, v in value.items()}
+    if isinstance(value, list):
+        return [resolve_placeholders(item, mapping) for item in value]
+    return value

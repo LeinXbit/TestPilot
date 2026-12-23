@@ -1,0 +1,76 @@
+from __future__ import annotations
+
+import os
+import socket
+import sys
+import threading
+import time
+from pathlib import Path
+
+import httpx
+import pytest
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+# Ensure real network LLM is never called during the default test run.
+os.environ.setdefault("LLM_MODE", "offline")
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+@pytest.fixture(scope="session")
+def mock_server() -> str:
+    """Run the mock e-commerce API in a background uvicorn server for executor tests."""
+    import uvicorn
+
+    port = _free_port()
+    os.environ["MOCK_BUG_MODE"] = "0"
+    config = uvicorn.Config("mock_api.main:app", host="127.0.0.1", port=port, log_level="error")
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{port}"
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        try:
+            if httpx.get(f"{base_url}/health", timeout=0.5).status_code == 200:
+                break
+        except httpx.HTTPError:
+            time.sleep(0.1)
+    else:  # pragma: no cover
+        raise RuntimeError("mock server did not start")
+    yield base_url
+    server.should_exit = True
+    thread.join(timeout=5)
+    os.environ["MOCK_BUG_MODE"] = "0"
+
+
+@pytest.fixture
+def isolated_env(tmp_path, monkeypatch, mock_server):
+    """Fresh SQLite DB + output dirs + offline LLM for one test."""
+    from backend.config import reset_settings_cache
+    from backend.database.session import init_db, reset_engine
+
+    db_path = (tmp_path / "testpilot_test.db").as_posix()
+    monkeypatch.setenv("LLM_MODE", "offline")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path}")
+    monkeypatch.setenv("REPORTS_DIR", str(tmp_path / "reports"))
+    monkeypatch.setenv("RUNS_DIR", str(tmp_path / "runs"))
+    monkeypatch.setenv("MOCK_API_BASE_URL", mock_server)
+    monkeypatch.setenv("MOCK_BUG_MODE", "0")
+    monkeypatch.setenv("EMBEDDING_API_KEY", "")
+    reset_settings_cache()
+    reset_engine()
+    init_db()
+    from backend.config import get_settings
+
+    settings = get_settings()
+    yield settings
+    reset_engine()
+    reset_settings_cache()

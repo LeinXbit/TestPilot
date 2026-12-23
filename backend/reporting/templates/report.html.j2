@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>TestPilot 测试报告 · {{ task.title }}</title>
+  <style>
+    :root { --ink:#1f2937; --muted:#6b7280; --line:#e5e7eb; --bg:#f8fafc; --ok:#15803d; --bad:#b91c1c; --warn:#b45309; --accent:#4f46e5; }
+    * { box-sizing: border-box; }
+    body { margin:0; background:var(--bg); color:var(--ink); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; line-height:1.6; }
+    main { max-width:1120px; margin:0 auto; padding:36px 28px 64px; }
+    header { background:linear-gradient(135deg,#312e81,#4f46e5); color:#fff; border-radius:16px; padding:28px 30px; margin-bottom:22px; }
+    header h1 { margin:0 0 8px; font-size:26px; }
+    header .meta { color:#e0e7ff; font-size:13px; }
+    .cards { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:12px; margin:18px 0 24px; }
+    .card { background:#fff; border:1px solid var(--line); border-radius:12px; padding:14px 16px; }
+    .card .label { color:var(--muted); font-size:12px; }
+    .card .value { font-size:22px; font-weight:700; margin-top:2px; }
+    h2 { font-size:19px; margin:30px 0 12px; padding-bottom:8px; border-bottom:1px solid var(--line); }
+    h3 { font-size:16px; margin:20px 0 8px; }
+    table { width:100%; border-collapse:collapse; background:#fff; border:1px solid var(--line); border-radius:10px; overflow:hidden; font-size:13px; }
+    th, td { padding:9px 11px; text-align:left; border-bottom:1px solid var(--line); vertical-align:top; }
+    th { background:#f1f5f9; font-weight:600; white-space:nowrap; }
+    tr:last-child td { border-bottom:none; }
+    .badge { display:inline-block; padding:1px 8px; border-radius:999px; font-size:12px; font-weight:600; }
+    .passed { color:var(--ok); background:#dcfce7; }
+    .failed { color:var(--bad); background:#fee2e2; }
+    .error { color:var(--warn); background:#fef3c7; }
+    .severity-critical { color:#fff; background:#991b1b; }
+    .severity-high { color:var(--bad); background:#fee2e2; }
+    .severity-medium { color:var(--warn); background:#fef3c7; }
+    .severity-low { color:#374151; background:#e5e7eb; }
+    .panel { background:#fff; border:1px solid var(--line); border-radius:12px; padding:16px 18px; margin-bottom:14px; }
+    .panel h3 { margin-top:0; }
+    .kv { margin:4px 0; font-size:14px; }
+    .kv b { color:var(--muted); font-weight:600; margin-right:6px; }
+    pre { background:#0f172a; color:#e2e8f0; padding:12px 14px; border-radius:8px; overflow:auto; font-size:12px; line-height:1.5; white-space:pre-wrap; word-break:break-all; }
+    .muted { color:var(--muted); font-size:13px; }
+    footer { margin-top:32px; color:var(--muted); font-size:12px; }
+    @media (max-width: 900px) { .cards { grid-template-columns:repeat(3,1fr); } }
+    @media (max-width: 560px) { .cards { grid-template-columns:repeat(2,1fr); } main { padding:16px 12px 40px; } }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>TestPilot 测试报告 · {{ task.title }}</h1>
+    <div class="meta">
+      任务 {{ task.id }} ｜ 目标环境 {{ task.target_base_url }} ｜ 完成时间 {{ task.finished_at or "未完成" }} ｜ Token {{ task.token_in }} / {{ task.token_out }}
+    </div>
+  </header>
+
+  <div class="cards">
+    <div class="card"><div class="label">生成用例</div><div class="value">{{ stats.cases_total }}</div></div>
+    <div class="card"><div class="label">执行用例</div><div class="value">{{ stats.executed }}</div></div>
+    <div class="card"><div class="label">通过</div><div class="value" style="color:var(--ok)">{{ stats.passed }}</div></div>
+    <div class="card"><div class="label">失败 / 错误</div><div class="value" style="color:var(--bad)">{{ stats.failed }} / {{ stats.error }}</div></div>
+    <div class="card"><div class="label">通过率</div><div class="value">{{ stats.pass_rate }}%</div></div>
+    <div class="card"><div class="label">需求覆盖率</div><div class="value">{{ stats.requirement_coverage }}%</div></div>
+  </div>
+
+  <h2>需求与覆盖情况</h2>
+  {% if requirements %}
+  <table>
+    <thead><tr><th>需求</th><th>标题</th><th>优先级</th><th>关联用例</th><th>通过</th><th>失败/错误</th><th>是否覆盖</th></tr></thead>
+    <tbody>
+      {% for req in requirements %}
+      <tr><td>{{ req.req_key }}</td><td>{{ req.title }}</td><td>{{ req.priority }}</td><td>{{ req.cases_total }}</td><td>{{ req.passed }}</td><td>{{ req.failed }}</td><td>{{ "是" if req.covered else "否" }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p class="muted">暂无结构化需求记录。</p>{% endif %}
+
+  <h2>用例执行结果</h2>
+  {% if executions %}
+  <table>
+    <thead><tr><th>用例</th><th>标题</th><th>类别</th><th>结果</th><th>HTTP</th><th>耗时(ms)</th><th>说明</th></tr></thead>
+    <tbody>
+      {% for e in executions %}
+      <tr>
+        <td>{{ e.case_key }}</td><td>{{ e.title }}</td><td>{{ e.category }}</td>
+        <td><span class="badge {{ e.status }}">{{ e.status }}</span></td>
+        <td>{{ e.http_status if e.http_status is not none else "-" }}</td>
+        <td>{{ e.duration_ms }}</td>
+        <td>{{ e.assertion_message or "" }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  {% set failing = executions | selectattr("status", "ne", "passed") | list %}
+  {% if failing %}
+  <h3>失败 / 错误用例详情</h3>
+  {% for e in failing %}
+  <div class="panel">
+    <h3>{{ e.case_key }} · {{ e.title }}</h3>
+    <div class="kv"><b>预期</b>HTTP {{ e.expected.status_code }}{% if e.expected.json_assertions %}，断言 {{ e.expected.json_assertions | tojson }}{% endif %}</div>
+    <div class="kv"><b>实际</b>HTTP {{ e.http_status if e.http_status is not none else "-" }}</div>
+    <div class="kv"><b>说明</b>{{ e.assertion_message or "-" }}</div>
+    <pre>{{ e.response_excerpt }}</pre>
+  </div>
+  {% endfor %}
+  {% endif %}
+  {% else %}<p class="muted">暂无执行结果。</p>{% endif %}
+
+  <h2>缺陷分析</h2>
+  {% if defects %}
+  {% for d in defects %}
+  <div class="panel">
+    <h3><span class="badge severity-{{ d.severity }}">{{ d.severity | upper }}</span> {{ d.title }}</h3>
+    <div class="kv"><b>用例</b>{{ d.case_key }} · {{ d.case_title }}</div>
+    <div class="kv"><b>分类</b><code>{{ d.category }}</code> ｜ <b>置信度</b>{{ "%.2f" | format(d.confidence) }}</div>
+    <div class="kv"><b>预期</b>{{ d.evidence.expected }}</div>
+    <div class="kv"><b>实际</b>{{ d.evidence.actual }}</div>
+    <div class="kv"><b>规则依据</b>{{ d.evidence.rule_ref or "无" }}</div>
+    <div class="kv"><b>根因分析</b>{{ d.root_cause or "无" }}</div>
+    <div class="kv"><b>修复建议</b>{{ d.suggestion or "无" }}</div>
+  </div>
+  {% endfor %}
+  {% else %}<p class="muted">本次执行未发现需要归因的失败用例。</p>{% endif %}
+
+  <h2>知识库引用来源</h2>
+  {% if knowledge_refs %}
+  <table>
+    <thead><tr><th>片段</th><th>章节</th><th>摘录</th></tr></thead>
+    <tbody>
+      {% for k in knowledge_refs %}
+      <tr><td>{{ k.chunk_key }}</td><td>{{ k.heading }}</td><td>{{ k.excerpt }}...</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p class="muted">暂无引用。</p>{% endif %}
+
+  <h2>工作流时间线（Trace）</h2>
+  <table>
+    <thead><tr><th>#</th><th>节点</th><th>事件</th><th>耗时(ms)</th><th>摘要</th></tr></thead>
+    <tbody>
+      {% for t in timeline %}
+      <tr><td>{{ t.seq }}</td><td>{{ t.node }}</td><td>{{ t.event_type }}</td><td>{{ t.duration_ms if t.duration_ms is not none else "-" }}</td><td>{{ t.payload }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <footer>Generated by TestPilot at {{ generated_at }}. 失败归因由 Defect Analysis Agent 给出，建议人工复核后提交缺陷单。</footer>
+</main>
+</body>
+</html>

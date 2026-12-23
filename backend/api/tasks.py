@@ -1,0 +1,120 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
+from fastapi.responses import HTMLResponse, PlainTextResponse
+
+from backend.config import get_settings
+from backend.database.models import Task
+from backend.database.session import session_scope
+from backend.graph.runner import approve_task, run_task
+from backend.schemas.task import ApproveRequest, TaskCreate
+from backend.services.events import log_event, update_task
+from backend.services.tasks import (
+    create_task,
+    get_task,
+    list_cases,
+    list_events,
+    list_results,
+    list_tasks,
+)
+
+router = APIRouter(prefix="/api/tasks", tags=["tasks"])
+
+
+def _ensure_task_exists(task_id: str) -> dict:
+    task = get_task(task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail=f"task {task_id} not found")
+    return task
+
+
+@router.post("", status_code=201)
+def create_task_endpoint(payload: TaskCreate) -> dict:
+    try:
+        return create_task(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("")
+def list_tasks_endpoint(limit: int = Query(default=20, ge=1, le=100), offset: int = Query(default=0, ge=0)) -> dict:
+    return list_tasks(limit=limit, offset=offset)
+
+
+@router.get("/{task_id}")
+def get_task_endpoint(task_id: str) -> dict:
+    return _ensure_task_exists(task_id)
+
+
+@router.post("/{task_id}/run", status_code=202)
+def run_task_endpoint(task_id: str, background_tasks: BackgroundTasks) -> dict:
+    task = _ensure_task_exists(task_id)
+    if task["status"] not in {"created", "failed"}:
+        raise HTTPException(status_code=409, detail=f"task status is {task['status']}, cannot start")
+    update_task(task_id, status="running", error=None, current_node="load_context", finished_at=None)
+    log_event(task_id, "api", "run_requested", {})
+    background_tasks.add_task(run_task, task_id)
+    return {"task_id": task_id, "status": "running"}
+
+
+@router.get("/{task_id}/events")
+def list_events_endpoint(task_id: str, after_seq: int = Query(default=0, ge=0)) -> dict:
+    _ensure_task_exists(task_id)
+    return {"events": list_events(task_id, after_seq=after_seq)}
+
+
+@router.get("/{task_id}/cases")
+def list_cases_endpoint(task_id: str) -> dict:
+    _ensure_task_exists(task_id)
+    return {"cases": list_cases(task_id)}
+
+
+@router.post("/{task_id}/approve", status_code=202)
+def approve_task_endpoint(task_id: str, payload: ApproveRequest, background_tasks: BackgroundTasks) -> dict:
+    task = _ensure_task_exists(task_id)
+    if task["status"] != "waiting_review":
+        raise HTTPException(status_code=409, detail=f"task status is {task['status']}, not waiting for review")
+    if not payload.approve_all and payload.approved_case_ids is None:
+        raise HTTPException(status_code=400, detail="provide approved_case_ids or set approve_all=true")
+    try:
+        approved = approve_task(
+            task_id,
+            approved_case_ids=payload.approved_case_ids,
+            approve_all=payload.approve_all,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    update_task(task_id, status="running", error=None)
+    log_event(task_id, "api", "approved", {"approved_case_ids": approved})
+    background_tasks.add_task(run_task, task_id, True)
+    return {"task_id": task_id, "status": "running", "approved_case_ids": approved}
+
+
+@router.get("/{task_id}/results")
+def results_endpoint(task_id: str) -> dict:
+    _ensure_task_exists(task_id)
+    return list_results(task_id)
+
+
+@router.get("/{task_id}/report")
+def report_endpoint(task_id: str, format: str = Query(default="json", pattern="^(json|md|html)$")):
+    task = _ensure_task_exists(task_id)
+    report_path = task.get("report_path")
+    if not report_path or not Path(report_path).exists():
+        raise HTTPException(status_code=404, detail="report not generated yet")
+    md_path = Path(report_path)
+    html_path = md_path.with_suffix(".html")
+    if format == "md":
+        return PlainTextResponse(md_path.read_text(encoding="utf-8"), media_type="text/markdown; charset=utf-8")
+    if format == "html":
+        content = html_path.read_text(encoding="utf-8") if html_path.exists() else "<p>HTML report missing</p>"
+        return HTMLResponse(content)
+    return {
+        "task_id": task_id,
+        "md_path": str(md_path),
+        "html_path": str(html_path) if html_path.exists() else None,
+        "markdown": md_path.read_text(encoding="utf-8"),
+        "html": html_path.read_text(encoding="utf-8") if html_path.exists() else None,
+    }
