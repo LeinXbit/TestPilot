@@ -28,7 +28,7 @@ def _iso(value: datetime | None) -> str | None:
     return value.isoformat() + "Z" if value else None
 
 
-def _build_context(session, task: Task) -> dict[str, Any]:
+def _build_context(session, task: Task, settings: Settings) -> dict[str, Any]:
     requirements = session.scalars(select(Requirement).where(Requirement.task_id == task.id).order_by(Requirement.id)).all()
     cases = session.scalars(select(TestCaseRecord).where(TestCaseRecord.task_id == task.id).order_by(TestCaseRecord.id)).all()
     executions = session.scalars(select(Execution).where(Execution.task_id == task.id).order_by(Execution.id)).all()
@@ -76,6 +76,7 @@ def _build_context(session, task: Task) -> dict[str, Any]:
                 "duration_ms": round(e.duration_ms, 1),
                 "expected": case.expected_json if case else {},
                 "request": case.request_json if case else {},
+                "request_excerpt": e.request_excerpt or "",
                 "response_excerpt": e.response_excerpt,
                 "assertion_message": e.assertion_message,
             }
@@ -155,7 +156,9 @@ def _build_context(session, task: Task) -> dict[str, Any]:
             "target_base_url": task.target_base_url,
             "model_name": getattr(task, "model_name", None) or settings.model_name,
             "created_at": _iso(task.created_at),
-            "finished_at": _iso(task.finished_at),
+            # The report node runs before the runner flips the task row to completed,
+            # so a still-empty finished_at is reported as the report generation time.
+            "finished_at": _iso(task.finished_at or datetime.now(timezone.utc).replace(tzinfo=None)),
             "token_in": task.token_in or 0,
             "token_out": task.token_out or 0,
         },
@@ -201,7 +204,7 @@ def generate_report(task_id: str, settings: Settings | None = None) -> dict[str,
         task = session.get(Task, task_id)
         if task is None:
             raise ValueError(f"task {task_id} not found")
-        context = _build_context(session, task)
+        context = _build_context(session, task, settings)
 
     env = Environment(
         loader=FileSystemLoader(str(TEMPLATES_DIR)),

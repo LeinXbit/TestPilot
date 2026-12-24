@@ -65,6 +65,9 @@ def _ensure_sqlite_columns(engine: Engine) -> None:
         "test_cases": {
             "review_json": "JSON DEFAULT '{}'",
         },
+        "executions": {
+            "request_excerpt": "TEXT DEFAULT ''",
+        },
     }
     with engine.begin() as conn:
         for table, columns in additions.items():

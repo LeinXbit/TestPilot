@@ -56,6 +56,12 @@
 - 耗时：{{ e.duration_ms }} ms
 - 说明：{{ e.assertion_message or "-" }}
 
+实际请求（截断）：
+
+```json
+{{ e.request_excerpt or "-" }}
+```
+
 实际响应（截断）：
 
 ```json
@@ -77,6 +83,16 @@
 - 预期：{{ d.evidence.expected }}
 - 实际：{{ d.evidence.actual }}
 - 规则依据：{{ d.evidence.rule_ref or "无" }}
+- 需求关联：{{ d.evidence.requirement_id or "无" }}
+- 实际请求：
+  ```
+  {{ d.evidence.request or "无" }}
+  ```
+- 实际响应：
+  ```
+  {{ d.evidence.response or "无" }}
+  ```
+- 分类依据：{{ d.evidence.classification_basis or "无" }}
 - 根因分析：{{ d.root_cause or "无" }}
 - 修复建议：{{ d.suggestion or "无" }}
 

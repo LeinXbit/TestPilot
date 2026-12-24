@@ -28,7 +28,10 @@ SUITE_PATH = Path(os.environ["TESTPILOT_SUITE"])
 RESULTS_PATH = Path(os.environ["TESTPILOT_RESULTS"])
 BASE_URL = os.environ["TESTPILOT_BASE_URL"]
 REQUEST_TIMEOUT = float(os.environ.get("TESTPILOT_REQUEST_TIMEOUT", "5"))
-EXCERPT_LIMIT = 1000
+RESET_URL = os.environ.get("TESTPILOT_RESET_URL", "").strip()
+EXCERPT_LIMIT = 2000
+REQUEST_EXCERPT_LIMIT = 2400
+SENSITIVE_HEADERS = {"authorization", "x-token", "api-key", "x-api-key", "cookie", "set-cookie"}
 
 CASES = json.loads(SUITE_PATH.read_text(encoding="utf-8")) if SUITE_PATH.exists() else []
 
@@ -46,6 +49,31 @@ def _fail(record: dict, message: str) -> None:
     pytest.fail(message, pytrace=False)
 
 
+def _redact_headers(headers: dict) -> dict:
+    redacted = {}
+    for key, value in (headers or {}).items():
+        text = str(value)
+        if str(key).lower() in SENSITIVE_HEADERS and len(text) > 16:
+            # Keep placeholder names / scheme prefix visible but never persist a real secret.
+            redacted[key] = text[:8] + "***" + text[-2:] if not text.startswith("{{") else text
+        elif str(key).lower() in SENSITIVE_HEADERS and len(text) > 10:
+            redacted[key] = text[:6] + "***"
+        else:
+            redacted[key] = text
+    return redacted
+
+
+def _request_excerpt(request: dict) -> str:
+    payload = {
+        "method": request.get("method"),
+        "path": request.get("path"),
+        "headers": _redact_headers(request.get("headers") or {}),
+        "params": request.get("params"),
+        "json": request.get("json"),
+    }
+    return json.dumps(payload, ensure_ascii=False, default=str)[:REQUEST_EXCERPT_LIMIT]
+
+
 def _run_case(case: dict) -> None:
     key = case["case_key"]
     request = case["request"]
@@ -55,12 +83,19 @@ def _run_case(case: dict) -> None:
         "status": "error",
         "http_status": None,
         "duration_ms": 0.0,
+        "request_excerpt": _request_excerpt(request),
         "response_excerpt": "",
         "assertion_message": None,
     }
     started = time.perf_counter()
     try:
         with httpx.Client(base_url=BASE_URL, timeout=REQUEST_TIMEOUT, follow_redirects=False) as client:
+            if RESET_URL:
+                reset_response = client.post(RESET_URL)
+                if reset_response.status_code >= 400:
+                    record["duration_ms"] = round((time.perf_counter() - started) * 1000, 2)
+                    _fail(record, f"ENV_RESET: target reset {RESET_URL} returned HTTP {reset_response.status_code}")
+                    return
             response = client.request(
                 request["method"],
                 request["path"],

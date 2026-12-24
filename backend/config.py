@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "TestPilot"
-    app_version: str = "0.3.0"
+    app_version: str = "0.3.1"
 
     # ollama = native local Ollama runtime (default); openai = OpenAI-compatible API;
     # stub / offline = deterministic test double used only by unit tests.
@@ -77,7 +77,8 @@ class Settings(BaseSettings):
     rag_top_k: int = 4
     rag_min_score: float = 0.12
     knowledge_max_rounds: int = 2
-    review_max_repair: int = 1
+    review_max_repair: int = 2
+    min_design_cases: int = 8
     request_timeout_s: float = 8.0
     suite_timeout_s: int = 120
 

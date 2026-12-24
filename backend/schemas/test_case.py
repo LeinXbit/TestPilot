@@ -4,13 +4,13 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-Category = Literal["positive", "negative", "boundary", "auth", "security"]
+Category = Literal["positive", "negative", "boundary", "auth", "security", "permission"]
 Priority = Literal["P0", "P1", "P2"]
 HttpMethod = Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
 AssertionOp = Literal["eq", "ne", "in", "contains", "exists", "not_exists", "gte", "lte"]
 
 ALLOWED_ASSERTION_OPS: set[str] = {"eq", "ne", "in", "contains", "exists", "not_exists", "gte", "lte"}
-_CATEGORIES = {"positive", "negative", "boundary", "auth", "security"}
+_CATEGORIES = {"positive", "negative", "boundary", "auth", "security", "permission"}
 _PRIORITIES = {"P0", "P1", "P2"}
 
 
@@ -19,6 +19,7 @@ class RequestSpec(BaseModel):
 
     method: HttpMethod
     path: str
+    path_params: dict[str, Any] | None = None
     headers: dict[str, str] = Field(default_factory=dict)
     params: dict[str, Any] | None = None
     body: Any = Field(default=None, alias="json")
@@ -47,6 +48,8 @@ class RequestSpec(BaseModel):
                 data["headers"] = {}
             if not data.get("headers"):
                 data["headers"] = {}
+            if "path_params" not in data and isinstance(data.get("pathParams"), dict):
+                data["path_params"] = data["pathParams"]
         return data
 
 
@@ -96,9 +99,10 @@ class TestCase(BaseModel):
     request: RequestSpec
     expected: TestCaseExpected
     rationale: str = ""
+    preconditions: list[str] = Field(default_factory=list)
     knowledge_refs: list[str] = Field(default_factory=list)
 
-    @field_validator("requirement_ids", "knowledge_refs", mode="before")
+    @field_validator("requirement_ids", "knowledge_refs", "preconditions", mode="before")
     @classmethod
     def _listify(cls, value: Any) -> list[str]:
         if value is None:

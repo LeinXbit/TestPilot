@@ -264,6 +264,7 @@ def list_results(task_id: str) -> dict[str, Any]:
                     "status": e.status,
                     "http_status": e.http_status,
                     "duration_ms": e.duration_ms,
+                    "request_excerpt": e.request_excerpt,
                     "response_excerpt": e.response_excerpt,
                     "assertion_message": e.assertion_message,
                 }
