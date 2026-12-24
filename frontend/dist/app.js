@@ -101,6 +101,10 @@ const api = {
   overview: () => request('/api/overview'),
   status: () => request('/api/system/status'),
   targets: () => request('/api/targets'),
+  createTarget: (payload) => request('/api/targets', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteTarget: (id) => request(`/api/targets/${id}`, { method: 'DELETE' }),
+  checkTarget: (key) => request(`/api/targets/${encodeURIComponent(key)}/check`, { method: 'POST', body: '{}' }),
+  models: () => request('/api/system/models'),
   agents: () => request('/api/agents'),
   knowledge: () => request('/api/knowledge'),
   searchKnowledge: (query, target_key) => request('/api/knowledge/search', { method: 'POST', body: JSON.stringify({ query, target_key }) }),
@@ -120,6 +124,8 @@ const NAV = [
   { id: 'dashboard', label: 'Dashboard', icon: 'dashboard' },
   { id: 'orchestrations', label: 'Orchestrations', icon: 'workflow' },
   { id: 'cases', label: 'Test Cases', icon: 'flask' },
+  { id: 'targets', label: 'Test Targets', icon: 'server' },
+  { id: 'models', label: 'Models & Agents', icon: 'cpu' },
   { id: 'reports', label: 'Reports', icon: 'chart' },
   { id: 'knowledge', label: 'Knowledge', icon: 'book' },
   { id: 'system', label: 'System', icon: 'settings' },
@@ -158,6 +164,13 @@ const state = {
   hitTarget: '',
   // system
   agents: [],
+  // targets
+  targetCatalog: [],
+  configuredTargets: [],
+  targetChecks: {},
+  selectedTargetKey: null,
+  // models
+  modelLayer: null,
 }
 
 const NODE_ROWS = [
@@ -206,12 +219,13 @@ function shell() {
         </nav>
         <div class="sidebar-spacer"></div>
         <div class="runtime-card" id="runtime-card">${runtimeCard()}</div>
-        <div class="sidebar-foot mono">v0.2.0 · LOCAL-FIRST</div>
+        <div class="sidebar-foot mono">v0.3.0 · CONTROL PLANE</div>
       </aside>
       <div class="main">
         <header class="topbar">
           <div class="crumbs"><span class="mono muted">TestPilot</span>${ic('chevron', 13)}<span id="crumb-page">${NAV.find((n) => n.id === state.page)?.label || ''}</span></div>
           <div class="topbar-right">
+            <button class="btn btn-primary btn-xs" id="top-new-run">${ic('plus', 13)} New run</button>
             <span class="top-chip" id="model-chip"><span class="dot gray"></span> connecting</span>
             <span class="top-chip mono">${new Date().toLocaleDateString('zh-CN')}</span>
             <div class="avatar">TP</div>
@@ -222,7 +236,24 @@ function shell() {
     </div>
     <div id="modal-root"></div>`
   $$('#nav-root [data-nav]').forEach((btn) => btn.addEventListener('click', () => navigate(btn.dataset.nav)))
+  document.getElementById('top-new-run')?.addEventListener('click', async () => { await syncTargetOptions(); openNewRunModal() })
   updateRuntime()
+}
+
+function toast(message, toneValue = 'green') {
+  let host = document.getElementById('toast-root')
+  if (!host) {
+    host = document.createElement('div')
+    host.id = 'toast-root'
+    host.className = 'toast-root'
+    document.body.appendChild(host)
+  }
+  const item = document.createElement('div')
+  item.className = `toast toast-${toneValue}`
+  item.innerHTML = `<span class="dot ${toneValue}"></span><span>${esc(message)}</span>`
+  host.appendChild(item)
+  setTimeout(() => item.classList.add('toast-out'), 2600)
+  setTimeout(() => item.remove(), 3000)
 }
 
 function updateRuntime() {
@@ -274,6 +305,8 @@ async function loadPage() {
     if (state.page === 'dashboard') await loadDashboard()
     else if (state.page === 'orchestrations') await loadOrchestrations()
     else if (state.page === 'cases') await loadCasesPage()
+    else if (state.page === 'targets') await loadTargetsPage()
+    else if (state.page === 'models') await loadModelsPage()
     else if (state.page === 'reports') await loadReports()
     else if (state.page === 'knowledge') await loadKnowledge()
     else if (state.page === 'system') await loadSystem()
@@ -454,10 +487,26 @@ function eventSummary(e) {
   return text === '{}' ? '' : text.slice(0, 140)
 }
 
+async function syncTargetOptions() {
+  try {
+    const td = await api.targets()
+    state.targetCatalog = td.targets || []
+    state.configuredTargets = td.configured || []
+    const builtin = state.targetCatalog
+    const configured = state.configuredTargets.map((t) => ({
+      key: t.adapter_key, id: t.id, name: t.name, custom: true,
+      default_base_url: t.base_url, adapter_type: t.adapter_type, sample_requirement: '',
+    }))
+    state.targets = [...builtin, ...configured]
+  } catch { /* keep previous options */ }
+}
+
 async function loadOrchestrations() {
   const [taskData, targetData] = await Promise.all([api.tasks(), api.targets(), refreshStatus()])
   state.tasks = taskData.items || []
-  state.targets = targetData.targets || []
+  state.targetCatalog = targetData.targets || []
+  state.configuredTargets = targetData.configured || []
+  await syncTargetOptions()
   if (!state.taskId && state.tasks.length) state.taskId = state.tasks[0].id
   if (state.taskId) await loadOrchGraph()
   renderOrchestrations()
@@ -640,9 +689,9 @@ function renderOrchestrations() {
   }))
 }
 
-function openNewRunModal() {
+function openNewRunModal(presetKey = null) {
   const targets = state.targets.length ? state.targets : [{ key: 'gin_vue_admin', name: 'Gin-Vue-Admin', default_base_url: 'http://127.0.0.1:8888', sample_requirement: '' }]
-  const def = targets.find((t) => t.key === 'gin_vue_admin') || targets[0]
+  const def = targets.find((t) => t.key === presetKey) || targets.find((t) => t.key === 'gin_vue_admin') || targets[0]
   const modal = document.getElementById('modal-root')
   modal.innerHTML = `
     <div class="modal-backdrop" id="modal-backdrop">
@@ -664,8 +713,9 @@ function openNewRunModal() {
               <button class="btn btn-ghost btn-xs sample-btn" id="nr-sample">Load sample requirement</button>
             </div>
           </label>
+          <label class="field"><span>Model override for this run <em class="muted">optional</em></span><input id="nr-model" class="mono" placeholder="local:qwen2.5:3b · cloud:gpt-4o-mini · blank = per-agent default" /></label>
           <label class="checkline"><input type="checkbox" id="nr-auto" checked /><span>Auto-approve after review quality gate (otherwise pause at human review)</span></label>
-          <div class="modal-note">${ic('terminal', 14)}<span>Model calls go to the configured local Ollama runtime; offline stubs are reserved for automated tests.</span></div>
+          <div class="modal-note">${ic('terminal', 14)}<span>Each agent resolves its provider through the Model Provider layer: local Ollama by default, cloud API when configured, or a per-run override.</span></div>
         </div>
         <footer class="modal-foot">
           <button class="btn btn-ghost" id="modal-cancel">Cancel</button>
@@ -700,13 +750,17 @@ function openNewRunModal() {
     btn.disabled = true
     btn.innerHTML = `${ic('loader', 14)} Starting…`
     try {
-      const task = await api.createTask({
+      const selectedTarget = targets.find((t) => t.key === targetSel.value) || {}
+      const payload = {
         title: document.getElementById('nr-title').value.trim() || 'Untitled test run',
         requirement_text: requirement,
-        target_key: targetSel.value,
-        target_base_url: document.getElementById('nr-url').value.trim(),
         auto_approve: document.getElementById('nr-auto').checked,
-      })
+        model_override: document.getElementById('nr-model').value.trim() || null,
+        target_base_url: document.getElementById('nr-url').value.trim() || null,
+      }
+      if (selectedTarget.custom || selectedTarget.id) payload.target_id = selectedTarget.id
+      else payload.target_key = targetSel.value
+      const task = await api.createTask(payload)
       await api.runTask(task.id)
       close()
       state.taskId = task.id
@@ -1195,6 +1249,341 @@ function renderSystem() {
   document.getElementById('sys-refresh')?.addEventListener('click', () => loadSystem())
 }
 
+/* ------------------------------------------------------------------ Test Targets */
+function targetRows() {
+  const builtin = state.targetCatalog.map((t) => ({
+    key: t.key, name: t.name, adapter_type: t.key, base_url: t.default_base_url,
+    auth_type: t.auth_scheme || 'none', environment: 'builtin', authorized: true,
+    description: t.description || '', kind: 'PRESET', endpoint_count: (t.endpoints || []).length,
+  }))
+  const configured = state.configuredTargets.map((t) => ({
+    key: t.adapter_key, id: t.id, name: t.name, adapter_type: t.adapter_type, base_url: t.base_url,
+    auth_type: t.auth_type, environment: t.environment, authorized: t.authorized,
+    description: t.description || '', kind: 'CUSTOM', endpoint_count: t.endpoint_count || 0,
+    allow_write: t.allow_write,
+  }))
+  return [...builtin, ...configured]
+}
+
+async function loadTargetsPage() {
+  const data = await api.targets()
+  state.targetCatalog = data.targets || []
+  state.configuredTargets = data.configured || []
+  const rows = targetRows()
+  if (!state.selectedTargetKey || !rows.some((r) => r.key === state.selectedTargetKey)) {
+    state.selectedTargetKey = rows.find((r) => r.key === 'gin_vue_admin')?.key || rows[0]?.key || null
+  }
+  renderTargets()
+}
+
+function targetCheckBadge(report) {
+  if (!report) return '<span class="badge badge-gray"><span class="badge-dot"></span>Not checked</span>'
+  return report.ready
+    ? '<span class="badge badge-green"><span class="badge-dot"></span>Ready</span>'
+    : '<span class="badge badge-red"><span class="badge-dot"></span>Blocked</span>'
+}
+
+function renderTargets() {
+  const root = document.getElementById('page-root')
+  const rows = targetRows()
+  const selected = rows.find((r) => r.key === state.selectedTargetKey) || rows[0]
+  const report = selected ? state.targetChecks[selected.key] : null
+  const configuredCount = state.configuredTargets.length
+  const readyCount = rows.filter((r) => state.targetChecks[r.key]?.ready).length
+  root.innerHTML = `
+    <div class="page-head">
+      <div><div class="eyebrow">TEST TARGETS / PLUGGABLE ADAPTERS</div><h1>Test Targets</h1><p>Authorized systems under test. Adapters normalize OpenAPI, manual HTTP and preset targets into one Agent-facing contract.</p></div>
+      <div class="page-head-actions">
+        <button class="btn btn-ghost" id="tg-refresh">${ic('refresh', 14)} Refresh</button>
+        <button class="btn btn-primary" id="tg-new">${ic('plus', 14)} Connect target</button>
+      </div>
+    </div>
+    <div class="metric-strip">
+      <div class="metric-mini"><span>PRESET ADAPTERS</span><strong class="mono">${state.targetCatalog.length}</strong></div>
+      <div class="metric-mini"><span>CONNECTED TARGETS</span><strong class="mono">${configuredCount}</strong></div>
+      <div class="metric-mini"><span>READY THIS SESSION</span><strong class="mono green-text">${readyCount}</strong></div>
+      <div class="metric-mini"><span>CONTRACT</span><strong class="mono">TargetAdapter</strong></div>
+    </div>
+    <div class="target-layout">
+      <section class="panel">
+        <header class="panel-head"><div><h2 class="panel-title">Target inventory</h2><p class="panel-sub">${rows.length} targets · click a row to inspect</p></div></header>
+        <div class="target-list">
+          ${rows.map((r) => {
+            const rep = state.targetChecks[r.key]
+            return `<button class="target-row ${r.key === selected?.key ? 'active' : ''}" data-target-key="${esc(r.key)}">
+              <div class="target-row-main">
+                <div class="target-title"><span class="dot ${rep ? (rep.ready ? 'green' : 'red') : 'gray'}"></span><strong>${esc(r.name)}</strong><span class="tag">${esc(r.kind)}</span></div>
+                <div class="target-meta mono">${esc(r.adapter_type)} · ${esc(r.base_url)}</div>
+              </div>
+              <div class="target-row-side">
+                <span class="tag">${esc(r.endpoint_count)} endpoints</span>
+                ${badge(r.authorized ? 'ok' : 'failed', r.authorized ? 'authorized' : 'unauthorized', r.authorized ? 'green' : 'red')}
+                ${targetCheckBadge(rep)}
+              </div>
+            </button>`
+          }).join('')}
+        </div>
+      </section>
+      <section class="panel">
+        <header class="panel-head">
+          <div><h2 class="panel-title">Environment readiness</h2><p class="panel-sub">${esc(selected?.name || 'Select a target')} · pre-flight inspector</p></div>
+          ${selected ? `<div class="panel-head-actions"><button class="btn btn-primary btn-sm" id="tg-check" ${state.targetChecking === selected.key ? 'disabled' : ''}>${state.targetChecking === selected.key ? `${ic('loader', 13)} Checking…` : `${ic('shield', 13)} Run inspector`}</button></div>` : ''}
+        </header>
+        <div class="panel-body">
+          ${selected ? `
+            <div class="status-grid target-facts">
+              <div class="status-cell"><span>Adapter key</span><strong class="mono wrap">${esc(selected.key)}</strong></div>
+              <div class="status-cell"><span>Base URL</span><strong class="mono wrap">${esc(selected.base_url || '—')}</strong></div>
+              <div class="status-cell"><span>Auth / Environment</span><strong>${esc(selected.auth_type)} · ${esc(selected.environment)}</strong></div>
+              <div class="status-cell"><span>Write scope</span><strong>${selected.allow_write ? badge('waiting_review', 'writes allowed', 'amber') : badge('ok', 'read-only safe', 'green')}</strong></div>
+            </div>
+            ${selected.description ? `<p class="target-desc">${esc(selected.description)}</p>` : ''}
+            ${report ? `
+              <div class="readiness-head">
+                ${report.ready ? badge('ok', 'READY FOR TEST RUN', 'green') : badge('failed', 'BLOCKED', 'red')}
+                <span class="muted mono">checked ${esc(fmtTime(report.checked_at))}</span>
+              </div>
+              ${report.blocking_reasons?.length ? `<div class="errorbar" style="margin-bottom:10px">${ic('alert', 14)}<span>${esc(report.blocking_reasons.join('；'))}</span></div>` : ''}
+              <div class="check-list">
+                ${report.checks.map((c) => `<div class="check-row check-${esc(c.status)}">
+                  <span class="check-icon">${c.status === 'pass' ? ic('check', 14) : c.status === 'warn' ? ic('alert', 14) : c.status === 'fail' ? ic('x', 14) : ic('loader', 14)}</span>
+                  <div><div class="check-label">${esc(c.label)}${c.blocking === false ? ' <em class="muted">non-blocking</em>' : ''}</div><div class="check-detail">${esc(c.detail)}</div></div>
+                  <span class="check-status mono">${esc(c.status.toUpperCase())}</span>
+                </div>`).join('')}
+              </div>` : `<div class="empty-state">${ic('shield', 26)}<strong>No readiness report yet</strong><span>Run the Environment Inspector to verify connectivity, OpenAPI parsing, authentication, dependencies and write scope before launching a task.</span></div>`}
+            <div class="panel-actions">
+              <button class="btn btn-ghost btn-sm" id="tg-run-from">${ic('play', 13)} New run on this target</button>
+              ${selected.kind === 'CUSTOM' ? `<button class="btn btn-danger btn-sm" id="tg-delete">${ic('x', 13)} Remove target</button>` : ''}
+            </div>
+          ` : `<div class="empty-state">${ic('server', 26)}<strong>No targets</strong><span>Connect an OpenAPI or HTTP target to start.</span></div>`}
+        </div>
+      </section>
+    </div>`
+  root.querySelectorAll('[data-target-key]').forEach((el) => el.addEventListener('click', () => { state.selectedTargetKey = el.dataset.targetKey; renderTargets() }))
+  document.getElementById('tg-refresh')?.addEventListener('click', () => loadTargetsPage())
+  document.getElementById('tg-new')?.addEventListener('click', openTargetModal)
+  document.getElementById('tg-check')?.addEventListener('click', async () => {
+    if (!selected) return
+    state.targetChecking = selected.key
+    renderTargets()
+    try {
+      const rep = await api.checkTarget(selected.key)
+      state.targetChecks[selected.key] = rep
+      toast(rep.ready ? `${selected.name} is ready` : `${selected.name} blocked: ${rep.blocking_reasons?.[0] || 'see inspector'}`, rep.ready ? 'green' : 'red')
+    } catch (err) {
+      toast(err.message, 'red')
+    }
+    state.targetChecking = null
+    renderTargets()
+  })
+  document.getElementById('tg-run-from')?.addEventListener('click', async () => {
+    if (!selected) return
+    await syncTargetOptions()
+    if (!report?.ready) { toast('Run the Environment Inspector first — target is not verified', 'amber'); return }
+    openNewRunModal(selected.key)
+  })
+  document.getElementById('tg-delete')?.addEventListener('click', async () => {
+    if (!selected?.id) return
+    if (!confirm(`Remove target "${selected.name}"?`)) return
+    try { await api.deleteTarget(selected.id); toast('Target removed'); state.selectedTargetKey = null; await loadTargetsPage() } catch (err) { toast(err.message, 'red') }
+  })
+}
+
+function openTargetModal() {
+  const modal = document.getElementById('modal-root')
+  modal.innerHTML = `
+    <div class="modal-backdrop" id="modal-backdrop">
+      <div class="modal modal-lg">
+        <header class="modal-head">
+          <div><div class="eyebrow">ENVIRONMENT ONBOARDING</div><h2>Connect a test target</h2></div>
+          <button class="icon-btn" id="modal-close">${ic('x', 16)}</button>
+        </header>
+        <div class="modal-body">
+          <div class="errorbar" id="tm-error" style="display:none">${ic('alert', 14)}<span></span></div>
+          <div class="field-row">
+            <label class="field"><span>Display name</span><input id="tm-name" placeholder="e.g. Pet Store API" /></label>
+            <label class="field"><span>Adapter type</span><select id="tm-type"><option value="openapi">OpenAPI / Swagger import</option><option value="http">Manual HTTP endpoints</option></select></label>
+          </div>
+          <div class="field-row">
+            <label class="field"><span>Base URL</span><input id="tm-url" class="mono" placeholder="http://127.0.0.1:8080" /></label>
+            <label class="field"><span>Environment</span><select id="tm-env"><option value="testing">testing</option><option value="development">development</option><option value="staging">staging</option><option value="production">production</option></select></label>
+          </div>
+          <label class="field tm-openapi"><span>OpenAPI document <em class="muted">local JSON/YAML path or URL</em></span><input id="tm-spec" class="mono" placeholder="http://127.0.0.1:8080/openapi.json" /></label>
+          <label class="field tm-http" style="display:none"><span>Endpoints <em class="muted">one per line: METHOD /path | description</em></span><textarea id="tm-endpoints" rows="5" class="mono" placeholder="GET /health | health check&#10;POST /items | create item"></textarea></label>
+          <div class="field-row">
+            <label class="field"><span>Auth type</span><select id="tm-auth"><option value="none">none</option><option value="bearer">bearer token</option><option value="api_key">API key header</option><option value="basic">basic auth</option></select></label>
+            <label class="field tm-token-field" style="display:none"><span id="tm-token-label">Token</span><input id="tm-token" class="mono" placeholder="stored locally, masked in API responses" /></label>
+          </div>
+          <div class="field-row tm-basic" style="display:none">
+            <label class="field"><span>Username</span><input id="tm-user" /></label>
+            <label class="field"><span>Password</span><input id="tm-pass" type="password" /></label>
+          </div>
+          <div class="field-row">
+            <label class="checkline"><input type="checkbox" id="tm-authorized" checked /><span>I am authorized to test this target</span></label>
+            <label class="checkline"><input type="checkbox" id="tm-write" /><span>Allow mutating operations (write scope)</span></label>
+          </div>
+          <div class="modal-note">${ic('shield', 14)}<span>Credentials are stored in the local TestPilot database, never returned in API responses, and only used against the authorized target host.</span></div>
+        </div>
+        <footer class="modal-foot">
+          <button class="btn btn-ghost" id="modal-cancel">Cancel</button>
+          <button class="btn btn-primary" id="tm-submit">${ic('plus', 14)} Connect &amp; inspect</button>
+        </footer>
+      </div>
+    </div>`
+  const close = () => { modal.innerHTML = '' }
+  document.getElementById('modal-close')?.addEventListener('click', close)
+  document.getElementById('modal-cancel')?.addEventListener('click', close)
+  document.getElementById('modal-backdrop')?.addEventListener('click', (e) => { if (e.target.id === 'modal-backdrop') close() })
+  const typeSel = document.getElementById('tm-type')
+  const authSel = document.getElementById('tm-auth')
+  const syncFields = () => {
+    const isOpenapi = typeSel.value === 'openapi'
+    modal.querySelector('.tm-openapi').style.display = isOpenapi ? '' : 'none'
+    modal.querySelector('.tm-http').style.display = isOpenapi ? 'none' : ''
+    const auth = authSel.value
+    modal.querySelector('.tm-token-field').style.display = (auth === 'bearer' || auth === 'api_key') ? '' : 'none'
+    modal.querySelector('.tm-basic').style.display = auth === 'basic' ? '' : 'none'
+    document.getElementById('tm-token-label').textContent = auth === 'api_key' ? 'API key value' : 'Bearer token'
+  }
+  typeSel?.addEventListener('change', syncFields)
+  authSel?.addEventListener('change', syncFields)
+  syncFields()
+  document.getElementById('tm-submit')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget
+    const errBox = document.getElementById('tm-error')
+    const fail = (msg) => { errBox.style.display = 'flex'; errBox.querySelector('span').textContent = msg }
+    const type = typeSel.value
+    const auth = authSel.value
+    const auth_config = {}
+    if (auth === 'bearer') auth_config.token = document.getElementById('tm-token').value.trim()
+    if (auth === 'api_key') auth_config.api_key = document.getElementById('tm-token').value.trim()
+    if (auth === 'basic') { auth_config.username = document.getElementById('tm-user').value.trim(); auth_config.password = document.getElementById('tm-pass').value }
+    const payload = {
+      name: document.getElementById('tm-name').value.trim(),
+      adapter_type: type,
+      base_url: document.getElementById('tm-url').value.trim(),
+      auth_type: auth, auth_config,
+      environment: document.getElementById('tm-env').value,
+      authorized: document.getElementById('tm-authorized').checked,
+      allow_write: document.getElementById('tm-write').checked,
+    }
+    if (!payload.name || !payload.base_url) { fail('Name and base URL are required.'); return }
+    if (type === 'openapi') {
+      payload.spec_url = document.getElementById('tm-spec').value.trim()
+      if (!payload.spec_url) { fail('OpenAPI document path or URL is required.'); return }
+    } else {
+      payload.endpoints = document.getElementById('tm-endpoints').value.split('\\n').map((line) => line.trim()).filter(Boolean).map((line) => {
+        const [head, ...rest] = line.split('|')
+        const [method, path] = head.trim().split(/\\s+/, 2)
+        return { method: (method || 'GET').toUpperCase(), path: path || '', description: rest.join('|').trim() || `${(method || 'GET').toUpperCase()} ${path || ''}` }
+      })
+      if (!payload.endpoints.length) { fail('Add at least one HTTP endpoint.'); return }
+    }
+    btn.disabled = true
+    btn.innerHTML = `${ic('loader', 14)} Importing…`
+    try {
+      const created = await api.createTarget(payload)
+      close()
+      state.selectedTargetKey = created.adapter_key
+      await loadTargetsPage()
+      toast(`Target "${created.name}" connected · ${created.endpoint_count} endpoints`)
+      state.targetChecking = created.adapter_key
+      renderTargets()
+      try { state.targetChecks[created.adapter_key] = await api.checkTarget(created.adapter_key) } catch (err) { toast(err.message, 'red') }
+      state.targetChecking = null
+      renderTargets()
+    } catch (err) {
+      fail(err.message)
+      btn.disabled = false
+      btn.innerHTML = `${ic('plus', 14)} Connect &amp; inspect`
+    }
+  })
+}
+
+/* ------------------------------------------------------------------ Models & Agents */
+async function loadModelsPage() {
+  const [layer, status] = await Promise.all([api.models(), refreshStatus()])
+  state.modelLayer = layer
+  state.status = status
+  renderModels()
+}
+
+function renderModels() {
+  const root = document.getElementById('page-root')
+  const layer = state.modelLayer || {}
+  const profiles = Object.entries(layer.profiles || {})
+  const roleOrder = ['default', 'requirement', 'knowledge', 'test_design', 'review', 'defect']
+  const roles = roleOrder.map((r) => [r, layer.roles?.[r]]).filter(([, v]) => v)
+  const roleLabels = { default: 'Global default', requirement: 'Requirement Agent', knowledge: 'Knowledge / Agentic RAG', test_design: 'Test Design Agent', review: 'Review / Critic Agent', defect: 'Defect Analysis Agent' }
+  root.innerHTML = `
+    <div class="page-head">
+      <div><div class="eyebrow">MODEL PROVIDER LAYER</div><h1>Models &amp; Agents</h1><p>Agents depend on a provider-neutral contract. Route local Ollama and OpenAI-compatible cloud APIs globally, per agent, or per task.</p></div>
+      <div class="page-head-actions"><button class="btn btn-ghost" id="md-refresh">${ic('refresh', 14)} Refresh</button></div>
+    </div>
+    <div class="metric-strip">
+      <div class="metric-mini"><span>DEFAULT PROFILE</span><strong class="mono">${esc(layer.default_profile || '—')}</strong></div>
+      <div class="metric-mini"><span>PROVIDER PROFILES</span><strong class="mono">${profiles.length}</strong></div>
+      <div class="metric-mini"><span>ROUTED ROLES</span><strong class="mono">${roles.length}</strong></div>
+      <div class="metric-mini"><span>OVERRIDE SYNTAX</span><strong class="mono">provider:model</strong></div>
+    </div>
+    <div class="model-grid">
+      ${profiles.map(([name, p]) => `<section class="panel model-card">
+        <header class="panel-head"><div><h2 class="panel-title mono">${esc(name)}</h2><p class="panel-sub">${esc(p.type)} provider</p></div>${badge(p.type === 'stub' ? 'waiting_review' : 'ok', p.type === 'stub' ? 'TEST DOUBLE' : 'CONFIGURED', p.type === 'stub' ? 'amber' : 'green')}</header>
+        <div class="panel-body">
+          <div class="kv-list">
+            <div class="kv"><span>Model</span><code>${esc(p.model || '—')}</code></div>
+            <div class="kv"><span>Base URL</span><code>${esc(p.base_url || '—')}</code></div>
+            <div class="kv"><span>API key</span><code>${p.api_key_configured ? 'configured (masked)' : 'not required / not set'}</code></div>
+            <div class="kv"><span>Context / predict</span><code>${esc(p.num_ctx ?? '—')} / ${esc(p.num_predict ?? '—')}</code></div>
+          </div>
+          <div class="cap-row">${(p.capabilities || []).map((c) => `<span class="tag">${esc(c)}</span>`).join('')}</div>
+        </div>
+      </section>`).join('')}
+    </div>
+    <section class="panel">
+      <header class="panel-head"><div><h2 class="panel-title">Agent routing matrix</h2><p class="panel-sub">Effective model per workflow role</p></div><span class="tag">3-level precedence: task → agent → global</span></header>
+      <div class="table-scroll"><table class="dtable">
+        <thead><tr><th>AGENT ROLE</th><th>PROVIDER</th><th>MODEL</th><th>SOURCE</th><th>TEMPERATURE</th><th>NUM_CTX</th><th>CAPABILITIES</th></tr></thead>
+        <tbody>${roles.map(([role, r]) => `<tr>
+          <td><div class="cell-title">${esc(roleLabels[role] || role)}</div><div class="cell-sub mono">${esc(role)}</div></td>
+          <td>${badge(r.provider === 'ollama' ? 'ok' : r.provider === 'openai' ? 'running' : 'waiting_review', r.provider, r.provider === 'ollama' ? 'green' : r.provider === 'openai' ? 'blue' : 'amber')}</td>
+          <td class="mono">${esc(r.model || '—')}</td>
+          <td><span class="tag">${esc(r.source || 'global')}</span></td>
+          <td class="mono">${esc(r.temperature ?? '—')}</td>
+          <td class="mono">${esc(r.num_ctx ?? '—')}</td>
+          <td>${(r.capabilities || []).map((c) => `<span class="tag">${esc(c)}</span>`).join(' ')}</td>
+        </tr>`).join('')}</tbody>
+      </table></div>
+    </section>
+    <div class="grid-2">
+      <section class="panel">
+        <header class="panel-head"><div><h2 class="panel-title">How routing is configured</h2><p class="panel-sub">Environment variables · no hard-coded keys</p></div></header>
+        <div class="panel-body">
+          <div class="kv-list">
+            <div class="kv"><span>Global default</span><code>LLM_MODE=ollama | api</code></div>
+            <div class="kv"><span>Provider profiles</span><code>LLM_PROVIDERS_JSON</code></div>
+            <div class="kv"><span>Agent routing</span><code>LLM_AGENT_MODELS_JSON</code></div>
+            <div class="kv"><span>Task override</span><code>TaskCreate.model_override</code></div>
+            <div class="kv"><span>Secret handling</span><code>API keys via env / local profile, masked in all API responses</code></div>
+          </div>
+          <p class="target-desc">Example task override: <code>cloud:gpt-4o-mini</code> for a specific run, or configure <code>{"test_design":"cloud:gpt-4o-mini","defect":"local"}</code> per agent. Local JSON repair and Pydantic validation remain active for small models.</p>
+        </div>
+      </section>
+      <section class="panel">
+        <header class="panel-head"><div><h2 class="panel-title">External coding agent runtimes</h2><p class="panel-sub">Architectural boundary · post-MVP</p></div>${badge('waiting_review', 'RESERVED', 'purple')}</header>
+        <div class="panel-body">
+          <p class="target-desc">Codex CLI, Claude Code and similar coding agents are <strong>execution runtimes</strong>, not LLM providers. TestPilot keeps them outside the model layer so the core workflow never depends on local CLI login state or shell permissions.</p>
+          <div class="kv-list">
+            <div class="kv"><span>Planned contract</span><code>BaseAgentRuntime.detect / execute / status / terminate</code></div>
+            <div class="kv"><span>Isolation</span><code>process workdir · timeout · permission whitelist</code></div>
+            <div class="kv"><span>Current MVP</span><code>LLM providers + deterministic executor only</code></div>
+          </div>
+        </div>
+      </section>
+    </div>`
+  document.getElementById('md-refresh')?.addEventListener('click', () => loadModelsPage())
+}
+
 /* ------------------------------------------------------------------ boot */
 async function boot() {
   const parsed = parseHash()
@@ -1202,6 +1591,7 @@ async function boot() {
   state.taskId = parsed.taskId || null
   shell()
   await refreshStatus(true)
+  await syncTargetOptions()
   updateRuntime()
   statusTimer = setInterval(() => refreshStatus(), 30000)
   window.addEventListener('hashchange', () => {
