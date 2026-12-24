@@ -21,3 +21,13 @@
 ### Infrastructure
 
 - Read-only targets (`allow_write=false`) filter mutating endpoints and executor blocks non-GET requests as a second line of defence.
+
+### Fixed (cloud-model verification)
+
+- Cross-requirement semantic duplicates are merged by core HTTP behaviour (method/path/fixtures/auth/body/expected status), unioning `requirement_ids` and assertions instead of keeping near-identical cases or losing coverage.
+- Case keys are guaranteed unique even when per-requirement design batches reuse raw keys (`TC-001-2` collisions).
+- Ownership/state consistency checks reject self-contradictory order cases (e.g. alice expecting 403 on her own order, or `409 ORDER_NOT_CANCELABLE` on a PAID fixture, `401` with a valid token) before execution, preventing bad cases from masquerading as product defects.
+- `{{username:notexist}}` fixture added for nonexistent-user login negative cases.
+- Deterministic review is the authoritative quality gate; LLM Review/Critic findings are surfaced as advisory and can no longer trigger unbounded redesign loops or fail an already validated suite.
+- Deterministic failure classification/title/severity/root cause takes precedence over LLM wording when a known failure category is identified.
+- Added regression tests for cross-requirement dedup, unique keys, ownership/state semantics, conflicting duplicates and deterministic defect grounding.
