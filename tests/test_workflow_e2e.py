@@ -97,7 +97,7 @@ def test_workflow_bug_mode_finds_two_product_defects_and_generates_report(isolat
     results = list_results(task["id"])
     defect_by_case = {d["case_key"]: d for d in results["defects"]}
     assert set(defect_by_case) == {"TC-004", "TC-006"}
-    assert all(d["category"] == "product_defect" for d in defect_by_case.values())
+    assert all(d["category"] == "target_bug" for d in defect_by_case.values())
     assert defect_by_case["TC-004"]["severity"] == "critical"
     assert defect_by_case["TC-006"]["severity"] == "high"
     assert defect_by_case["TC-006"]["evidence"]["rule_ref"]
@@ -109,7 +109,7 @@ def test_workflow_bug_mode_finds_two_product_defects_and_generates_report(isolat
     assert "TC-004" in text and "TC-006" in text
     assert "已发货订单仍可被取消" in text
     assert "越权" in text or "越权访问" in text or "越权" in text
-    assert "product_defect" in text
+    assert "target_bug" in text
 
 
 def test_workflow_all_cases_rejected_marks_failed(isolated_env, mock_server, monkeypatch):
