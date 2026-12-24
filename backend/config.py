@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     llm_base_url: str = "https://api.deepseek.com"
     llm_api_key: str = ""
     llm_model: str = "deepseek-chat"
+    # Provider-neutral model layer (see backend/llm): optional JSON profiles + per-agent routing.
+    llm_providers_json: str = ""
+    llm_agent_models_json: str = ""
 
     # Local hashing embedding enables hybrid retrieval without any external dependency.
     # Set EMBEDDING_PROVIDER=openai to use an OpenAI-compatible embedding endpoint.

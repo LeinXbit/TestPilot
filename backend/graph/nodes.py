@@ -183,7 +183,7 @@ def api_discovery_node(state: TestState) -> dict[str, Any]:
 def requirement_agent_node(state: TestState) -> dict[str, Any]:
     settings = get_settings()
     task_id = state["task_id"]
-    llm = LLMClient(settings, task_id=task_id)
+    llm = LLMClient(settings, task_id=task_id, node="requirement", model_override=state.get("model_override"))
     result = analyze_requirements(llm, state["requirement_text"])
     analysis: RequirementAnalysis = result.data
     if not analysis.requirements:
@@ -215,7 +215,7 @@ def knowledge_agent_node(state: TestState) -> dict[str, Any]:
     target_key = state.get("target_key") or "mock_shop"
     analysis = RequirementAnalysis.model_validate(state["requirement_analysis"])
     requirements = _requirements_list(analysis.model_dump())
-    llm = LLMClient(settings, task_id=task_id)
+    llm = LLMClient(settings, task_id=task_id, node="knowledge", model_override=state.get("model_override"))
     max_rounds = max(1, settings.knowledge_max_rounds)
 
     try:
@@ -343,7 +343,7 @@ def test_design_agent_node(state: TestState) -> dict[str, Any]:
             for req in analysis.requirements
             if req.id in set(subset)
         ]
-    llm = LLMClient(settings, task_id=task_id)
+    llm = LLMClient(settings, task_id=task_id, node="test_design", model_override=state.get("model_override"))
     outcome: DesignOutcome = design_test_cases(
         llm,
         analysis.model_dump(),
@@ -463,7 +463,7 @@ def review_agent_node(state: TestState) -> dict[str, Any]:
     requirements = _requirements_list(analysis.model_dump())
     cases = list(state.get("test_cases") or [])
     coverage = _coverage(analysis, cases)
-    llm = LLMClient(settings, task_id=task_id)
+    llm = LLMClient(settings, task_id=task_id, node="review", model_override=state.get("model_override"))
     try:
         result = review_cases(llm, requirements, cases, coverage, target_key, state.get("design_feedback", ""))
         review: ReviewResult = result.data
@@ -611,7 +611,7 @@ def defect_analysis_node(state: TestState) -> dict[str, Any]:
             pass
 
         try:
-            llm = LLMClient(settings, task_id=task_id)
+            llm = LLMClient(settings, task_id=task_id, node="defect", model_override=state.get("model_override"))
             result = analyze_defect(llm, case, execution, requirements, chunks)
             defect = result.data.model_copy(update={"case_key": case_key})
         except Exception as exc:  # noqa: BLE001

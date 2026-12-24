@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from backend.config import get_settings
+from backend.llm import describe_models
 from backend.services.analytics import (
     AGENT_CATALOG,
     get_knowledge_overview,
@@ -30,6 +31,12 @@ def overview_endpoint() -> dict:
 @router.get("/system/status")
 def system_status_endpoint() -> dict:
     return get_system_status(get_settings())
+
+
+@router.get("/system/models")
+def system_models_endpoint() -> dict:
+    """Provider-neutral model layer: profiles, capabilities and per-agent resolution."""
+    return describe_models(get_settings())
 
 
 @router.get("/targets")

@@ -11,6 +11,7 @@ class TestState(TypedDict, total=False):
     target_base_url: str
     auto_approve: bool
     model_name: str
+    model_override: str | None
 
     target_profile: dict[str, Any]
     discovery_summary: dict[str, Any]

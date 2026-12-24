@@ -14,7 +14,9 @@ class TaskCreate(BaseModel):
     document_id: int | None = None
     requirement_text: str | None = None
     target_key: str | None = None
+    target_id: str | None = None
     target_base_url: str | None = None
+    model_override: str | None = Field(default=None, max_length=160, description="单次任务模型覆盖，如 local:qwen2.5:3b 或 cloud:gpt-4o-mini")
     auto_approve: bool = False
 
     @model_validator(mode="after")
@@ -39,6 +41,7 @@ class TaskListItem(BaseModel):
     status: TaskStatus
     current_node: str | None = None
     target_key: str = "mock_shop"
+    target_id: str | None = None
     target_name: str = ""
     model_name: str = ""
     created_at: str
@@ -50,8 +53,10 @@ class TaskDetail(TaskListItem):
 
     requirement_text: str
     target_key: str = "mock_shop"
+    target_id: str | None = None
     target_base_url: str
     model_name: str = ""
+    model_override: str | None = None
     auto_approve: bool
     error: str | None = None
     report_path: str | None = None

@@ -59,6 +59,8 @@ def _ensure_sqlite_columns(engine: Engine) -> None:
         "tasks": {
             "target_key": "VARCHAR(60) DEFAULT 'mock_shop'",
             "model_name": "VARCHAR(120)",
+            "target_id": "VARCHAR(36)",
+            "model_override": "VARCHAR(160)",
         },
         "test_cases": {
             "review_json": "JSON DEFAULT '{}'",

@@ -18,6 +18,7 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 from backend.config import Settings, get_settings
+from backend.llm import resolve_model
 from backend.services.events import add_tokens, log_event, update_task
 
 logger = logging.getLogger(__name__)
@@ -99,11 +100,21 @@ def _schema_hint(schema_cls: type[BaseModel]) -> str:
 
 
 class LLMClient:
-    def __init__(self, settings: Settings | None = None, task_id: str | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        task_id: str | None = None,
+        *,
+        node: str | None = None,
+        model_override: str | None = None,
+    ) -> None:
         self.settings = settings or get_settings()
         self.task_id = task_id
+        self.node = node
+        self.model_override = model_override
         self._client: Any = None  # OpenAI client injection point used by tests
         self._http: httpx.Client | None = None
+        self.resolved = resolve_model(node, self.settings, model_override)
 
     # ------------------------------------------------------------------ helpers
     def _event(self, node: str, payload: dict[str, Any], duration_ms: float | None = None) -> None:
@@ -142,7 +153,7 @@ class LLMClient:
         *,
         num_predict: int | None = None,
     ) -> LLMResult:
-        mode = self.settings.effective_llm_mode
+        mode = self.resolved.provider
         if mode == "stub":
             return self._structured_stub(node, schema_cls, context)
         if mode == "ollama":
@@ -169,31 +180,31 @@ class LLMClient:
     def _http_client(self) -> httpx.Client:
         if self._http is None:
             self._http = httpx.Client(
-                base_url=self.settings.ollama_base_url.rstrip("/"),
-                timeout=httpx.Timeout(self.settings.ollama_timeout_s, connect=5.0),
+                base_url=self.resolved.base_url.rstrip("/"),
+                timeout=httpx.Timeout(self.resolved.timeout_s, connect=5.0),
             )
         return self._http
 
     def _ollama_generate(self, prompt: str, num_predict: int | None = None) -> tuple[str, int, int, float]:
         payload = {
-            "model": self.settings.ollama_model,
+            "model": self.resolved.model,
             "prompt": prompt,
             "stream": False,
             "format": "json",
-            "keep_alive": self.settings.ollama_keep_alive,
+            "keep_alive": self.resolved.keep_alive,
             "options": {
-                "temperature": self.settings.llm_temperature,
-                "num_predict": int(num_predict or self.settings.ollama_num_predict),
-                "num_ctx": int(self.settings.ollama_num_ctx),
+                "temperature": self.resolved.temperature,
+                "num_predict": int(num_predict or self.resolved.num_predict),
+                "num_ctx": int(self.resolved.num_ctx),
             },
         }
         started = time.perf_counter()
         try:
             response = self._http_client().post("/api/generate", json=payload)
         except httpx.TimeoutException as exc:
-            raise LLMError(f"Ollama request timed out after {self.settings.ollama_timeout_s}s") from exc
+            raise LLMError(f"Ollama request timed out after {self.resolved.timeout_s}s") from exc
         except httpx.HTTPError as exc:
-            raise LLMError(f"Ollama unreachable at {self.settings.ollama_base_url}: {exc}") from exc
+            raise LLMError(f"Ollama unreachable at {self.resolved.base_url}: {exc}") from exc
         elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
         if response.status_code != 200:
             raise LLMError(f"Ollama HTTP {response.status_code}: {response.text[:400]}")
@@ -210,7 +221,7 @@ class LLMClient:
         *,
         num_predict: int | None = None,
     ) -> LLMResult:
-        if not self.settings.ollama_base_url or not self.settings.ollama_model:
+        if not self.resolved.base_url or not self.resolved.model:
             raise LLMConfigurationError("OLLAMA_BASE_URL / OLLAMA_MODEL 未配置")
         base_prompt = (
             f"{system_prompt}\n\n"
@@ -231,7 +242,7 @@ class LLMClient:
                 total_latency += (time.perf_counter() - started) * 1000
                 last_error = str(exc)
                 payload = {
-                    "mode": "ollama", "model": self.settings.ollama_model, "attempt": attempt,
+                    "mode": "ollama", "model": self.resolved.model, "attempt": attempt,
                     "ok": False, "error": last_error[:300], "tokens_in": 0, "tokens_out": 0,
                 }
                 self._event(node, payload, duration_ms=round((time.perf_counter() - started) * 1000, 1))
@@ -257,7 +268,7 @@ class LLMClient:
                     error_text = str(exc)[:500]
                 last_error = error_text
                 payload = {
-                    "mode": "ollama", "model": self.settings.ollama_model, "attempt": attempt,
+                    "mode": "ollama", "model": self.resolved.model, "attempt": attempt,
                     "ok": False, "error": error_text[:500], "tokens_in": tokens_in, "tokens_out": tokens_out,
                     "latency_ms": _elapsed,
                 }
@@ -274,7 +285,7 @@ class LLMClient:
                     )
                 continue
             payload = {
-                "mode": "ollama", "model": self.settings.ollama_model, "attempt": attempt, "ok": True,
+                "mode": "ollama", "model": self.resolved.model, "attempt": attempt, "ok": True,
                 "tokens_in": tokens_in, "tokens_out": tokens_out, "latency_ms": _elapsed,
                 "total_duration_ms": round(total_latency + _elapsed, 1),
             }
@@ -285,7 +296,7 @@ class LLMClient:
                 prompt_tokens=total_in,
                 completion_tokens=total_out,
                 mode="ollama",
-                model=self.settings.ollama_model,
+                model=self.resolved.model,
                 latency_ms=round(total_latency + _elapsed, 1),
                 raw=last_raw,
             )
@@ -299,13 +310,13 @@ class LLMClient:
     def _get_openai(self) -> Any:
         if self._client is not None:
             return self._client
-        if not self.settings.llm_api_key or self.settings.llm_api_key == "sk-xxx":
+        if not self.resolved.api_key or self.resolved.api_key == "sk-xxx":
             raise LLMConfigurationError("LLM_API_KEY 未配置")
         from openai import OpenAI
 
         self._client = OpenAI(
-            api_key=self.settings.llm_api_key,
-            base_url=self.settings.llm_base_url,
+            api_key=self.resolved.api_key,
+            base_url=self.resolved.base_url,
             timeout=120.0,
             max_retries=1,
         )
@@ -331,10 +342,10 @@ class LLMClient:
         def _complete(current_messages: list[dict[str, str]]):
             started = time.perf_counter()
             response = client.chat.completions.create(
-                model=self.settings.llm_model,
+                model=self.resolved.model,
                 messages=current_messages,
                 response_format={"type": "json_object"},
-                temperature=self.settings.llm_temperature,
+                temperature=self.resolved.temperature,
             )
             return response, round((time.perf_counter() - started) * 1000, 1)
 
@@ -363,7 +374,7 @@ class LLMClient:
                 last_error = error_text
                 self._event(
                     node,
-                    {"mode": "openai", "model": self.settings.llm_model, "attempt": attempt, "ok": False,
+                    {"mode": "openai", "model": self.resolved.model, "attempt": attempt, "ok": False,
                      "error": error_text[:400], "tokens_in": p_tokens, "tokens_out": c_tokens, "latency_ms": latency_ms},
                     duration_ms=latency_ms,
                 )
@@ -375,7 +386,7 @@ class LLMClient:
                 continue
             self._event(
                 node,
-                {"mode": "openai", "model": self.settings.llm_model, "attempt": attempt, "ok": True,
+                {"mode": "openai", "model": self.resolved.model, "attempt": attempt, "ok": True,
                  "tokens_in": p_tokens, "tokens_out": c_tokens, "latency_ms": latency_ms},
                 duration_ms=latency_ms,
             )
@@ -385,7 +396,7 @@ class LLMClient:
                 prompt_tokens=total_in,
                 completion_tokens=total_out,
                 mode="openai",
-                model=self.settings.llm_model,
+                model=self.resolved.model,
                 latency_ms=latency_ms,
                 raw=last_raw,
             )

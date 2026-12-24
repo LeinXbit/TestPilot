@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from backend.config import Settings, get_settings
+from backend.llm import resolve_model
 from backend.database.models import (
     DefectRecord,
     Document,
@@ -49,6 +50,10 @@ def create_task(payload: TaskCreate, settings: Settings | None = None) -> dict[s
         if not explicit_base:
             raise ValueError(f"target {target_key} has no base URL")
 
+        model_override = (payload.model_override or "").strip() or None
+        if model_override:
+            # Validate provider/profile syntax early; never persist a broken override.
+            resolve_model("test_design", settings, model_override)
         task = Task(
             id=str(uuid.uuid4()),
             title=payload.title.strip(),
@@ -57,6 +62,7 @@ def create_task(payload: TaskCreate, settings: Settings | None = None) -> dict[s
             target_key=adapter.key,
             target_base_url=explicit_base.rstrip("/"),
             model_name=settings.model_name,
+            model_override=model_override,
             auto_approve=payload.auto_approve,
             status="created",
         )
@@ -80,9 +86,11 @@ def serialize_task(task: Task, settings: Settings | None = None) -> dict[str, An
         "current_node": task.current_node,
         "requirement_text": task.requirement_text,
         "target_key": target_key,
+        "target_id": getattr(task, "target_id", None),
         "target_name": target_name,
         "target_base_url": task.target_base_url,
         "model_name": getattr(task, "model_name", None) or settings.model_name,
+        "model_override": getattr(task, "model_override", None),
         "auto_approve": task.auto_approve,
         "error": task.error,
         "report_path": task.report_path,

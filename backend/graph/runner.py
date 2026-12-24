@@ -37,6 +37,7 @@ def run_task(task_id: str, resume: bool = False, settings: Settings | None = Non
             "target_key": getattr(task, "target_key", None) or "mock_shop",
             "target_base_url": task.target_base_url,
             "model_name": getattr(task, "model_name", None) or settings.model_name,
+            "model_override": getattr(task, "model_override", None) or None,
             "auto_approve": bool(task.auto_approve),
             "target_profile": {},
             "discovery_summary": {},
