@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 
 from backend.config import PROJECT_ROOT, Settings, get_settings
 from backend.executor.fixtures import FixtureError, build_placeholder_map
+from backend.executor.request_builder import RequestBuildError
 from backend.executor.suite_builder import build_suite
 from backend.schemas.result import ExecutionResult
 
@@ -21,9 +22,27 @@ HARNESS_SOURCE = Path(__file__).resolve().parent / "pytest_harness.py"
 
 def _error_results(cases: list[dict[str, Any]], message: str) -> list[ExecutionResult]:
     return [
-        ExecutionResult(case_key=case["case_key"], status="error", assertion_message=message)
+        ExecutionResult(
+            case_key=case["case_key"],
+            status="error",
+            assertion_message=message,
+        )
         for case in cases
     ]
+
+
+def _request_summary(case: dict[str, Any]) -> str:
+    request = case.get("request") or {}
+    return json.dumps(
+        {
+            "method": request.get("method"),
+            "path": request.get("path"),
+            "path_params": request.get("path_params"),
+            "json": request.get("json"),
+        },
+        ensure_ascii=False,
+        default=str,
+    )[:1200]
 
 
 def _parse_junit(path: Path) -> dict[str, dict[str, Any]]:
@@ -87,6 +106,7 @@ def run_suite(
     settings = settings or get_settings()
     if not cases:
         return []
+    original_cases = list(cases)
     if not _host_allowed(target_base_url, settings, target_key):
         return _error_results(cases, f"ENV_TARGET_NOT_ALLOWED: {target_base_url} 不在允许的主机白名单中")
 
@@ -103,9 +123,48 @@ def run_suite(
 
         adapter = get_adapter(target_key, settings)
         placeholder_map = adapter.prepare_fixtures(target_base_url, settings)
-        suite = build_suite(cases, placeholder_map, default_headers=adapter.default_headers(settings))
     except Exception as exc:  # noqa: BLE001
         return _error_results(cases, f"ENV_PREPARE: {exc}")
+
+    # Execution-side safety and deterministic request construction. Cases that fail
+    # here are never sent over the network; other valid cases still execute.
+    blocked_results: list[ExecutionResult] = []
+    runnable_cases: list[dict[str, Any]] = []
+    for case in cases:
+        request = case.get("request") or {}
+        method = str(request.get("method") or "GET").upper()
+        path = str(request.get("path") or "")
+        allowed_fn = getattr(adapter, "allows_request", None)
+        if callable(allowed_fn) and not allowed_fn(method, path, settings):
+            blocked_results.append(
+                ExecutionResult(
+                    case_key=case["case_key"],
+                    status="error",
+                    request_excerpt=_request_summary(case),
+                    assertion_message=f"EXECUTOR_WRITE_BLOCKED: {method} {path} 被目标只读策略拒绝",
+                )
+            )
+            continue
+        runnable_cases.append(case)
+
+    build_errors: list[dict[str, Any]] = []
+    suite = build_suite(cases=runnable_cases, placeholder_map=placeholder_map, default_headers=adapter.default_headers(settings), errors=build_errors)
+    if build_errors:
+        error_by_key = {item["case_key"]: item["error"] for item in build_errors}
+        for case in runnable_cases:
+            if case["case_key"] in error_by_key:
+                blocked_results.append(
+                    ExecutionResult(
+                        case_key=case["case_key"],
+                        status="error",
+                        request_excerpt=_request_summary(case),
+                        assertion_message=f"EXECUTOR_REQUEST_BUILD: {error_by_key[case['case_key']]}",
+                    )
+                )
+        runnable_cases = [case for case in runnable_cases if case["case_key"] not in error_by_key]
+    if not runnable_cases:
+        return blocked_results
+    cases = runnable_cases
 
     suite_path = run_dir / "suite.json"
     results_path = run_dir / "observations.jsonl"
@@ -122,6 +181,7 @@ def run_suite(
             "TESTPILOT_RESULTS": str(results_path),
             "TESTPILOT_REQUEST_TIMEOUT": str(settings.request_timeout_s),
             "TESTPILOT_PROJECT_ROOT": str(PROJECT_ROOT),
+            "TESTPILOT_RESET_URL": adapter.reset_before_case_url(settings) or "",
             "PYTHONDONTWRITEBYTECODE": "1",
         }
     )
@@ -169,6 +229,7 @@ def run_suite(
                     status=obs.get("status", "error"),
                     http_status=obs.get("http_status"),
                     duration_ms=float(obs.get("duration_ms") or 0.0),
+                    request_excerpt=obs.get("request_excerpt") or "",
                     response_excerpt=obs.get("response_excerpt") or "",
                     assertion_message=obs.get("assertion_message"),
                 )
@@ -188,4 +249,6 @@ def run_suite(
                 else "ENV_ERROR: no execution result recorded for this case"
             )
             results.append(ExecutionResult(case_key=key, status="error", assertion_message=message))
-    return results
+    combined = blocked_results + results
+    order = {case["case_key"]: index for index, case in enumerate(original_cases)}
+    return sorted(combined, key=lambda item: order.get(item.case_key, 10**6))

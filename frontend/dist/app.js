@@ -40,8 +40,8 @@ function ic(name, size = 15) {
 const TONES = {
   completed: 'green', passed: 'green', approved: 'green', done: 'green', ok: 'green', healthy: 'green',
   running: 'blue', waiting_review: 'amber', waiting: 'amber', revise: 'amber', created: 'gray', pending: 'gray', skipped: 'gray',
-  failed: 'red', error: 'red', rejected: 'red', product_defect: 'red', critical: 'red', high: 'red', low: 'blue',
-  test_case_issue: 'amber', medium: 'amber', env_issue: 'purple', unreachable: 'red',
+  failed: 'red', error: 'red', rejected: 'red', product_defect: 'red', target_bug: 'red', executor_issue: 'red', critical: 'red', high: 'red', low: 'blue',
+  test_case_issue: 'amber', medium: 'amber', env_issue: 'purple', environment_issue: 'purple', unreachable: 'red',
 }
 const tone = (value) => TONES[value] || 'gray'
 

@@ -22,6 +22,7 @@ class TestState(TypedDict, total=False):
     retrieved_chunks: list[dict[str, Any]]
     test_cases: list[dict[str, Any]]
     accepted_cases: list[dict[str, Any]]
+    validation_report: dict[str, Any]
     design_feedback: str
     repair_count: int
     review: dict[str, Any]

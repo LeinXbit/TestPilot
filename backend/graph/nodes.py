@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import functools
+import json
 import time
+from pathlib import Path
 from typing import Any, Callable
 
 from sqlalchemy import delete, select
 
-from backend.agents.defect_analysis import analyze_defect
+from backend.agents.defect_analysis import analyze_defect, deterministic_defect, merge_preliminary
+from backend.agents.failure_classifier import classify_failure, normalize_category
 from backend.agents.knowledge import grade_evidence, heuristic_grade, heuristic_queries, plan_retrieval
 from backend.agents.llm import LLMClient
 from backend.agents.requirement import analyze_requirements
@@ -33,7 +36,7 @@ from backend.reporting.generator import generate_report
 from backend.schemas.defect import Defect, DefectEvidence
 from backend.schemas.knowledge import KnowledgeGrade, KnowledgePlan
 from backend.schemas.requirement import RequirementAnalysis
-from backend.schemas.review import ReviewResult
+from backend.schemas.review import ReviewIssue, ReviewResult
 from backend.schemas.test_case import TestCase
 from backend.services.events import log_event, update_task
 from backend.services.tasks import list_requirements
@@ -105,11 +108,22 @@ def _requirements_list(analysis: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
-def _coverage(analysis: RequirementAnalysis, cases: list[dict[str, Any]]) -> dict[str, Any]:
+def _required_min_cases(analysis: RequirementAnalysis, settings: Any) -> int:
+    """Minimum valid case count: 2 per requirement capped at min_design_cases (default 8)."""
+    count = len(analysis.requirements)
+    if count == 0:
+        return int(getattr(settings, "min_design_cases", 8))
+    cap = int(getattr(settings, "min_design_cases", 8))
+    return max(count, min(cap, 2 * count))
+
+
+def _coverage(analysis: RequirementAnalysis, cases: list[dict[str, Any]], required_min_cases: int = 0) -> dict[str, Any]:
     covered: list[str] = []
     missing: list[str] = []
+    per_counts: dict[str, int] = {}
     for req in analysis.requirements:
         related = [c for c in cases if req.id in (c.get("requirement_ids") or [])]
+        per_counts[req.id] = len(related)
         if related:
             covered.append(req.id)
         else:
@@ -120,6 +134,9 @@ def _coverage(analysis: RequirementAnalysis, cases: list[dict[str, Any]]) -> dic
         "covered_requirement_ids": covered,
         "missing_requirement_ids": missing,
         "case_count": len(cases),
+        "per_requirement_counts": per_counts,
+        "required_min_cases": required_min_cases,
+        "coverage_rate": round(len(covered) / len(analysis.requirements), 4) if analysis.requirements else 0.0,
     }
 
 
@@ -370,8 +387,9 @@ def post_validate_node(state: TestState) -> dict[str, Any]:
     target_key = state.get("target_key") or "mock_shop"
     adapter = get_adapter(target_key, settings)
     profile = state.get("target_profile") or adapter.profile(settings)
-    allowed_operations = {(e["method"], e["path"]) for e in profile.get("endpoints", [])}
-    text_operations = {(e["method"], e["path"]) for e in profile.get("endpoints", []) if e.get("response_kind") == "text"}
+    endpoints = [e for e in profile.get("endpoints", []) if not e.get("safe_mutating")]
+    allowed_operations = {(e["method"], e["path"]) for e in endpoints}
+    text_operations = {(e["method"], e["path"]) for e in endpoints if e.get("response_kind") == "text"}
 
     raw_cases: list[TestCase] = []
     schema_rejected: list[dict[str, Any]] = []
@@ -386,6 +404,7 @@ def post_validate_node(state: TestState) -> dict[str, Any]:
     with session_scope() as session:
         knowledge_keys = set(session.scalars(select(KbChunk.chunk_key)).all())
 
+    audit: dict[str, Any] = {}
     valid, rejected = validate_cases(
         raw_cases,
         allowed_placeholders=adapter.allowed_placeholder_keys(settings),
@@ -395,15 +414,47 @@ def post_validate_node(state: TestState) -> dict[str, Any]:
         auth_header=adapter.auth_header,
         text_operations=text_operations,
         placeholder_aliases=adapter.placeholder_aliases(settings),
+        endpoints=endpoints,
+        error_codes=adapter.error_codes(settings),
+        audit=audit,
     )
     rejected = [*schema_rejected, *rejected]
+    audit["schema_rejected"] = schema_rejected
+    audit["rejected_count"] = len(rejected)
+    audit["valid_count"] = len(valid)
+    audit["task_id"] = task_id
+    audit["target"] = target_key
+    audit_dir = Path(settings.runs_dir) / task_id
+    audit_dir.mkdir(parents=True, exist_ok=True)
+    audit_path = audit_dir / "design_audit.json"
+    try:
+        audit_path.write_text(json.dumps(audit, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    except OSError:
+        audit_path = None
+
+    validation_report = {
+        "raw_count": audit.get("raw_count", len(raw_cases)),
+        "valid_count": len(valid),
+        "rejected_count": len(rejected),
+        "deduplicated_count": len(audit.get("duplicates") or []),
+        "rejected": rejected[:20],
+        "duplicates": (audit.get("duplicates") or [])[:20],
+        "normalizations": (audit.get("normalizations") or [])[:30],
+        "audit_path": str(audit_path) if audit_path else "",
+    }
     log_event(
         task_id,
         "post_validate",
         "validation",
         {
+            "raw_count": validation_report["raw_count"],
             "valid": len(valid),
+            "rejected_count": len(rejected),
             "rejected": rejected[:10],
+            "deduplicated_count": validation_report["deduplicated_count"],
+            "duplicates": validation_report["duplicates"][:10],
+            "normalization_count": len(validation_report["normalizations"]),
+            "audit_path": validation_report["audit_path"],
             "target": target_key,
             "feedback": (state.get("design_feedback") or "")[:300],
         },
@@ -429,13 +480,13 @@ def post_validate_node(state: TestState) -> dict[str, Any]:
                         status="proposed",
                     )
                 )
-        return {"test_cases": valid, "accepted_cases": valid, "design_feedback": "", "error": None}
+        return {"test_cases": valid, "accepted_cases": valid, "validation_report": validation_report, "design_feedback": "", "error": None}
 
     existing = list(state.get("accepted_cases") or [])
     if existing:
         # A targeted review-retry produced nothing extra: keep already-valid cases.
         log_event(task_id, "post_validate", "warning", {"message": "targeted design retry produced no valid cases; keeping previous valid cases"})
-        return {"test_cases": existing, "accepted_cases": existing, "design_feedback": "", "error": None}
+        return {"test_cases": existing, "accepted_cases": existing, "validation_report": validation_report, "design_feedback": "", "error": None}
 
     repair_count = int(state.get("repair_count") or 0) + 1
     detail = "；".join(f"{item.get('case_key')}({' '.join(item.get('reasons', []))})" for item in rejected[:6]) or "模型未返回任何用例"
@@ -447,11 +498,12 @@ def post_validate_node(state: TestState) -> dict[str, Any]:
         return {
             "test_cases": [],
             "accepted_cases": [],
+            "validation_report": validation_report,
             "repair_count": repair_count,
             "design_feedback": feedback,
             "error": f"test_design_agent 连续 {repair_count} 轮未产出合法用例：{detail[:600]}",
         }
-    return {"test_cases": [], "accepted_cases": [], "repair_count": repair_count, "design_feedback": feedback, "error": None}
+    return {"test_cases": [], "accepted_cases": [], "validation_report": validation_report, "repair_count": repair_count, "design_feedback": feedback, "error": None}
 
 
 @traced("review_agent")
@@ -462,22 +514,71 @@ def review_agent_node(state: TestState) -> dict[str, Any]:
     analysis = RequirementAnalysis.model_validate(state["requirement_analysis"])
     requirements = _requirements_list(analysis.model_dump())
     cases = list(state.get("test_cases") or [])
-    coverage = _coverage(analysis, cases)
+    validation_report = dict(state.get("validation_report") or {})
+    required_min_cases = _required_min_cases(analysis, settings)
+    coverage = _coverage(analysis, cases, required_min_cases)
+    deterministic = deterministic_review(requirements, coverage, required_min_cases, validation_report)
     llm = LLMClient(settings, task_id=task_id, node="review", model_override=state.get("model_override"))
+    llm_review: ReviewResult | None = None
     try:
-        result = review_cases(llm, requirements, cases, coverage, target_key, state.get("design_feedback", ""))
-        review: ReviewResult = result.data
-        source = "llm"
+        result = review_cases(
+            llm,
+            requirements,
+            cases,
+            coverage,
+            target_key,
+            state.get("design_feedback", ""),
+            validation_report=validation_report,
+            required_min_cases=required_min_cases,
+        )
+        llm_review = result.data
+        source = "deterministic+llm_advisory"
     except Exception as exc:  # noqa: BLE001
         log_event(task_id, "review_agent", "warning", {"fallback": "deterministic", "error": str(exc)[:500]})
-        review = deterministic_review(requirements, coverage)
         source = "deterministic_fallback"
-    # Deterministic coverage is authoritative: never mask an uncovered requirement.
-    missing = sorted(set(review.missing_requirement_ids) | set(coverage["missing_requirement_ids"]))
-    review = review.model_copy(update={"missing_requirement_ids": missing})
+
+    # Deterministic quality gate is authoritative.  The LLM critic adds advisory
+    # findings for humans, but subjective or hallucinated duplicates must not
+    # veto an already validated/deduplicated suite or trigger endless repair loops.
+    missing = list(coverage["missing_requirement_ids"])
+    merged_issues: list[ReviewIssue] = [i.model_copy(update={"advisory": False}) for i in deterministic.issues]
+    existing_issue_texts = {f"{i.case_key}|{i.issue}" for i in merged_issues}
+    if llm_review is not None:
+        for issue in llm_review.issues:
+            key = f"{issue.case_key}|{issue.issue}"
+            if key in existing_issue_texts:
+                continue
+            merged_issues.append(issue.model_copy(update={"advisory": True}))
+            existing_issue_texts.add(key)
+    verdict = deterministic.verdict
+    score = deterministic.score
+    summary = deterministic.summary
+    if llm_review is not None and llm_review.summary:
+        summary = f"{summary}；Agent 评审建议：{llm_review.summary}"
+    review = deterministic.model_copy(
+        update={
+            "verdict": verdict,
+            "score": score,
+            "summary": summary,
+            "issues": merged_issues,
+            "missing_requirement_ids": missing,
+        }
+    )
     review_payload = review.model_dump()
     review_payload["source"] = source
     review_payload["coverage"] = coverage
+    review_payload["required_min_cases"] = required_min_cases
+    review_payload["deterministic_issues"] = [i.model_dump() for i in deterministic.issues]
+    review_payload["agent_review"] = (
+        llm_review.model_dump() if llm_review is not None else {"verdict": "unavailable", "score": 0, "summary": "LLM review unavailable; deterministic gate only", "issues": []}
+    )
+    review_payload["validation"] = {
+        "raw_count": validation_report.get("raw_count"),
+        "valid_count": validation_report.get("valid_count"),
+        "rejected_count": validation_report.get("rejected_count"),
+        "deduplicated_count": validation_report.get("deduplicated_count"),
+        "audit_path": validation_report.get("audit_path", ""),
+    }
     log_event(task_id, "review_agent", "review_result", review_payload)
 
     with session_scope() as session:
@@ -494,23 +595,62 @@ def supervisor_gate_node(state: TestState) -> dict[str, Any]:
     task_id = state["task_id"]
     analysis = RequirementAnalysis.model_validate(state["requirement_analysis"])
     cases = list(state.get("test_cases") or [])
-    coverage = _coverage(analysis, cases)
+    required_min_cases = _required_min_cases(analysis, settings)
+    coverage = _coverage(analysis, cases, required_min_cases)
     review = state.get("review") or {}
+    validation_report = state.get("validation_report") or {}
     missing = sorted(set(review.get("missing_requirement_ids") or []) | set(coverage["missing_requirement_ids"]))
     review_repair_count = int(state.get("review_repair_count") or 0)
+    blocking_issues: list[str] = []
+    for issue in review.get("issues") or []:
+        if isinstance(issue, dict) and not issue.get("advisory") and str(issue.get("severity")) in {"critical", "high"}:
+            text = str(issue.get("issue") or "").strip()
+            if text:
+                blocking_issues.append(text)
     supervisor = SupervisorAgent(max_design_repair=settings.max_repair, max_review_repair=settings.review_max_repair)
     decision = supervisor.after_review(
         total_cases=len(cases),
         missing_requirement_ids=missing,
         review_repair_count=review_repair_count,
         review_verdict=str(review.get("verdict") or "unknown"),
+        required_min_cases=required_min_cases,
+        blocking_issues=blocking_issues,
     )
     log_event(task_id, "supervisor_gate", "supervisor_decision", decision.to_dict())
     if decision.action == "retry_design":
+        counts = coverage.get("per_requirement_counts") or {}
+        all_ids = [req.id for req in analysis.requirements]
+        under_two = sorted([rid for rid, count in counts.items() if int(count) < 2])
+        if missing:
+            subset = missing
+        elif len(cases) < required_min_cases:
+            subset = all_ids
+        elif under_two:
+            subset = under_two
+        else:
+            subset = all_ids
+        feedback_parts: list[str] = []
+        if missing:
+            feedback_parts.append(f"Missing requirements: {', '.join(missing)}.")
+        if len(cases) < required_min_cases:
+            feedback_parts.append(f"Need at least {required_min_cases} valid cases, currently {len(cases)}; add distinct scenarios for requirements: {', '.join(subset)}.")
+        if under_two:
+            feedback_parts.append(f"Requirements with fewer than 2 cases need additional distinct cases: {', '.join(under_two)}.")
+        rejected = validation_report.get("rejected") or []
+        if rejected:
+            sample = "；".join(f"{r.get('case_key')}: {' '.join(r.get('reasons', [])[:2])}" for r in rejected[:3])
+            feedback_parts.append(f"Rejected previously: {sample}.")
+        review_issues = [str(i.get("issue") or "") for i in (review.get("issues") or []) if isinstance(i, dict) and i.get("issue")]
+        if review_issues:
+            feedback_parts.append("Reviewer issues: " + "；".join(review_issues[:4]) + ".")
+        existing_titles = [str(c.get("title") or "") for c in cases if c.get("title")]
+        if existing_titles:
+            feedback_parts.append("Do NOT duplicate existing cases: " + "；".join(existing_titles[:10]) + ".")
+        feedback_parts.append("Keep existing valid cases; output new additional distinct cases only, following path_params/error_code/fixture rules.")
         return {
             "supervisor_action": "retry_design",
-            "design_requirements_subset": missing,
-            "design_feedback": f"Reviewer found uncovered requirements: {', '.join(missing)}. Add test cases for these requirements only.",
+            "design_requirements_subset": subset,
+            "design_feedback": " ".join(feedback_parts)[:1200],
             "review_repair_count": review_repair_count + 1,
             "error": None,
         }
@@ -574,6 +714,7 @@ def execute_tests_node(state: TestState) -> dict[str, Any]:
                     status=res.status,
                     http_status=res.http_status,
                     duration_ms=res.duration_ms,
+                    request_excerpt=res.request_excerpt,
                     response_excerpt=res.response_excerpt,
                     assertion_message=res.assertion_message,
                 )
@@ -589,17 +730,49 @@ def execute_tests_node(state: TestState) -> dict[str, Any]:
 def defect_analysis_node(state: TestState) -> dict[str, Any]:
     settings = get_settings()
     task_id = state["task_id"]
+    target_key = state.get("target_key") or "mock_shop"
+    try:
+        profile = state.get("target_profile") or get_adapter(target_key, settings).profile(settings)
+    except Exception:  # noqa: BLE001
+        profile = {}
+    endpoints = profile.get("endpoints") or []
     cases_by_key = {c["case_key"]: c for c in state.get("test_cases") or []}
     results = state.get("execution_results") or []
     requirements = list_requirements(task_id)
     state_chunks = state.get("retrieved_chunks") or []
     defects: list[dict[str, Any]] = []
 
+    def _find_endpoint(case: dict[str, Any]) -> dict[str, Any] | None:
+        request = case.get("request") or {}
+        method = str(request.get("method") or "").upper()
+        path = str(request.get("path") or "")
+        for endpoint in endpoints:
+            if str(endpoint.get("method") or "").upper() == method and str(endpoint.get("path") or "") == path:
+                return endpoint
+        return None
+
     for execution in results:
         if execution.get("status") == "passed":
             continue
         case_key = execution.get("case_key", "UNKNOWN")
         case = cases_by_key.get(case_key, {"case_key": case_key, "title": case_key})
+        endpoint = _find_endpoint(case)
+
+        # 1) Deterministic pre-classification from actual request/response evidence.
+        preliminary = classify_failure(case, execution, endpoint=endpoint, requirements=requirements)
+        log_event(
+            task_id,
+            "defect_analysis_agent",
+            "pre_classification",
+            {
+                "case_key": case_key,
+                "category": preliminary.get("category"),
+                "severity": preliminary.get("severity"),
+                "confidence": preliminary.get("confidence"),
+                "basis": preliminary.get("classification_basis"),
+                "requirement_id": preliminary.get("requirement_id"),
+            },
+        )
 
         chunks = list(state_chunks)
         try:
@@ -610,16 +783,14 @@ def defect_analysis_node(state: TestState) -> dict[str, Any]:
         except Exception:  # noqa: BLE001
             pass
 
+        # 2) Defect Analysis Agent explains the failure; deterministic category/evidence stays authoritative.
         try:
             llm = LLMClient(settings, task_id=task_id, node="defect", model_override=state.get("model_override"))
-            result = analyze_defect(llm, case, execution, requirements, chunks)
-            defect = result.data.model_copy(update={"case_key": case_key})
+            result = analyze_defect(llm, case, execution, requirements, chunks, preliminary=preliminary, endpoint=endpoint)
+            defect = merge_preliminary(result.data.model_copy(update={"case_key": case_key}), preliminary)
         except Exception as exc:  # noqa: BLE001
-            log_event(task_id, "defect_analysis_agent", "warning", {"case_key": case_key, "error": str(exc)[:600], "fallback": "heuristic"})
-            from backend.agents import offline
-
-            heuristic = offline.defect_response({"case": case, "execution": execution, "requirements": requirements})
-            defect = Defect.model_validate(heuristic).model_copy(update={"case_key": case_key, "confidence": min(0.5, float(heuristic.get("confidence", 0.4)))})
+            log_event(task_id, "defect_analysis_agent", "warning", {"case_key": case_key, "error": str(exc)[:600], "fallback": "deterministic"})
+            defect = deterministic_defect(preliminary).model_copy(update={"case_key": case_key})
         defects.append(defect.model_dump())
 
     with session_scope() as session:

@@ -62,20 +62,44 @@ class SupervisorAgent:
         missing_requirement_ids: list[str],
         review_repair_count: int,
         review_verdict: str,
+        required_min_cases: int = 0,
+        blocking_issues: list[str] | None = None,
     ) -> SupervisorDecision:
         if total_cases == 0:
             return SupervisorDecision(action="fail", reason="no cases after review", risk_level="high")
-        if missing_requirement_ids and review_repair_count < self.max_review_repair:
+        issues = list(blocking_issues or [])
+        if missing_requirement_ids:
+            issues.append(f"uncovered requirements: {', '.join(missing_requirement_ids)}")
+        if required_min_cases and total_cases < required_min_cases:
+            issues.append(f"only {total_cases} valid cases, minimum is {required_min_cases}")
+        needs_repair = bool(issues) or review_verdict in {"revise", "reject"}
+        if needs_repair and review_repair_count < self.max_review_repair:
+            reason = "; ".join(issues[:4]) or f"reviewer verdict={review_verdict}"
             return SupervisorDecision(
                 action="retry_design",
-                reason=f"reviewer found uncovered requirements: {', '.join(missing_requirement_ids)}",
-                risk_level="medium",
-                metadata={"missing_requirement_ids": missing_requirement_ids, "review_verdict": review_verdict},
+                reason=f"quality gate requires revision: {reason}",
+                risk_level="high" if issues else "medium",
+                metadata={
+                    "missing_requirement_ids": missing_requirement_ids,
+                    "required_min_cases": required_min_cases,
+                    "total_cases": total_cases,
+                    "review_verdict": review_verdict,
+                    "blocking_issues": issues,
+                },
+            )
+        if issues:
+            # Never release or auto-approve a task whose hard quality gate still fails.
+            return SupervisorDecision(
+                action="fail",
+                reason="quality gate failed after repair budget: " + "; ".join(issues[:6]),
+                risk_level="high",
+                metadata={"blocking_issues": issues, "review_verdict": review_verdict},
             )
         return SupervisorDecision(
             action="human_review",
             reason=f"quality gate passed with {total_cases} cases; review verdict={review_verdict}",
-            risk_level="low" if not missing_requirement_ids else "medium",
+            risk_level="low" if review_verdict == "approve" else "medium",
+            metadata={"required_min_cases": required_min_cases, "review_verdict": review_verdict},
         )
 
     def after_human_gate(self, approved: int, rejected: int, auto_approve: bool) -> SupervisorDecision:

@@ -48,6 +48,7 @@ def run_task(task_id: str, resume: bool = False, settings: Settings | None = Non
             "retrieved_chunks": [],
             "test_cases": [],
             "accepted_cases": [],
+            "validation_report": {},
             "design_feedback": "",
             "repair_count": 0,
             "review": {},

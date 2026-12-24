@@ -48,6 +48,14 @@ class TargetAdapter(ABC):
         """Static headers merged into every executed request (target-level defaults)."""
         return {}
 
+    def reset_before_case_url(self, settings: Settings) -> str | None:
+        """Optional target reset endpoint called before each executed case for isolation."""
+        return None
+
+    def allows_request(self, method: str, path: str, settings: Settings) -> bool:
+        """Hard execution-side safety check (e.g. read-only configured targets)."""
+        return True
+
     def sample_requirement(self, settings: Settings) -> str:
         return ""
 

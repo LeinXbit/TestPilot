@@ -132,4 +132,4 @@ def test_bug_mode_api_flow_reports_defects(isolated_env, mock_server, monkeypatc
         assert detail["stats"]["failed"] == 2
         results = client.get(f"/api/tasks/{task_id}/results").json()
         assert {d["case_key"] for d in results["defects"]} == {"TC-004", "TC-006"}
-        assert all(d["category"] == "product_defect" for d in results["defects"])
+        assert all(d["category"] == "target_bug" for d in results["defects"])

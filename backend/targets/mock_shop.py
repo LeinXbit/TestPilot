@@ -41,6 +41,11 @@ class MockShopAdapter(TargetAdapter):
     def prepare_fixtures(self, base_url: str, settings: Settings) -> dict[str, str]:
         return build_placeholder_map(settings, reset_state=True, base_url=base_url)
 
+    def reset_before_case_url(self, settings: Settings) -> str | None:
+        # Every Mock Shop case is independent: reset seeded orders/tokens before each request
+        # so one case cancelling an order cannot pollute the next case.
+        return "/api/admin/reset"
+
     def discover(self, settings: Settings) -> dict[str, Any]:
         return {
             "supported": False,

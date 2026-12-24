@@ -31,6 +31,7 @@ def _catalog_slice(profile: dict[str, Any]) -> dict[str, Any]:
                 "method": e["method"],
                 "path": e["path"],
                 "auth": e.get("auth"),
+                "safe_mutating": e.get("safe_mutating", False),
                 "request_body": e.get("request_body"),
                 "success": e.get("success"),
                 "errors": e.get("errors"),
@@ -89,7 +90,8 @@ def design_test_cases(
 
     requirements = requirements_subset or requirement_analysis.get("requirements") or []
     outcome = DesignOutcome()
-    all_endpoints = _catalog_slice(profile)["endpoints"]
+    # Endpoints marked safe_mutating (e.g. configured target with allow_write=false) are not executable.
+    all_endpoints = [ep for ep in _catalog_slice(profile)["endpoints"] if not ep.get("safe_mutating")]
     all_fixture_names = [item["placeholder"] for item in profile.get("fixtures", [])]
     all_req_titles = {str(r.get("title", "")).strip() for r in requirement_analysis.get("requirements", [])}
     placeholder_titles = {"中文标题", "简短中文标题", "标题", "title", "test case", "测试用例"}
@@ -172,6 +174,7 @@ def design_test_cases(
                     "request_body": ep.get("request_body"),
                     "success": str(ep.get("success") or "")[:180],
                     "errors": err_text,
+                    "path_params_required": True if "{" in str(ep.get("path") or "") else False,
                 }
             )
         compact_req = {
@@ -187,7 +190,8 @@ def design_test_cases(
             "catalog": compact_endpoints,
             "fixtures": _pick_fixtures(selected_endpoints),
             "knowledge": compact_chunks,
-            "feedback": design_feedback[:300] if design_feedback else "",
+            "feedback": design_feedback[:600] if design_feedback else "",
+            "min_cases_for_this_requirement": 2,
         }
         try:
             result = llm.structured(

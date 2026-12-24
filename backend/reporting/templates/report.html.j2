@@ -97,6 +97,9 @@
     <div class="kv"><b>预期</b>HTTP {{ e.expected.status_code }}{% if e.expected.json_assertions %}，断言 {{ e.expected.json_assertions | tojson }}{% endif %}</div>
     <div class="kv"><b>实际</b>HTTP {{ e.http_status if e.http_status is not none else "-" }}</div>
     <div class="kv"><b>说明</b>{{ e.assertion_message or "-" }}</div>
+    <div class="kv"><b>实际请求</b></div>
+    <pre>{{ e.request_excerpt or "-" }}</pre>
+    <div class="kv"><b>实际响应</b></div>
     <pre>{{ e.response_excerpt }}</pre>
   </div>
   {% endfor %}
@@ -112,7 +115,12 @@
     <div class="kv"><b>分类</b><code>{{ d.category }}</code> ｜ <b>置信度</b>{{ "%.2f" | format(d.confidence) }}</div>
     <div class="kv"><b>预期</b>{{ d.evidence.expected }}</div>
     <div class="kv"><b>实际</b>{{ d.evidence.actual }}</div>
-    <div class="kv"><b>规则依据</b>{{ d.evidence.rule_ref or "无" }}</div>
+    <div class="kv"><b>规则依据</b>{{ d.evidence.rule_ref or "无" }} ｜ <b>需求关联</b>{{ d.evidence.requirement_id or "无" }}</div>
+    <div class="kv"><b>实际请求</b></div>
+    <pre>{{ d.evidence.request or "无" }}</pre>
+    <div class="kv"><b>实际响应</b></div>
+    <pre>{{ d.evidence.response or "无" }}</pre>
+    <div class="kv"><b>分类依据</b>{{ d.evidence.classification_basis or "无" }}</div>
     <div class="kv"><b>根因分析</b>{{ d.root_cause or "无" }}</div>
     <div class="kv"><b>修复建议</b>{{ d.suggestion or "无" }}</div>
   </div>

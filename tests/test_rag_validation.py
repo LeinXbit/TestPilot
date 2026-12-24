@@ -83,21 +83,49 @@ def test_validate_cases_filters_bad_items():
             "case_key": "TC-902",
             "requirement_ids": ["REQ-001"],
             "title": "normalised path",
-            "request": {"method": "POST", "path": "/api/login", "headers": {}, "json": {}},
-            "expected": {"status_code": 200, "json_assertions": [{"path": "error_code", "op": "eq", "value": "X"}]},
+            "request": {
+                "method": "POST",
+                "path": "/api/login",
+                "headers": {},
+                "json": {"username": "{{username:alice}}", "password": "{{password:wrong}}"},
+            },
+            "expected": {
+                "status_code": 401,
+                "json_assertions": [{"path": "error_code", "op": "eq", "value": "INVALID_CREDENTIALS"}],
+            },
             "knowledge_refs": [],
         }
     )
     valid3, rejected3 = validate_cases([normalised], allowed_placeholder_keys())
-    assert not rejected3
+    assert not rejected3, rejected3
     assert valid3[0]["expected"]["json_assertions"][0]["path"] == "$.error_code"
 
 
 def test_validate_cases_deduplicates_keys():
     raw = CaseSchema.model_validate(offline.test_design_response({})["test_cases"][0])
-    valid, rejected = validate_cases([raw, raw], allowed_placeholder_keys())
+    audit: dict = {}
+    valid, rejected = validate_cases([raw, raw], allowed_placeholder_keys(), audit=audit)
     assert not rejected
-    assert [c["case_key"] for c in valid] == ["TC-001", "TC-001-2"]
+    assert [c["case_key"] for c in valid] == ["TC-001"]
+    assert audit["raw_count"] == 2
+    assert audit["deduplicated_count"] == 1
+    assert audit["duplicates"][0]["duplicate_of"] == "TC-001"
+    assert audit["duplicates"][0]["case_key"] == "TC-001"
+    assert any(i["status"] == "deduplicated" for i in audit["items"])
+
+    # Same method + path but different scenario semantics must NOT be merged.
+    second = CaseSchema.model_validate(offline.test_design_response({})["test_cases"][0])
+    payload = second.model_dump()
+    payload["case_key"] = "TC-001B"
+    payload["title"] = "different login scenario"
+    payload["request"]["json"] = {"username": "{{username:alice}}", "password": "{{password:wrong}}"}
+    payload["expected"] = {
+        "status_code": 401,
+        "json_assertions": [{"path": "$.error_code", "op": "eq", "value": "INVALID_CREDENTIALS"}],
+    }
+    valid2, rejected2 = validate_cases([raw, CaseSchema.model_validate(payload)], allowed_placeholder_keys())
+    assert not rejected2
+    assert len(valid2) == 2
 
 
 def test_assertions_operators():

@@ -213,8 +213,18 @@ class ConfigurableHttpAdapter(TargetAdapter):
             except Exception:
                 self._endpoints_cache = []
         else:
-            self._endpoints_cache = list(self.target.get("endpoints_json") or self.target.get("endpoints") or [])
+            self._endpoints_cache = [dict(item) for item in (self.target.get("endpoints_json") or self.target.get("endpoints") or [])]
+        if not bool(self.target.get("allow_write")):
+            self._endpoints_cache = [
+                {**ep, "safe_mutating": True} if str(ep.get("method") or "GET").upper() != "GET" else {**ep, "safe_mutating": False}
+                for ep in self._endpoints_cache
+            ]
         return self._endpoints_cache
+
+    def allows_request(self, method: str, path: str, settings: Settings) -> bool:
+        if bool(self.target.get("allow_write")):
+            return True
+        return str(method or "GET").upper() == "GET"
 
     def error_codes(self, settings: Settings) -> list[str]:
         return []

@@ -32,6 +32,7 @@ def placeholder_catalog() -> list[dict[str, str]]:
         items.append({"placeholder": "{{password:%s}}" % user_key, "meaning": f"{user_key} 的正确密码"})
     items.append({"placeholder": "{{token:invalid}}", "meaning": "无效令牌"})
     items.append({"placeholder": "{{password:wrong}}", "meaning": "错误密码"})
+    items.append({"placeholder": "{{username:notexist}}", "meaning": "不存在的用户名（用于不存在用户登录负例）"})
     meanings = {
         "alice_paid": "alice 名下状态 PAID 的订单（可取消）",
         "alice_shipped": "alice 名下状态 SHIPPED 的订单（不可取消）",
@@ -90,6 +91,7 @@ def build_placeholder_map(
         mapping[f"password:{user_key}"] = user["password"]
         mapping[f"token:{user_key}"] = _login(settings, user["username"], user["password"], base_url=base)
     mapping["password:wrong"] = data["wrong_password"]
+    mapping["username:notexist"] = "nonexistent_user"
     mapping["token:invalid"] = data["invalid_token"]
     for order_key, order_id in data["orders"].items():
         mapping[f"order:{order_key}"] = str(order_id)

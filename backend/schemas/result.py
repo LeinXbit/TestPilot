@@ -14,5 +14,6 @@ class ExecutionResult(BaseModel):
     status: ExecutionStatus
     http_status: int | None = None
     duration_ms: float = 0.0
+    request_excerpt: str = ""
     response_excerpt: str = ""
     assertion_message: str | None = None
