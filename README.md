@@ -1,6 +1,6 @@
 # TestPilot
 
-**Multi-Agent 驱动的 API 测试与质量闭环平台（MVP v0.3.1）**
+**Multi-Agent 驱动的 API 测试与质量闭环平台（v0.4.0，V1.0  Reliability 阶段一）**
 
 输入需求文档，TestPilot 通过本地 Ollama 或云端 API 完成：**需求分析 → Agentic RAG 知识检索 → 测试用例设计 → 自动评审 → 环境就绪检查与夹具 → 确定性 API 执行 → 缺陷归因 → 测试报告**。控制台提供目标接入、运行编排、用例审批、报告、知识与模型路由管理。
 
@@ -18,7 +18,17 @@
 | 深色工业化控制台 | Dashboard、Orchestrations、Test Cases、**Test Targets**、**Models & Agents**、Reports、Knowledge、System；无构建原生 ES Module |
 | 可扩展基础设施 | SQLite、本地 hash embedding（可扩展）、Docker Compose（Redis/Qdrant/MySQL 可选）；OpenAPI/HTTP 适配器运行时动态加载 |
 
-架构边界与扩展指南见 [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)。
+架构边界与扩展指南见 [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)；V1.0 分阶段规划与验收指标见 [docs/ROADMAP_V1.md](./docs/ROADMAP_V1.md)。
+
+## v0.4.0 可靠性阶段一
+
+对应 V1.0 规划阶段一（P0 核心质量与可靠性加固），在不增加 Agent / 中间件的前提下提升通用 OpenAPI 目标与请求执行的可信度：
+
+- **通用 OpenAPI 契约**：解析并保留真实成功状态码（如 `201`）、`query_params`（required/type）、`request_body_required`、`response_schema`（object 字段 / array 元素字段）；请求体仅强制 OpenAPI 声明的 required 字段。
+- **请求卫生校验**：`request.params` 仅允许标量或标量列表；header 名称/CR-LF 注入检查；禁止 `path` 内嵌查询串；GET/HEAD 不发送请求体；无请求体的写接口拒绝多余 JSON；路径参数必须为标量。
+- **JSONPath 能力扩展**：支持根数组 `$[0].field`、投影 `$[].field`、`$.items[]`，新增断言操作符 `type`、`min_length`、`max_length`、`matches`；响应契约为数组时拒绝 `$.field` 对象根断言，避免执行期误判。
+- **缺陷归因泛化**：失败分类器结合 OpenAPI `response_schema` 的字段定义，能够把数组元素/响应对象缺失契约字段归因为 `target_bug`，而不是笼统归为 `test_case_issue`。
+- **回归覆盖**：新增请求卫生、OpenAPI 契约解析与通用数组断言回归测试；云端模型真实验证正常模式 21/21 通过、Bug 模式检出 3 个 `target_bug`（越权 + 已发货取消）、人工审核拒绝用例不执行（18/18 通过）。
 
 ## v0.3.1 质量与可靠性改造
 
