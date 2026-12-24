@@ -18,6 +18,8 @@ _TEMPLATE_PARAM_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _ERROR_CODE_TOKEN_RE = re.compile(r"^[A-Z][A-Z0-9_]{2,}$")
 _LOGIN_PATHS = {"/api/login", "/base/login"}
 _ORDER_PATH_RE = re.compile(r"^/api/orders/(\{\{[a-z0-9_]+:[a-z0-9_]+\}\}|\d+)(/cancel)?$")
+_ORDER_PLACEHOLDER_RE = re.compile(r"\{\{order:([a-z0-9_]+)\}\}")
+_TOKEN_PLACEHOLDER_RE = re.compile(r"\{\{token:([a-z0-9_]+)\}\}")
 
 
 # --------------------------------------------------------------------------- helpers
@@ -288,25 +290,101 @@ def _normalize_path(dumped: dict[str, Any], contracts: list[dict[str, Any]], act
 
 
 def _scenario_key(case: dict[str, Any]) -> str:
-    """Semantic identity of a test scenario; distinct users/states/expectations stay distinct."""
+    """Core HTTP behaviour identity used for semantic deduplication.
+
+    Requirement IDs, category, title and preconditions are metadata: when two
+    cases exercise the exact same request and expected status, we merge them
+    and union their requirement links instead of losing coverage.  Identity of
+    the acting user/token, order fixture/state, request body and expected
+    status remain part of the key, so positive vs negative, alice vs bob and
+    PAID vs SHIPPED scenarios are never merged.
+    """
     request = case.get("request") or {}
     expected = case.get("expected") or {}
     path_params = {str(k): str(v) for k, v in (request.get("path_params") or {}).items()}
-    headers = {str(k).lower(): str(v) for k, v in (request.get("headers") or {}).items()}
-    body = request.get("json")
+    headers = {str(k).lower(): str(v).strip() for k, v in (request.get("headers") or {}).items()}
     payload = {
         "method": str(request.get("method") or "").upper(),
         "path": str(request.get("path") or ""),
         "path_params": path_params,
         "params": request.get("params") or {},
         "headers": headers,
-        "json": body,
-        "category": case.get("category") or "",
-        "requirement_ids": sorted(str(x) for x in (case.get("requirement_ids") or [])),
+        "json": request.get("json"),
         "status_code": expected.get("status_code"),
-        "json_assertions": expected.get("json_assertions") or [],
     }
     return json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
+
+
+def _assertion_identity(assertion: dict[str, Any]) -> str:
+    return json.dumps(
+        [assertion.get("path"), assertion.get("op"), assertion.get("value")],
+        ensure_ascii=False,
+        sort_keys=True,
+        default=str,
+    )
+
+
+def _merge_assertions(existing: list[dict[str, Any]], incoming: list[dict[str, Any]]) -> tuple[int, str | None]:
+    """Merge assertions into ``existing`` in place; return (added, conflict)."""
+    eq_by_path = {
+        str(a.get("path")): a.get("value")
+        for a in existing
+        if a.get("op") == "eq"
+    }
+    added = 0
+    for assertion in incoming or []:
+        path = str(assertion.get("path") or "")
+        op = assertion.get("op")
+        value = assertion.get("value")
+        if op == "eq" and path in eq_by_path and eq_by_path[path] != value:
+            return added, f"conflicting expectations for {path}: {eq_by_path[path]!r} vs {value!r}"
+        if op == "not_exists" and (path in eq_by_path or any(a.get("path") == path and a.get("op") in {"eq", "ne", "contains", "gte", "lte", "exists"} for a in existing)):
+            return added, f"conflicting expectations for {path}: not_exists vs existing assertion"
+        existing_ids = {_assertion_identity(a) for a in existing}
+        if _assertion_identity(assertion) in existing_ids:
+            continue
+        if op == "exists":
+            # A stronger eq/ne/contains assertion on the same path already implies existence.
+            if any(a.get("path") == path and a.get("op") in {"eq", "ne", "contains", "gte", "lte"} for a in existing):
+                continue
+        if op == "eq":
+            # Replace weaker exists assertions on the same path with the concrete equality.
+            existing[:] = [a for a in existing if not (a.get("path") == path and a.get("op") == "exists")]
+            eq_by_path[path] = value
+        existing.append(copy.deepcopy(assertion))
+        added += 1
+    return added, None
+
+
+def _merge_duplicate(existing: dict[str, Any], duplicate: dict[str, Any]) -> tuple[int, str | None]:
+    """Merge requirement links and assertions from a semantic duplicate."""
+    req_ids = list(existing.get("requirement_ids") or [])
+    for rid in duplicate.get("requirement_ids") or []:
+        if rid not in req_ids:
+            req_ids.append(rid)
+    existing["requirement_ids"] = req_ids
+    for field in ("knowledge_refs", "preconditions"):
+        merged = list(existing.get(field) or [])
+        for item in duplicate.get(field) or []:
+            if item not in merged:
+                merged.append(item)
+        existing[field] = merged
+    added, conflict = _merge_assertions(
+        existing["expected"].setdefault("json_assertions", []),
+        (duplicate.get("expected") or {}).get("json_assertions") or [],
+    )
+    return added, conflict
+
+
+def _unique_case_key(raw_key: str | None, used_keys: set[str], index: int) -> str:
+    base = (raw_key or "").strip() or f"TC-{index:03d}"
+    candidate = base
+    suffix = 2
+    while candidate in used_keys:
+        candidate = f"{base}-{suffix}"
+        suffix += 1
+    used_keys.add(candidate)
+    return candidate
 
 
 def _is_valid_json_path(path: str) -> bool:
@@ -394,6 +472,103 @@ def _validate_error_assertions(
             reasons.append(f"4xx response requires an assertion on $.{field_name} (use the documented error code)")
 
 
+def _validate_order_fixture_semantics(
+    dumped: dict[str, Any],
+    allowed_placeholders: set[str],
+    auth_header: str,
+    reasons: list[str],
+) -> None:
+    """Cross-check acting user vs order fixture owner/state for order endpoints.
+
+    Deterministic guard for the common Mock Shop fixture contract:
+    ``{{token:<user>}}`` and ``{{order:<owner>_<state>}}``.  This rejects
+    self-contradictory cases (e.g. alice expects 403 on her own order, or a
+    409 ORDER_NOT_CANCELABLE case on a PAID order) before they can be misread
+    as target bugs.
+    """
+    if not any(key.startswith("order:") for key in allowed_placeholders):
+        return
+    request = dumped.get("request") or {}
+    method = str(request.get("method") or "").upper()
+    path = str(request.get("path") or "")
+    if "/api/orders/" not in path:
+        return
+    order_key = None
+    for value in (request.get("path_params") or {}).values():
+        match = _ORDER_PLACEHOLDER_RE.search(str(value))
+        if match:
+            order_key = match.group(1)
+            break
+    if order_key is None:
+        match = _ORDER_PLACEHOLDER_RE.search(path)
+        if match:
+            order_key = match.group(1)
+    if order_key is None:
+        return
+    owner: str | None
+    if order_key == "not_exist":
+        owner, state = None, "not_exist"
+    else:
+        parts = order_key.split("_", 1)
+        owner = parts[0]
+        state = parts[1] if len(parts) > 1 else ""
+    headers_any = {str(k).lower(): str(v) for k, v in (request.get("headers") or {}).items()}
+    auth_value = headers_any.get((auth_header or "authorization").lower(), "")
+    token_match = _TOKEN_PLACEHOLDER_RE.search(auth_value)
+    token_user = token_match.group(1) if token_match else None
+    has_invalid = "{{token:invalid}}" in auth_value or token_user == "invalid"
+    expected_status = int((dumped.get("expected") or {}).get("status_code") or 0)
+    error_values = {
+        str(a.get("value"))
+        for a in ((dumped.get("expected") or {}).get("json_assertions") or [])
+        if str(a.get("path") or "") == "$.error_code" and a.get("value") is not None
+    }
+    is_cancel = method == "POST" and path.endswith("/cancel")
+
+    if expected_status == 401:
+        if token_user and not has_invalid:
+            reasons.append(
+                "401 UNAUTHORIZED case must omit the auth header or use {{token:invalid}}; a valid token would be authenticated"
+            )
+        return
+    if expected_status == 403:
+        if not token_user or has_invalid:
+            reasons.append("403 FORBIDDEN case requires a valid token of a different user (not missing/invalid token)")
+            return
+        if owner is None:
+            reasons.append(f"403 FORBIDDEN cannot be expected for nonexistent order fixtures ({{{order_key}}})")
+        elif owner == token_user:
+            reasons.append(
+                f"403 FORBIDDEN case uses {{{{token:{token_user}}}}} on its own {{{{order:{order_key}}}}}; use the other user's token or the other user's order fixture"
+            )
+        return
+    if expected_status == 404:
+        if not token_user or has_invalid:
+            reasons.append("404 ORDER_NOT_FOUND case requires a valid authenticated token")
+        if order_key != "not_exist":
+            reasons.append(f"404 ORDER_NOT_FOUND must use {{{{order:not_exist}}}} (got {{{{order:{order_key}}}}})")
+        return
+
+    # 2xx / 409 expectations require valid authenticated ownership where applicable.
+    if not token_user or has_invalid:
+        reasons.append(f"expected status {expected_status} requires a valid token placeholder of the order owner")
+        return
+    if owner is None:
+        reasons.append(f"expected status {expected_status} cannot be used with nonexistent order {{{{order:{order_key}}}}}")
+        return
+    if owner != token_user:
+        reasons.append(
+            f"order {{{{order:{order_key}}}}} belongs to {owner}, not token user {token_user}; a success/state-rule case must act as the order owner"
+        )
+    if expected_status == 200 and is_cancel and state != "paid":
+        reasons.append(f"200 cancel success requires a PAID order fixture; {{{{order:{order_key}}}}} is {state.upper()}")
+    if expected_status == 409 and is_cancel:
+        if "ORDER_NOT_CANCELABLE" in error_values and state != "shipped":
+            reasons.append(f"409 ORDER_NOT_CANCELABLE requires {{order:{owner}_shipped}}; got {{{{order:{order_key}}}}}")
+        elif "ORDER_ALREADY_CANCELLED" in error_values and state != "cancelled":
+            reasons.append(f"409 ORDER_ALREADY_CANCELLED requires {{order:{owner}_cancelled}}; got {{{{order:{order_key}}}}}")
+
+
 def _validate_contract_semantics(
     dumped: dict[str, Any],
     contract: dict[str, Any],
@@ -433,8 +608,13 @@ def _validate_contract_semantics(
         reasons.append(f"auth header {auth_header} must use a fixture token placeholder such as {{{{token:alice}}}}")
     if has_user_fixtures and path in _LOGIN_PATHS and isinstance(body, dict):
         for field in ("username", "password", "captcha", "captchaId", "captcha_id"):
-            if field in body and isinstance(body[field], str) and body[field].strip() and not _is_placeholder(body[field]):
-                reasons.append(f"login field {field} must use a fixture placeholder (got {body[field]!r})")
+            value = body.get(field)
+            if not isinstance(value, str) or not value.strip() or _is_placeholder(value):
+                continue
+            # A literal nonexistent username or wrong password is a valid negative-login input.
+            if path == "/api/login" and expected_status == 401 and field in {"username", "password"}:
+                continue
+            reasons.append(f"login field {field} must use a fixture placeholder (got {value!r})")
 
     # Login credential semantics: never accept valid credentials paired with an error expectation.
     if isinstance(body, dict) and body.get("username") and body.get("password"):
@@ -442,8 +622,17 @@ def _validate_contract_semantics(
         password = str(body.get("password") or "")
         pwd_lower = password.lower()
         invalid_password = "wrong" in pwd_lower or "invalid" in pwd_lower
-        valid_looking = _is_placeholder(username) and _is_placeholder(password) and not invalid_password
-        if valid_looking and expected_status >= 400:
+        username_lower = username.lower()
+        nonexistent_username = any(token in username_lower for token in ("notexist", "not_exist", "nonexistent"))
+        valid_looking = (
+            _is_placeholder(username)
+            and _is_placeholder(password)
+            and not invalid_password
+            and not nonexistent_username
+        )
+        if nonexistent_username and expected_status < 400:
+            reasons.append("nonexistent username paired with a success expectation; negative login must expect 401")
+        elif valid_looking and expected_status >= 400:
             reasons.append(
                 "valid credentials paired with an error expectation (e.g. 401); use {{password:wrong}} for a negative login case or expect 200"
             )
@@ -465,6 +654,9 @@ def _validate_contract_semantics(
     allowed_statuses = _allowed_statuses(contract)
     if allowed_statuses and expected_status not in allowed_statuses:
         reasons.append(f"expected status {expected_status} is not documented for {method} {path}; allowed: {sorted(allowed_statuses)}")
+
+    # Actor/ownership/state consistency for order fixtures (prevents bad cases masquerading as target bugs).
+    _validate_order_fixture_semantics(dumped, allowed_placeholders, auth_header, reasons)
 
 
 # --------------------------------------------------------------------------- entrypoint
@@ -491,8 +683,8 @@ def validate_cases(
     duplicates: list[dict[str, Any]] = []
     normalizations: list[dict[str, Any]] = []
     audit_items: list[dict[str, Any]] = []
-    seen_keys: dict[str, int] = {}
-    seen_scenarios: dict[str, str] = {}
+    used_keys: set[str] = set()
+    seen_scenarios: dict[str, int] = {}
 
     contracts = _endpoint_contracts(endpoints, allowed_operations)
     if allowed_operations is not None:
@@ -577,23 +769,33 @@ def validate_cases(
 
         scenario_key = _scenario_key(dumped)
         if scenario_key in seen_scenarios:
-            duplicate_of = seen_scenarios[scenario_key]
+            existing = valid[seen_scenarios[scenario_key]]
+            duplicate_of = existing["case_key"]
+            added_assertions, conflict = _merge_duplicate(existing, dumped)
+            if conflict:
+                entry = {
+                    "case_key": dumped.get("case_key") or raw_key or f"TC-{index + 1:03d}",
+                    "title": dumped.get("title", ""),
+                    "reasons": [f"conflicting duplicate of {duplicate_of}: {conflict}"],
+                }
+                rejected.append(entry)
+                audit_items.append({"index": index, "raw_case_key": raw_key, "raw": raw_item, "normalized": dumped, "status": "rejected", "reasons": entry["reasons"], "actions": actions})
+                continue
             entry = {
                 "case_key": dumped.get("case_key") or raw_key or f"TC-{index + 1:03d}",
                 "title": dumped.get("title", ""),
                 "duplicate_of": duplicate_of,
-                "reason": "same method/path/params/auth/expected scenario",
+                "reason": "same core request/auth/state/expected-status scenario; requirement links and assertions merged",
+                "merged_requirement_ids": list(dumped.get("requirement_ids") or []),
+                "merged_assertions": added_assertions,
             }
             duplicates.append(entry)
-            audit_items.append({"index": index, "raw_case_key": raw_key, "raw": raw_item, "normalized": dumped, "status": "deduplicated", "duplicate_of": duplicate_of, "actions": actions})
+            audit_items.append({"index": index, "raw_case_key": raw_key, "raw": raw_item, "normalized": dumped, "status": "deduplicated", "duplicate_of": duplicate_of, "merged_into": existing, "actions": actions})
             continue
-        seen_scenarios[scenario_key] = str(dumped.get("case_key") or raw_key or f"TC-{len(seen_scenarios) + 1:03d}")
 
-        base_key = (dumped.get("case_key") or "").strip() or f"TC-{len(seen_keys) + 1:03d}"
-        seen_keys[base_key] = seen_keys.get(base_key, 0) + 1
-        if seen_keys[base_key] > 1:
-            base_key = f"{base_key}-{seen_keys[base_key]}"
+        base_key = _unique_case_key(str(dumped.get("case_key") or raw_key or ""), used_keys, index + 1)
         dumped["case_key"] = base_key
+        seen_scenarios[scenario_key] = len(valid)
         valid.append(dumped)
         if actions:
             normalizations.append({"case_key": base_key, "actions": actions})

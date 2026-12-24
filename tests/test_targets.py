@@ -91,6 +91,9 @@ def test_configured_http_target_crud_and_adapter(isolated_env, mock_server):
     fixtures = adapter.prepare_fixtures(mock_server, settings)
     assert fixtures["token:valid"] == "Bearer demo-secret-token"
     assert "token:invalid" in fixtures
+    # Read-only default: GET allowed, mutating request rejected by executor-side guard.
+    assert adapter.allows_request("GET", "/health", settings) is True
+    assert adapter.allows_request("POST", "/health", settings) is False
 
     updated = update_target(created["id"], TargetUpdate(auth_config={"token": "***", "api_key": "k"}), settings)
     assert updated["auth_config"]["token"] == "***"
