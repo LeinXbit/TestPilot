@@ -75,16 +75,23 @@ def merge_preliminary(defect: Defect, preliminary: dict[str, Any]) -> Defect:
     if category not in FAILURE_CATEGORIES:
         category = "unknown"
     severity = str(preliminary.get("severity") or defect.severity)
-    if _SEVERITY_ORDER.get(defect.severity, 0) > _SEVERITY_ORDER.get(severity, 0):
-        severity = defect.severity
     if prelim_category == "test_case_issue":
         # A bad test case is never a high-severity product defect.
         severity = "low"
-    title = defect.title.strip() or str(preliminary.get("title") or "用例执行失败")
-    root_cause = defect.root_cause.strip() or str(preliminary.get("root_cause") or "")
-    suggestion = defect.suggestion.strip() or str(preliminary.get("suggestion") or "")
+    elif prelim_category == "unknown" and _SEVERITY_ORDER.get(defect.severity, 0) > _SEVERITY_ORDER.get(severity, 0):
+        severity = defect.severity
+    if prelim_category != "unknown":
+        # Deterministic classification/severity/root-cause is authoritative; the LLM
+        # only supplies wording when deterministic evidence is unavailable.
+        title = str(preliminary.get("title") or "").strip() or defect.title.strip() or "用例执行失败"
+        root_cause = str(preliminary.get("root_cause") or "").strip() or defect.root_cause.strip()
+        suggestion = str(preliminary.get("suggestion") or "").strip() or defect.suggestion.strip()
+    else:
+        title = defect.title.strip() or str(preliminary.get("title") or "用例执行失败")
+        root_cause = defect.root_cause.strip() or str(preliminary.get("root_cause") or "")
+        suggestion = defect.suggestion.strip() or str(preliminary.get("suggestion") or "")
     confidence = max(float(defect.confidence or 0.0), float(preliminary.get("confidence") or 0.0))
-    rule_ref = defect.evidence.rule_ref or ", ".join(str(x) for x in ([req_id] if req_id else []))
+    rule_ref = str(evidence.get("rule_ref") or defect.evidence.rule_ref or ", ".join(str(x) for x in ([req_id] if req_id else [])))
     merged_evidence = DefectEvidence(
         expected=str(evidence.get("expected") or defect.evidence.expected or ""),
         actual=str(evidence.get("actual") or defect.evidence.actual or ""),

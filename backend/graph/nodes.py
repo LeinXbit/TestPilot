@@ -519,6 +519,7 @@ def review_agent_node(state: TestState) -> dict[str, Any]:
     coverage = _coverage(analysis, cases, required_min_cases)
     deterministic = deterministic_review(requirements, coverage, required_min_cases, validation_report)
     llm = LLMClient(settings, task_id=task_id, node="review", model_override=state.get("model_override"))
+    llm_review: ReviewResult | None = None
     try:
         result = review_cases(
             llm,
@@ -530,33 +531,35 @@ def review_agent_node(state: TestState) -> dict[str, Any]:
             validation_report=validation_report,
             required_min_cases=required_min_cases,
         )
-        review: ReviewResult = result.data
-        source = "llm"
+        llm_review = result.data
+        source = "deterministic+llm_advisory"
     except Exception as exc:  # noqa: BLE001
         log_event(task_id, "review_agent", "warning", {"fallback": "deterministic", "error": str(exc)[:500]})
-        review = deterministic
         source = "deterministic_fallback"
 
-    # Deterministic quality gate is authoritative: merge blocking findings and never mask uncovered requirements.
-    missing = sorted(set(review.missing_requirement_ids) | set(coverage["missing_requirement_ids"]))
-    merged_issues = list(review.issues)
+    # Deterministic quality gate is authoritative.  The LLM critic adds advisory
+    # findings for humans, but subjective or hallucinated duplicates must not
+    # veto an already validated/deduplicated suite or trigger endless repair loops.
+    missing = list(coverage["missing_requirement_ids"])
+    merged_issues: list[ReviewIssue] = [i.model_copy(update={"advisory": False}) for i in deterministic.issues]
     existing_issue_texts = {f"{i.case_key}|{i.issue}" for i in merged_issues}
-    deterministic_blocking: list[ReviewIssue] = []
-    for issue in deterministic.issues:
-        if issue.severity in {"critical", "high"}:
-            deterministic_blocking.append(issue)
+    if llm_review is not None:
+        for issue in llm_review.issues:
             key = f"{issue.case_key}|{issue.issue}"
-            if key not in existing_issue_texts:
-                merged_issues.append(issue)
-                existing_issue_texts.add(key)
-    verdict = review.verdict
-    if deterministic_blocking or missing:
-        verdict = "reject" if verdict == "reject" else "revise"
-    score = min(int(review.score), int(deterministic.score)) if (deterministic_blocking or missing) else int(review.score)
-    review = review.model_copy(
+            if key in existing_issue_texts:
+                continue
+            merged_issues.append(issue.model_copy(update={"advisory": True}))
+            existing_issue_texts.add(key)
+    verdict = deterministic.verdict
+    score = deterministic.score
+    summary = deterministic.summary
+    if llm_review is not None and llm_review.summary:
+        summary = f"{summary}；Agent 评审建议：{llm_review.summary}"
+    review = deterministic.model_copy(
         update={
             "verdict": verdict,
             "score": score,
+            "summary": summary,
             "issues": merged_issues,
             "missing_requirement_ids": missing,
         }
@@ -566,6 +569,9 @@ def review_agent_node(state: TestState) -> dict[str, Any]:
     review_payload["coverage"] = coverage
     review_payload["required_min_cases"] = required_min_cases
     review_payload["deterministic_issues"] = [i.model_dump() for i in deterministic.issues]
+    review_payload["agent_review"] = (
+        llm_review.model_dump() if llm_review is not None else {"verdict": "unavailable", "score": 0, "summary": "LLM review unavailable; deterministic gate only", "issues": []}
+    )
     review_payload["validation"] = {
         "raw_count": validation_report.get("raw_count"),
         "valid_count": validation_report.get("valid_count"),
@@ -597,7 +603,7 @@ def supervisor_gate_node(state: TestState) -> dict[str, Any]:
     review_repair_count = int(state.get("review_repair_count") or 0)
     blocking_issues: list[str] = []
     for issue in review.get("issues") or []:
-        if isinstance(issue, dict) and str(issue.get("severity")) in {"critical", "high"}:
+        if isinstance(issue, dict) and not issue.get("advisory") and str(issue.get("severity")) in {"critical", "high"}:
             text = str(issue.get("issue") or "").strip()
             if text:
                 blocking_issues.append(text)

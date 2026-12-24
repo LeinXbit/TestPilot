@@ -182,6 +182,11 @@ def classify_failure(
     http_status = execution.get("http_status")
     expected = case.get("expected") or {}
     expected_status = int(expected.get("status_code") or 0)
+    expected_error_code = ""
+    for assertion in expected.get("json_assertions") or []:
+        if str(assertion.get("path") or "") in {"$.error_code", "$.code"} and assertion.get("op") == "eq":
+            expected_error_code = str(assertion.get("value") or "")
+            break
     request_excerpt = _parse_request(execution)
     method = str(request_excerpt.get("method") or (case.get("request") or {}).get("method") or "").upper()
     path = str(request_excerpt.get("path") or (case.get("request") or {}).get("path") or "")
@@ -276,13 +281,20 @@ def classify_failure(
             is_state = expected_status in {400, 409, 422}
             severity = "critical" if is_authz else ("high" if is_state else "medium")
             if is_authz:
-                title = "接口未拒绝越权/未认证访问"
+                title = (
+                    f"接口未拒绝越权访问（应返回 403 {expected_error_code or 'FORBIDDEN'}）"
+                    if expected_status == 403
+                    else f"接口未拒绝未认证访问（应返回 401 {expected_error_code or 'UNAUTHORIZED'}）"
+                )
                 root = (
                     f"用例以明确身份访问受保护资源，预期 HTTP {expected_status} 拒绝，但目标返回 HTTP {actual} 并成功返回业务数据；"
                     "请求参数与认证夹具均有效，属于目标系统鉴权缺陷（越权或认证缺失）。"
                 )
             elif is_state:
-                title = "目标接口允许了被业务规则禁止的状态变更"
+                if expected_error_code == "ORDER_NOT_CANCELABLE":
+                    title = "已发货订单仍可被取消（应返回 409 ORDER_NOT_CANCELABLE）"
+                else:
+                    title = f"目标接口允许了被业务规则禁止的状态变更（应返回 {expected_status} {expected_error_code or '业务错误'}）"
                 root = (
                     f"用例预期业务规则拒绝（HTTP {expected_status}），目标却返回 HTTP {actual} 成功；"
                     "请求合法且状态夹具明确，属于目标系统业务规则/状态机缺陷。"

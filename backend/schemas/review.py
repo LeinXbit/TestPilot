@@ -12,6 +12,7 @@ class ReviewIssue(BaseModel):
     severity: Literal["critical", "high", "medium", "low"] = "medium"
     issue: str
     suggestion: str = ""
+    advisory: bool = False
 
 
 class ReviewResult(BaseModel):
