@@ -1,4 +1,18 @@
-"""Assertion evaluator for generated test cases (whitelisted operators only)."""
+"""Assertion evaluator for generated test cases (whitelisted operators only).
+
+Supported JSONPath subset (kept intentionally small and deterministic so both
+small local models and cloud models can use it reliably):
+
+    $                     root value
+    $.a.b                 object fields
+    $.items[0].status     list index (object or root)
+    $[0].id               index into a root JSON array
+    $.items[]             list value itself
+    $[].id / $[0].tags[]  projection over array items (returns a list)
+
+Unsupported syntax (recursive descent, wildcards, filters) is rejected by the
+upstream Validator so a malformed path is never sent to the executor.
+"""
 from __future__ import annotations
 
 import re
@@ -6,41 +20,103 @@ from typing import Any
 
 from backend.schemas.test_case import ALLOWED_ASSERTION_OPS
 
-_INDEX_RE = re.compile(r"^([^\[\]]+)\[(\d+)\]$")
+_KEY_RE = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def _parse_path(path: str) -> list[tuple[str, Any]] | None:
+    if not path or not path.startswith("$"):
+        return None
+    segments: list[tuple[str, Any]] = []
+    i = 1
+    length = len(path)
+    while i < length:
+        ch = path[i]
+        if ch == ".":
+            i += 1
+            match = _KEY_RE.match(path, i)
+            if not match:
+                return None
+            segments.append(("key", match.group(0)))
+            i = match.end()
+        elif ch == "[":
+            end = path.find("]", i + 1)
+            if end == -1:
+                return None
+            token = path[i + 1:end]
+            if token == "":
+                segments.append(("all", None))
+            elif token.isdigit():
+                segments.append(("index", int(token)))
+            else:
+                return None
+            i = end + 1
+        else:
+            return None
+    return segments
+
+
+def _walk(value: Any, segments: list[tuple[str, Any]]) -> tuple[bool, Any]:
+    if not segments:
+        return True, value
+    kind, arg = segments[0]
+    rest = segments[1:]
+    if kind == "key":
+        if not isinstance(value, dict) or arg not in value:
+            return False, None
+        return _walk(value[arg], rest)
+    if kind == "index":
+        if not isinstance(value, list) or arg >= len(value):
+            return False, None
+        return _walk(value[arg], rest)
+    # kind == "all"
+    if not isinstance(value, list):
+        return False, None
+    if not rest:
+        return True, value
+    projected: list[Any] = []
+    for item in value:
+        ok, resolved = _walk(item, rest)
+        if not ok:
+            return False, None
+        projected.append(resolved)
+    return True, projected
+
+
+def is_valid_json_path(path: str) -> bool:
+    """True when *path* is inside the supported JSONPath subset."""
+    return isinstance(path, str) and _parse_path(path) is not None
 
 
 def get_json_path(data: Any, path: str) -> tuple[bool, Any]:
-    """Very small JSONPath subset: ``$``, ``$.a.b``, ``$.items[0].status``."""
-    if not path or not path.startswith("$"):
+    """Resolve the supported JSONPath subset; return ``(found, value)``."""
+    segments = _parse_path(path)
+    if segments is None:
         return False, None
-    if path == "$":
-        return True, data
-    current = data
-    for raw_part in path[2:].split("."):
-        if raw_part == "":
-            return False, None
-        match = _INDEX_RE.match(raw_part)
-        if match:
-            key, index = match.group(1), int(match.group(2))
-            if not isinstance(current, dict) or key not in current:
-                return False, None
-            current = current[key]
-            if not isinstance(current, list) or index >= len(current):
-                return False, None
-            current = current[index]
-        else:
-            key = raw_part[:-2] if raw_part.endswith("[]") else raw_part
-            if not isinstance(current, dict) or key not in current:
-                return False, None
-            current = current[key]
-            if raw_part.endswith("[]") and not isinstance(current, list):
-                return False, None
-    return True, current
+    return _walk(data, segments)
 
 
 def _short(value: Any, limit: int = 120) -> str:
     text = repr(value)
     return text if len(text) <= limit else text[:limit] + "..."
+
+
+def _type_matches(actual: Any, expected: Any) -> bool:
+    expected_name = str(expected or "").strip().lower()
+    if expected_name in {"object", "dict", "map"}:
+        return isinstance(actual, dict)
+    if expected_name in {"array", "list"}:
+        return isinstance(actual, list)
+    if expected_name in {"string", "str"}:
+        return isinstance(actual, str)
+    if expected_name in {"integer", "int"}:
+        return isinstance(actual, int) and not isinstance(actual, bool)
+    if expected_name in {"number", "float"}:
+        return isinstance(actual, (int, float)) and not isinstance(actual, bool)
+    if expected_name in {"boolean", "bool"}:
+        return isinstance(actual, bool)
+    if expected_name in {"null", "none"}:
+        return actual is None
+    return False
 
 
 def evaluate_assertion(payload: Any, assertion: dict[str, Any]) -> str | None:
@@ -72,9 +148,17 @@ def evaluate_assertion(payload: Any, assertion: dict[str, Any]) -> str | None:
             ok = float(actual) >= float(expected)
         elif op == "lte":
             ok = float(actual) <= float(expected)
+        elif op == "type":
+            ok = _type_matches(actual, expected)
+        elif op == "min_length":
+            ok = isinstance(actual, (str, list, dict)) and len(actual) >= int(expected)
+        elif op == "max_length":
+            ok = isinstance(actual, (str, list, dict)) and len(actual) <= int(expected)
+        elif op == "matches":
+            ok = isinstance(actual, str) and isinstance(expected, str) and re.search(expected, actual) is not None
         else:  # pragma: no cover - guarded above
             ok = False
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, re.error) as exc:
         return f"assertion error at {path} ({op}): {exc}"
 
     if ok:

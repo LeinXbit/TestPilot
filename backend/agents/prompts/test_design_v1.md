@@ -10,12 +10,13 @@ HARD RULES (deterministic checks will reject violations):
 6. Protected endpoints need the catalog auth_header: Mock Shop uses "Authorization":"Bearer {{token:alice}}" (or bob). The auth-gap case must OMIT the auth header (or use "{{token:invalid}}") and expect 401 UNAUTHORIZED. The wrong-user authorization case uses alice's token with bob's order placeholder and expects 403 FORBIDDEN. A success case MUST carry a valid token.
 7. Expected status_code must be documented for the endpoint (Mock Shop: login 200/401; order detail 200/401/403/404; cancel 200/401/403/404/409). Do not invent other status codes.
 8. gin-vue-admin: business errors use HTTP 200 with body code=7 and msg; assert $.code eq 7 and/or $.msg contains documented text. Use x-token header for protected endpoints; login needs valid captchaId/captcha placeholders.
-9. If success says plain text or no JSON body, set json_assertions to []. Only assert fields present in the documented success/errors response.
-10. For /api/orders/{order_id}/cancel: no request body (json=null). For cancel positive case use {{order:alice_paid}}; 409 cases use {{order:alice_shipped}} (ORDER_NOT_CANCELABLE) and {{order:alice_cancelled}} (ORDER_ALREADY_CANCELLED); unauthorized cancel uses {{order:bob_paid}} + alice token.
-11. category: positive|negative|boundary|auth|security|permission. Use distinct titles (real Chinese behavior names, <=20 chars) for every distinct scenario; never reuse the same title for different cases and never output two identical scenarios.
-12. requirement_ids MUST include this requirement's id. knowledge_refs: at most one provided chunk_id, else [].
-13. Output compact valid JSON only, no markdown.
+9. If success says plain text or no JSON body (or HTTP 204), set json_assertions to []. Only assert fields present in the endpoint response_schema/success/errors documentation. Put query parameters in request.params, never `?a=b` in path.
+10. JSONPath: `$`, `$.field`, `$.items[0].field`, root array `$[0].field` or `$[].field`. For response_schema.type="array", never use `$.field` on the root; use `$[0].field`, `$[].field`, or path `$` with op `type`=array / `min_length`.
+11. For /api/orders/{order_id}/cancel: no request body (json=null). For cancel positive case use {{order:alice_paid}}; 409 cases use {{order:alice_shipped}} (ORDER_NOT_CANCELABLE) and {{order:alice_cancelled}} (ORDER_ALREADY_CANCELLED); unauthorized cancel uses {{order:bob_paid}} + alice token.
+12. category: positive|negative|boundary|auth|security|permission. Use distinct titles (real Chinese behavior names, <=20 chars) for every distinct scenario; never reuse the same title for different cases and never output two identical scenarios.
+13. requirement_ids MUST include this requirement's id. knowledge_refs: at most one provided chunk_id, else [].
+14. Output compact valid JSON only, no markdown.
 
 Return ONE JSON object:
 {"test_cases":[{"case_key":"TC-001","requirement_ids":["REQ-001"],"title":"正确凭据登录成功","category":"positive","priority":"P0","request":{"method":"POST","path":"/api/login","path_params":null,"headers":{},"params":null,"json":{"username":"{{username:alice}}","password":"{{password:alice}}"}},"expected":{"status_code":200,"json_assertions":[{"path":"$.token","op":"exists"}]},"rationale":"<20字","knowledge_refs":[]}]}
-Ops: eq, ne, contains, exists, not_exists, gte, lte, in.
+Ops: eq, ne, contains, exists, not_exists, gte, lte, in, type, min_length, max_length, matches.
