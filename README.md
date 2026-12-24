@@ -1,12 +1,12 @@
 # TestPilot
 
-**Multi-Agent 驱动的 API 测试与质量闭环平台（MVP v0.3）**
+**Multi-Agent 驱动的 API 测试与质量闭环平台（MVP v0.3.1）**
 
 输入需求文档，TestPilot 通过本地 Ollama 或云端 API 完成：**需求分析 → Agentic RAG 知识检索 → 测试用例设计 → 自动评审 → 环境就绪检查与夹具 → 确定性 API 执行 → 缺陷归因 → 测试报告**。控制台提供目标接入、运行编排、用例审批、报告、知识与模型路由管理。
 
 > 默认模型为本地 Ollama（`LLM_MODE=ollama`），云端 OpenAI-compatible API 可按全局 / Agent / 单次任务切换；`LLM_MODE=offline` 仅用于自动化测试，不作为产品演示路径。
 
-## 核心能力（v0.3）
+## 核心能力（v0.3.1）
 
 | 领域 | 能力 |
 | --- | --- |
@@ -19,6 +19,17 @@
 | 可扩展基础设施 | SQLite、本地 hash embedding（可扩展）、Docker Compose（Redis/Qdrant/MySQL 可选）；OpenAPI/HTTP 适配器运行时动态加载 |
 
 架构边界与扩展指南见 [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)。
+
+## v0.3.1 质量与可靠性改造
+
+针对自检中暴露的“失败全被判为用例问题、用例生成数量/覆盖不足、错误用例进入执行”等问题，v0.3.1 将质量保证前移为确定性流水线，LLM 只负责生成与解释：
+
+- **TestCase Validator（硬门禁）**：校验方法/端点契约、路径参数、请求体字段、认证语义、JSONPath 与文档化错误码、需求关联与场景去重；未通过用例不会进入人工评审或执行器，审计明细写入 `runs/{task_id}/design_audit.json`（保留原始 LLM 输出、标准化结果、验证结果、拒绝原因与去重目标）。
+- **语义去重**：不再按 `method + path` 简单合并；相同端点但不同身份、不同订单状态夹具、不同请求体、不同期望行为/错误码的用例全部保留；审计记录原始数、去重数、被删用例与被合并目标。
+- **确定性请求构建**：路径参数替换、Query 编码、Header/Bearer 注入、JSON Body 与 JSONPath 断言全部由 Python 完成；未解析的路径参数会生成明确的构建错误而不会发送网络请求。
+- **确定性失败预分类 + Defect Agent 解释**：先用规则把失败分为 `target_bug / test_case_issue / executor_issue / environment_issue / unknown`，Defect Agent 不得把已命中规则的 `target_bug` 改写为用例问题；每个缺陷保存实际请求/响应、期望/实际、需求 ID、分类依据与置信度。
+- **用例生成质量门**：需求文档按需求生成最少用例数（默认 8 条且每条需求至少 2 条，可由 `MIN_DESIGN_CASES` 调整）；Review/Critic 同时做确定性校验与 LLM 复核，Supervisor 在覆盖不足、数量不足或存在阻塞问题时触发带反馈的有限重试（默认 2 次），预算耗尽仍不达标则任务失败而不是放行。
+- **执行隔离与只读保护**：支持 `reset_before_case_url` 的目标在每个用例前复位状态；只读目标过滤写操作并在执行器侧二次拦截；报告包含每次失败的实际请求、响应、需求关联与分类依据。
 
 ## 架构概览
 
