@@ -11,11 +11,13 @@ import json
 import re
 from typing import Any
 
+from backend.executor.assertions import is_valid_json_path
 from backend.schemas.test_case import TestCase
 
 _ANY_PLACEHOLDER_RE = re.compile(r"\{\{([^{}]+)\}\}")
 _TEMPLATE_PARAM_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _ERROR_CODE_TOKEN_RE = re.compile(r"^[A-Z][A-Z0-9_]{2,}$")
+_HEADER_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
 _LOGIN_PATHS = {"/api/login", "/base/login"}
 _ORDER_PATH_RE = re.compile(r"^/api/orders/(\{\{[a-z0-9_]+:[a-z0-9_]+\}\}|\d+)(/cancel)?$")
 _ORDER_PLACEHOLDER_RE = re.compile(r"\{\{order:([a-z0-9_]+)\}\}")
@@ -388,21 +390,55 @@ def _unique_case_key(raw_key: str | None, used_keys: set[str], index: int) -> st
 
 
 def _is_valid_json_path(path: str) -> bool:
-    if not isinstance(path, str) or not path.startswith("$"):
-        return False
-    if path == "$":
-        return True
-    if not path.startswith("$."):
-        return False
-    body = path[2:]
-    if not body:
-        return False
-    for segment in body.split("."):
-        if not segment:
-            return False
-        if not re.match(r"^[A-Za-z0-9_-]+(\[(\d*)\])?$", segment):
-            return False
-    return True
+    return is_valid_json_path(path)
+
+
+def _contains_control_chars(value: Any) -> bool:
+    text = str(value)
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in text)
+
+
+def _validate_request_shape(dumped: dict[str, Any], reasons: list[str]) -> None:
+    """Target-agnostic request hygiene checks (runs even when no endpoint contract matches)."""
+    request = dumped.get("request") or {}
+    method = str(request.get("method") or "").upper()
+    path = str(request.get("path") or "")
+    if "?" in path:
+        reasons.append("request.path must not contain a query string; move query keys into request.params")
+    if _contains_control_chars(path):
+        reasons.append("request.path contains control characters")
+
+    headers = request.get("headers")
+    if headers is not None and not isinstance(headers, dict):
+        reasons.append("request.headers must be an object of header name -> string value")
+    else:
+        for name, value in (headers or {}).items():
+            if not isinstance(name, str) or not _HEADER_NAME_RE.match(name):
+                reasons.append(f"invalid header name: {name!r}")
+            if not isinstance(value, str):
+                reasons.append(f"header {name} value must be a string")
+            elif _contains_control_chars(value):
+                reasons.append(f"header {name} value contains control characters (CR/LF injection risk)")
+
+    params = request.get("params")
+    if params is not None:
+        if not isinstance(params, dict):
+            reasons.append("request.params must be an object of query parameter name -> value")
+        else:
+            for name, value in params.items():
+                if not isinstance(name, str) or not name.strip():
+                    reasons.append(f"invalid query parameter name: {name!r}")
+                elif _contains_control_chars(name):
+                    reasons.append(f"query parameter name contains control characters: {name!r}")
+                values = value if isinstance(value, list) else [value]
+                for item in values:
+                    if item is None or isinstance(item, (dict, list)):
+                        reasons.append(f"query parameter {name} must be a scalar or list of scalars (got {type(item).__name__})")
+                    elif isinstance(item, str) and _contains_control_chars(item):
+                        reasons.append(f"query parameter {name} contains control characters")
+
+    if method in {"GET", "HEAD"} and request.get("json") not in (None, {}):
+        reasons.append(f"{method} request must not send a JSON body")
 
 
 def _validate_error_assertions(
@@ -583,6 +619,7 @@ def _validate_contract_semantics(
     body = request.get("json")
     headers = request.get("headers") or {}
     path_params = request.get("path_params") or {}
+    params = request.get("params") or {}
 
     # Request body schema against catalog example/required fields.
     contract_body = contract.get("request_body")
@@ -590,9 +627,39 @@ def _validate_contract_semantics(
         if not isinstance(body, dict):
             reasons.append(f"request body must be a JSON object with fields: {sorted(contract_body)}")
         else:
-            missing = [key for key in contract_body if key not in body]
+            required_fields = contract.get("request_body_required")
+            required_keys = list(required_fields) if isinstance(required_fields, list) else list(contract_body)
+            missing = [key for key in required_keys if key not in body]
             if missing:
                 reasons.append(f"request body missing fields: {', '.join(missing)}")
+    elif method in {"POST", "PUT", "PATCH"} and contract_body is None and body not in (None, {}):
+        # Bodyless mutation endpoint (e.g. /cancel) must not send stray JSON.
+        reasons.append("endpoint expects no request body; remove request.json")
+
+    # OpenAPI query parameter contract: required params must be present.
+    query_contract = [q for q in (contract.get("query_params") or []) if isinstance(q, dict) and q.get("name")]
+    if isinstance(params, dict):
+        missing_query = [str(q["name"]) for q in query_contract if q.get("required") and str(q["name"]) not in params]
+        if missing_query:
+            reasons.append(f"missing required query parameters: {', '.join(missing_query)}")
+
+    # Path params must be scalar and free of control characters.
+    for key, value in (path_params or {}).items():
+        if isinstance(value, (dict, list)) or value is None:
+            reasons.append(f"path parameter {key} must be a scalar value")
+        elif _contains_control_chars(value):
+            reasons.append(f"path parameter {key} contains control characters")
+
+    # Root JSON array contracts cannot be asserted with object-root paths such as $.id.
+    response_schema = contract.get("response_schema") if isinstance(contract.get("response_schema"), dict) else {}
+    if response_schema.get("type") == "array" and expected_status < 400:
+        for assertion in dumped["expected"].get("json_assertions") or []:
+            apath = str(assertion.get("path") or "")
+            if apath.startswith("$."):
+                reasons.append(
+                    f"response schema is a JSON array; assertion {apath} uses object-root syntax — "
+                    "use $[0].field / $[].field, or $ with type=array / min_length / max_length"
+                )
 
     # Fixture discipline: tokens/order ids/credentials must come from fixture placeholders.
     has_token_fixtures = _has_any_prefix(allowed_placeholders, "token:")
@@ -703,6 +770,7 @@ def validate_cases(
 
         req = dumped.setdefault("request", {})
         req["method"] = str(req.get("method") or "GET").upper()
+        _validate_request_shape(dumped, reasons)
         contract, path_note = _normalize_path(dumped, contracts, actions)
         method = str(req.get("method") or "").upper()
         path = str(req.get("path") or "")
@@ -736,11 +804,6 @@ def validate_cases(
             dumped["expected"]["json_assertions"] = []
 
         if contract is not None:
-            req_body = contract.get("request_body")
-            if req_body is None and method in {"POST", "PUT", "PATCH"} and req.get("json") is not None:
-                # Endpoints explicitly documented as bodyless (e.g. order cancel) must not send stray JSON.
-                if path.endswith("/cancel"):
-                    reasons.append("endpoint expects no request body; remove request.json")
             _validate_error_assertions(dumped, contract, allowed_placeholders, error_codes, reasons, actions)
             _validate_contract_semantics(dumped, contract, allowed_placeholders, auth_header, reasons)
 

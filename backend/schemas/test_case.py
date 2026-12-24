@@ -7,9 +7,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 Category = Literal["positive", "negative", "boundary", "auth", "security", "permission"]
 Priority = Literal["P0", "P1", "P2"]
 HttpMethod = Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
-AssertionOp = Literal["eq", "ne", "in", "contains", "exists", "not_exists", "gte", "lte"]
+AssertionOp = Literal["eq", "ne", "in", "contains", "exists", "not_exists", "gte", "lte", "type", "min_length", "max_length", "matches"]
 
-ALLOWED_ASSERTION_OPS: set[str] = {"eq", "ne", "in", "contains", "exists", "not_exists", "gte", "lte"}
+ALLOWED_ASSERTION_OPS: set[str] = {
+    "eq", "ne", "in", "contains", "exists", "not_exists", "gte", "lte",
+    "type", "min_length", "max_length", "matches",
+}
 _CATEGORIES = {"positive", "negative", "boundary", "auth", "security", "permission"}
 _PRIORITIES = {"P0", "P1", "P2"}
 

@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.4.0 — V1.0 Reliability 阶段一
+
+### Added
+
+- OpenAPI parser now captures exact success status codes, `query_params`, `request_body_required`, and compact `response_schema` metadata (object fields + array item fields).
+- Request-hygiene validation: scalar-only query values, HTTP token header names, CR/LF/control-character rejection, no query strings embedded in `request.path`, no JSON body on GET/HEAD, no stray body on bodyless mutation endpoints.
+- JSONPath subset extended with root-array indexing (`$[0].field`), projections (`$[].field`), and assertions `type`, `min_length`, `max_length`, `matches`.
+- Failure classifier grounds missing-field verdicts in `response_schema` (including array item fields), so documented contract fields are attributed to `target_bug` instead of `test_case_issue`.
+- Stage 1 regression suite `tests/test_v1_stage1_reliability.py` and V1.0 roadmap `docs/ROADMAP_V1.md`.
+
+### Changed
+
+- Array-root response contracts reject object-root assertions such as `$.id` at validation time, directing cases to `$[0].id` / `$[].id` / `$` length assertions.
+- OpenAPI request-body validation checks only documented required fields instead of requiring every example property.
+- Test Design prompt documents query-param placement, array-root JSONPath rules and the supported assertion operators.
+- Version bumped to `0.4.0`.
+
+### Verified (cloud model, Mock Shop E2E)
+
+- Normal mode: 21/21 cases passed, no defects.
+- Bug mode: 19 cases, 3 `target_bug` defects (two authorization-bypass cases + shipped-order cancellation), no `test_case_issue` misclassification.
+- Human-review mode: rejected case `TC-002-6` never executed; remaining 18/18 passed.
+
 ## v0.3.1 — Quality & Reliability
 
 ### Added

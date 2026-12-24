@@ -159,8 +159,29 @@ def _endpoint_error_field(endpoint: dict[str, Any] | None) -> str | None:
 def _known_success_fields(endpoint: dict[str, Any] | None) -> set[str]:
     if not endpoint:
         return set()
+    fields: set[str] = set()
+    schema = endpoint.get("response_schema")
+    if isinstance(schema, dict):
+        for key in ("fields", "item_fields"):
+            for name in schema.get(key) or []:
+                if isinstance(name, str) and name:
+                    fields.add(name)
     text = str(endpoint.get("success") or "")
-    return set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text))
+    fields.update(set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text)))
+    return fields
+
+
+def _missing_field_name(assertion_path: str) -> tuple[str, bool]:
+    """Return (field_name, is_array_item_field) for a failed JSONPath assertion."""
+    path = assertion_path.strip()
+    item_match = re.match(r"^\$\[[^\]]*\]\.([A-Za-z_][A-Za-z0-9_-]*)", path)
+    if item_match:
+        return item_match.group(1), True
+    if path.startswith("$."):
+        root = path[2:].split(".", 1)[0].split("[", 1)[0]
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_-]*$", root):
+            return root, False
+    return "", False
 
 
 def classify_failure(
@@ -365,33 +386,37 @@ def classify_failure(
     if status == "failed" or message:
         success_fields = _known_success_fields(endpoint)
         error_field = _endpoint_error_field(endpoint)
-        missing_path = re.search(r"path \$\.([A-Za-z0-9_]+) not found", message)
+        missing_path = re.search(r"path (\$[^\s]+) not found", message)
         if missing_path:
-            field = missing_path.group(1)
-            if field == error_field or (field in success_fields):
-                # Contract-required field is missing from the actual response.
-                if error_field and field == error_field and expected_status >= 400:
-                    title = "错误响应缺少契约字段 error_code"
-                    root = f"目标返回 HTTP {expected_status}，但响应缺少契约要求的 $.{field} 字段。"
-                    return _result(
-                        base,
-                        category="target_bug",
-                        severity="medium",
-                        confidence=0.85,
-                        title=title,
-                        root_cause=root,
-                        suggestion=f"按接口契约在错误响应中返回 $.{field}。",
-                        basis=f"HTTP {expected_status} 符合预期，但响应契约字段 $.{field} 缺失；response={_compact(execution.get('response_excerpt'), 300)}",
-                    )
+            failed_path = missing_path.group(1)
+            field, is_item_field = _missing_field_name(failed_path)
+            field = field or failed_path
+            if error_field and failed_path == f"$.{error_field}":
+                # Error field documented by the contract is missing from an error response.
+                title = f"错误响应缺少契约字段 {error_field}"
+                root = f"目标返回 HTTP {http_status}，但响应缺少契约要求的 $.{field} 字段。"
+                return _result(
+                    base,
+                    category="target_bug",
+                    severity="medium",
+                    confidence=0.85,
+                    title=title,
+                    root_cause=root,
+                    suggestion=f"按接口契约在错误响应中返回 $.{field}。",
+                    basis=f"HTTP {http_status} 符合预期，但响应契约字段 $.{field} 缺失；response={_compact(execution.get('response_excerpt'), 300)}",
+                )
+            if field in success_fields:
+                # Contract-required field (object property or array item property) is missing.
+                where = "数组元素" if is_item_field else "响应对象"
                 return _result(
                     base,
                     category="target_bug",
                     severity="medium",
                     confidence=0.8,
                     title=f"响应缺少契约字段 {field}",
-                    root_cause=f"目标返回 HTTP {http_status}，但响应未包含契约要求的字段 {field}。",
-                    suggestion=f"核对接口实现是否返回 {field}。",
-                    basis=f"HTTP {http_status} 符合预期，但断言字段 $.{field} 在响应中不存在。",
+                    root_cause=f"目标返回 HTTP {http_status}，但{where}未包含契约要求的字段 {failed_path}。",
+                    suggestion=f"核对接口实现是否按 OpenAPI 契约返回 {field}。",
+                    basis=f"HTTP {http_status} 符合预期，但断言字段 {failed_path} 不在响应中（该字段属于文档化响应 schema）。",
                 )
             return _result(
                 base,
@@ -399,9 +424,9 @@ def classify_failure(
                 severity="low",
                 confidence=0.9,
                 title="断言的 JSONPath 字段不在接口契约中",
-                root_cause=f"用例断言 $.{field}，但该字段既不是接口成功响应字段也不是错误码字段。",
-                suggestion="按接口契约修正断言字段（例如使用 $.error_code 而非 $.code）。",
-                basis=f"HTTP {http_status} 已符合预期状态码，断言字段 $.{field} 与接口契约不符。",
+                root_cause=f"用例断言 {failed_path}，但该字段既不是接口成功响应字段也不是错误码字段。",
+                suggestion="按接口契约修正断言字段（例如错误响应使用 $.error_code；OpenAPI 文档可补充响应 schema）。",
+                basis=f"HTTP {http_status} 已符合预期状态码，断言字段 {failed_path} 与接口契约不符。",
             )
         # Assertion value/operation mismatch on the documented error code field.
         if error_field and error_field in message:

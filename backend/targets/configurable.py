@@ -110,7 +110,7 @@ def _example_from_schema(schema: Any, doc: dict[str, Any], depth: int = 0) -> An
     return "string"
 
 
-def _operation_request_body(operation: dict[str, Any], doc: dict[str, Any]) -> dict[str, Any] | None:
+def _operation_request_schema(operation: dict[str, Any], doc: dict[str, Any]) -> dict[str, Any] | None:
     body = operation.get("requestBody")
     if isinstance(body, dict):
         body = _resolve_schema(body, doc)
@@ -118,16 +118,85 @@ def _operation_request_body(operation: dict[str, Any], doc: dict[str, Any]) -> d
         for mime in ("application/json", "application/*+json", "*/*"):
             if mime in content:
                 schema = content[mime].get("schema")
-                example = _example_from_schema(schema, doc)
-                if isinstance(example, dict):
-                    return example
+                resolved = _resolve_schema(schema, doc)
+                return resolved if isinstance(resolved, dict) else {}
         return {}
     # Swagger 2.0: parameters in body
     for param in operation.get("parameters") or []:
         if isinstance(param, dict) and param.get("in") == "body":
-            example = _example_from_schema(param.get("schema"), doc)
-            return example if isinstance(example, dict) else {}
+            resolved = _resolve_schema(param.get("schema"), doc)
+            return resolved if isinstance(resolved, dict) else {}
     return None
+
+
+def _operation_request_body(operation: dict[str, Any], doc: dict[str, Any]) -> dict[str, Any] | None:
+    schema = _operation_request_schema(operation, doc)
+    if schema is None:
+        return None
+    example = _example_from_schema(schema, doc)
+    return example if isinstance(example, dict) else ({} if schema is not None else None)
+
+
+def _required_body_fields(operation: dict[str, Any], doc: dict[str, Any]) -> list[str]:
+    schema = _operation_request_schema(operation, doc)
+    if not isinstance(schema, dict):
+        return []
+    return [str(name) for name in (schema.get("required") or []) if isinstance(name, str)]
+
+
+def _query_parameters(path_item: dict[str, Any], operation: dict[str, Any], doc: dict[str, Any]) -> list[dict[str, Any]]:
+    merged: dict[str, dict[str, Any]] = {}
+    for raw in [*(path_item.get("parameters") or []), *(operation.get("parameters") or [])]:
+        param = _resolve_schema(raw, doc)
+        if not isinstance(param, dict) or param.get("in") != "query":
+            continue
+        name = str(param.get("name") or "").strip()
+        if not name:
+            continue
+        schema = _resolve_schema(param.get("schema"), doc)
+        typ = schema.get("type") or ("array" if isinstance(schema.get("items"), dict) else "string")
+        merged[name] = {
+            "name": name,
+            "required": bool(param.get("required")),
+            "type": str(typ),
+            "description": str(param.get("description") or "")[:120],
+        }
+    return list(merged.values())
+
+
+def _success_response(operation: dict[str, Any], doc: dict[str, Any]) -> tuple[str, str, dict[str, Any] | None]:
+    """Return (code, description, compact schema) for the first documented success response."""
+    responses = operation.get("responses") or {}
+    for code in ("200", "201", "202", "203", "204", "default"):
+        if code not in responses:
+            continue
+        resp = _resolve_schema(responses.get(code), doc)
+        if not isinstance(resp, dict):
+            continue
+        desc = str(resp.get("description") or "success")
+        schema_summary: dict[str, Any] | None = None
+        content = resp.get("content") or {}
+        for mime in ("application/json", "application/*+json", "*/*"):
+            if mime not in content:
+                continue
+            raw_schema = content[mime].get("schema")
+            schema = _resolve_schema(raw_schema, doc)
+            if not isinstance(schema, dict):
+                continue
+            typ = schema.get("type") or ("array" if "items" in schema else ("object" if "properties" in schema else ""))
+            summary: dict[str, Any] = {"type": str(typ)}
+            if typ == "array":
+                item_schema = _resolve_schema(schema.get("items"), doc)
+                if isinstance(item_schema, dict) and item_schema.get("type") in (None, "object"):
+                    summary["item_fields"] = [str(k) for k in (item_schema.get("properties") or {}).keys()][:30]
+                    summary["item_required"] = [str(k) for k in (item_schema.get("required") or [])][:30]
+            elif typ == "object":
+                summary["fields"] = [str(k) for k in (schema.get("properties") or {}).keys()][:30]
+                summary["required"] = [str(k) for k in (schema.get("required") or [])][:30]
+            schema_summary = summary
+            break
+        return str(code), desc, schema_summary
+    return "", "", None
 
 
 def parse_openapi_endpoints(doc: dict[str, Any], *, allow_write: bool = False, max_operations: int = 30) -> list[dict[str, Any]]:
@@ -147,29 +216,28 @@ def parse_openapi_endpoints(doc: dict[str, Any], *, allow_write: bool = False, m
             summary = str(operation.get("summary") or operation.get("description") or f"{method.upper()} {path}")[:240]
             secured = bool(operation.get("security", path_security))
             responses = operation.get("responses") or {}
-            success_desc = ""
-            for code in ("200", "201", "202", "204", "default"):
-                resp = _resolve_schema(responses.get(code), doc) if code in responses else None
-                if isinstance(resp, dict):
-                    success_desc = str(resp.get("description") or "success")
-                    break
+            success_code, success_desc, response_schema = _success_response(operation, doc)
+            query_params = _query_parameters(path_item, operation, doc)
             errors: list[dict[str, Any]] = []
             for code, resp in responses.items():
                 if str(code).startswith(("4", "5")):
                     resp = _resolve_schema(resp, doc)
                     errors.append({"http_status": int(code) if str(code).isdigit() else 0, "message": str((resp or {}).get("description") or "")[:120]})
-            endpoints.append(
-                {
-                    "method": method.upper(),
-                    "path": str(path),
-                    "description": summary,
-                    "auth": "required" if secured else "none",
-                    "request_body": _operation_request_body(operation, doc),
-                    "success": f"2xx: {success_desc}",
-                    "errors": errors[:4],
-                    "safe_mutating": method.upper() not in {"GET"} and not allow_write,
-                }
-            )
+            endpoint: dict[str, Any] = {
+                "method": method.upper(),
+                "path": str(path),
+                "description": summary,
+                "auth": "required" if secured else "none",
+                "request_body": _operation_request_body(operation, doc),
+                "request_body_required": _required_body_fields(operation, doc),
+                "query_params": query_params,
+                "success": f"{success_code or '2xx'}: {success_desc}",
+                "errors": errors[:4],
+                "safe_mutating": method.upper() not in {"GET"} and not allow_write,
+            }
+            if response_schema:
+                endpoint["response_schema"] = response_schema
+            endpoints.append(endpoint)
     return endpoints
 
 
