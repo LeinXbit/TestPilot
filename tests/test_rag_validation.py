@@ -31,9 +31,10 @@ def test_keyword_retrieval_finds_shipped_rule(isolated_env):
         stats = ingest_knowledge(session, settings=isolated_env)
         assert stats["documents"] >= 3
         assert stats["chunks"] > 0
-        # offline mode has no embeddings -> keyword fallback must work
+        # local hash embedding is written for every chunk; retrieval combines lexical + vector
         chunk = session.scalars(select(KbChunk).limit(1)).first()
-        assert chunk is not None and chunk.embedding is None
+        assert chunk is not None
+        assert chunk.embedding is not None and len(chunk.embedding) == isolated_env.embedding_dim * 4
 
     with session_scope() as session:
         retriever = Retriever(session, isolated_env)
@@ -75,7 +76,21 @@ def test_validate_cases_filters_bad_items():
     reasons = " ".join(" ".join(item["reasons"]) for item in rejected2)
     assert "interface not allowed" in reasons
     assert "unknown placeholders" in reasons
-    assert "invalid assertion path" in reasons
+
+    # JSON assertion paths without the "$" prefix are normalised deterministically.
+    normalised = CaseSchema.model_validate(
+        {
+            "case_key": "TC-902",
+            "requirement_ids": ["REQ-001"],
+            "title": "normalised path",
+            "request": {"method": "POST", "path": "/api/login", "headers": {}, "json": {}},
+            "expected": {"status_code": 200, "json_assertions": [{"path": "error_code", "op": "eq", "value": "X"}]},
+            "knowledge_refs": [],
+        }
+    )
+    valid3, rejected3 = validate_cases([normalised], allowed_placeholder_keys())
+    assert not rejected3
+    assert valid3[0]["expected"]["json_assertions"][0]["path"] == "$.error_code"
 
 
 def test_validate_cases_deduplicates_keys():

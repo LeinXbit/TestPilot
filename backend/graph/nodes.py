@@ -1,4 +1,4 @@
-"""LangGraph nodes. Each node is wrapped with tracing that writes task_events and task state."""
+"""LangGraph nodes. Every agent/tool node is traced into task_events for observability."""
 from __future__ import annotations
 
 import functools
@@ -8,9 +8,12 @@ from typing import Any, Callable
 from sqlalchemy import delete, select
 
 from backend.agents.defect_analysis import analyze_defect
+from backend.agents.knowledge import grade_evidence, heuristic_grade, heuristic_queries, plan_retrieval
 from backend.agents.llm import LLMClient
-from backend.agents.requirement import analyze_requirement
-from backend.agents.test_design import design_test_cases
+from backend.agents.requirement import analyze_requirements
+from backend.agents.review import deterministic_review, review_cases
+from backend.agents.supervisor import SupervisorAgent
+from backend.agents.test_design import DesignOutcome, design_test_cases
 from backend.agents.validation import validate_cases
 from backend.config import get_settings
 from backend.database.models import (
@@ -22,17 +25,19 @@ from backend.database.models import (
     TestCaseRecord,
 )
 from backend.database.session import session_scope
-from backend.executor.fixtures import allowed_placeholder_keys
 from backend.executor.runner import run_suite
 from backend.graph.state import TestState
 from backend.rag.ingest import ensure_kb_indexed
 from backend.rag.retriever import Retriever
 from backend.reporting.generator import generate_report
 from backend.schemas.defect import Defect, DefectEvidence
+from backend.schemas.knowledge import KnowledgeGrade, KnowledgePlan
 from backend.schemas.requirement import RequirementAnalysis
+from backend.schemas.review import ReviewResult
 from backend.schemas.test_case import TestCase
 from backend.services.events import log_event, update_task
 from backend.services.tasks import list_requirements
+from backend.targets import get_adapter
 
 
 def _summary_of(result: dict[str, Any]) -> str:
@@ -41,8 +46,12 @@ def _summary_of(result: dict[str, Any]) -> str:
     parts = []
     if "requirement_analysis" in result:
         parts.append(f"requirements={len(result['requirement_analysis'].get('requirements', []))}")
+    if "retrieved_chunks" in result:
+        parts.append(f"evidence={len(result['retrieved_chunks'])}")
     if "test_cases" in result:
         parts.append(f"cases={len(result['test_cases'])}")
+    if "review" in result:
+        parts.append(f"review={result['review'].get('verdict')} score={result['review'].get('score')}")
     if "execution_results" in result:
         statuses = [r.get("status") for r in result["execution_results"]]
         parts.append(f"executed={len(statuses)} failed={sum(1 for s in statuses if s != 'passed')}")
@@ -79,6 +88,41 @@ def traced(node_name: str) -> Callable:
     return decorator
 
 
+def _requirements_list(analysis: dict[str, Any]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for req in analysis.get("requirements", []):
+        rows.append(
+            {
+                "id": req.get("id"),
+                "req_key": req.get("id"),
+                "title": req.get("title", ""),
+                "description": req.get("description", ""),
+                "priority": req.get("priority", "P1"),
+                "rules": req.get("rules", []),
+                "acceptance_criteria": req.get("acceptance_criteria", []),
+            }
+        )
+    return rows
+
+
+def _coverage(analysis: RequirementAnalysis, cases: list[dict[str, Any]]) -> dict[str, Any]:
+    covered: list[str] = []
+    missing: list[str] = []
+    for req in analysis.requirements:
+        related = [c for c in cases if req.id in (c.get("requirement_ids") or [])]
+        if related:
+            covered.append(req.id)
+        else:
+            missing.append(req.id)
+    return {
+        "total": len(analysis.requirements),
+        "covered": len(covered),
+        "covered_requirement_ids": covered,
+        "missing_requirement_ids": missing,
+        "case_count": len(cases),
+    }
+
+
 # --------------------------------------------------------------------------- nodes
 @traced("load_context")
 def load_context_node(state: TestState) -> dict[str, Any]:
@@ -91,6 +135,8 @@ def load_context_node(state: TestState) -> dict[str, Any]:
         payload = {
             "requirement_text": task.requirement_text,
             "target_base_url": task.target_base_url,
+            "target_key": getattr(task, "target_key", None) or "mock_shop",
+            "model_name": getattr(task, "model_name", None) or settings.model_name,
             "auto_approve": task.auto_approve,
             "title": task.title,
         }
@@ -99,10 +145,38 @@ def load_context_node(state: TestState) -> dict[str, Any]:
         return payload
     try:
         ensure_kb_indexed(settings)
-    except Exception as exc:  # noqa: BLE001 - RAG can still work with existing index / keyword fallback
+    except Exception as exc:  # noqa: BLE001
         log_event(task_id, "load_context", "warning", {"error": f"KB indexing warning: {exc}"[:500]})
     payload["error"] = None
     return payload
+
+
+@traced("api_discovery_agent")
+def api_discovery_node(state: TestState) -> dict[str, Any]:
+    """Target Profiler / API Discovery agent: load OpenAPI/Swagger + curated API catalogue."""
+    settings = get_settings()
+    task_id = state["task_id"]
+    target_key = state.get("target_key") or "mock_shop"
+    adapter = get_adapter(target_key, settings)
+    profile = adapter.profile(settings)
+    discovery = profile.get("discovery") or {}
+    log_event(
+        task_id,
+        "api_discovery_agent",
+        "tool_call",
+        {
+            "tool": "target_profile_discovery",
+            "target": target_key,
+            "mode": discovery.get("mode"),
+            "operations": discovery.get("operations", len(profile.get("endpoints", []))),
+            "selected": discovery.get("selected", []),
+            "verified": discovery.get("verified", []),
+            "missing": discovery.get("missing", []),
+        },
+    )
+    if discovery.get("missing"):
+        log_event(task_id, "api_discovery_agent", "warning", {"message": "some curated endpoints not found in swagger", "missing": discovery["missing"]})
+    return {"target_profile": profile, "discovery_summary": discovery, "error": None}
 
 
 @traced("requirement_agent")
@@ -110,8 +184,10 @@ def requirement_agent_node(state: TestState) -> dict[str, Any]:
     settings = get_settings()
     task_id = state["task_id"]
     llm = LLMClient(settings, task_id=task_id)
-    result = analyze_requirement(llm, state["requirement_text"])
+    result = analyze_requirements(llm, state["requirement_text"])
     analysis: RequirementAnalysis = result.data
+    if not analysis.requirements:
+        return {"error": "Requirement Agent 未能从需求文档中抽取到可测需求"}
 
     with session_scope() as session:
         session.execute(delete(Requirement).where(Requirement.task_id == task_id))
@@ -131,47 +207,179 @@ def requirement_agent_node(state: TestState) -> dict[str, Any]:
     return {"requirement_analysis": analysis.model_dump(), "error": None}
 
 
+@traced("knowledge_agent")
+def knowledge_agent_node(state: TestState) -> dict[str, Any]:
+    """Agentic RAG: plan queries -> hybrid retrieve -> grade evidence -> reformulate gaps."""
+    settings = get_settings()
+    task_id = state["task_id"]
+    target_key = state.get("target_key") or "mock_shop"
+    analysis = RequirementAnalysis.model_validate(state["requirement_analysis"])
+    requirements = _requirements_list(analysis.model_dump())
+    llm = LLMClient(settings, task_id=task_id)
+    max_rounds = max(1, settings.knowledge_max_rounds)
+
+    try:
+        plan_result = plan_retrieval(llm, requirements, target_key)
+        plan: KnowledgePlan = plan_result.data
+        plan_source = "llm"
+    except Exception as exc:  # noqa: BLE001
+        log_event(task_id, "knowledge_agent", "warning", {"stage": "plan", "fallback": "heuristic", "error": str(exc)[:400]})
+        plan = heuristic_queries(requirements, target_key)
+        plan_source = "heuristic_fallback"
+    if not plan.queries:
+        plan = heuristic_queries(requirements, target_key)
+        plan_source = "heuristic_fallback"
+    log_event(
+        task_id,
+        "knowledge_agent",
+        "retrieval_plan",
+        {"source": plan_source, "queries": [q.model_dump() for q in plan.queries]},
+    )
+
+    evidence_by_req: dict[str, list[dict[str, Any]]] = {r["id"]: [] for r in requirements}
+    all_chunks: dict[str, dict[str, Any]] = {}
+    rounds: list[dict[str, Any]] = []
+    grade_summary = ""
+
+    with session_scope() as session:
+        retriever = Retriever(session, settings)
+        for round_idx in range(1, max_rounds + 1):
+            round_hits: list[dict[str, Any]] = []
+            for query_item in plan.queries:
+                rid = query_item.requirement_id
+                if rid not in evidence_by_req:
+                    continue
+                hits = retriever.search(query_item.query, top_k=settings.rag_top_k, scope=target_key)
+                hit_payloads = []
+                for hit in hits:
+                    payload = hit.to_dict()
+                    payload["requirement_ids"] = [rid]
+                    hit_payloads.append({"chunk_key": hit.chunk_key, "heading": hit.heading, "score": hit.score, "method": hit.method, "doc": hit.doc_name})
+                    existing_refs = {c["chunk_key"] for c in evidence_by_req[rid]}
+                    if hit.chunk_key not in existing_refs:
+                        evidence_by_req[rid].append(payload)
+                    if hit.chunk_key not in all_chunks:
+                        merged = dict(payload)
+                        merged["requirement_ids"] = [rid]
+                        all_chunks[hit.chunk_key] = merged
+                    else:
+                        refs = all_chunks[hit.chunk_key].setdefault("requirement_ids", [])
+                        if rid not in refs:
+                            refs.append(rid)
+                round_hits.append({"requirement_id": rid, "query": query_item.query, "hits": hit_payloads})
+            rounds.append({"round": round_idx, "queries": len(plan.queries), "hits": round_hits})
+            log_event(
+                task_id,
+                "knowledge_agent",
+                "retrieval_round",
+                {"round": round_idx, "queries": [q.model_dump() for q in plan.queries], "hits": round_hits},
+            )
+
+            # Grade evidence with the LLM; deterministic heuristic fallback only on model failure.
+            try:
+                grade_result = grade_evidence(llm, requirements, evidence_by_req, target_key)
+                grade: KnowledgeGrade = grade_result.data
+                grade_summary = grade.summary
+            except Exception as exc:  # noqa: BLE001
+                log_event(task_id, "knowledge_agent", "warning", {"stage": "grade", "fallback": "heuristic", "error": str(exc)[:400]})
+                grade = heuristic_grade(requirements, evidence_by_req)
+                grade_summary = grade.summary
+            log_event(
+                task_id,
+                "knowledge_agent",
+                "evidence_grade",
+                {"round": round_idx, "sufficient": grade.sufficient, "gaps": [g.model_dump() for g in grade.gaps], "summary": grade_summary[:300]},
+            )
+            if grade.sufficient or not grade.gaps or round_idx >= max_rounds:
+                break
+            plan = KnowledgePlan(
+                queries=[
+                    {
+                        "requirement_id": gap.requirement_id,
+                        "query": gap.follow_up_query or gap.missing,
+                        "rationale": "evidence gap follow-up",
+                    }
+                    for gap in grade.gaps
+                    if gap.requirement_id in evidence_by_req and (gap.follow_up_query or gap.missing)
+                ]
+            )
+            if not plan.queries:
+                break
+
+    chunks = list(all_chunks.values())
+    return {
+        "retrieval_plan": plan.model_dump(),
+        "retrieval_rounds": rounds,
+        "evidence_by_requirement": evidence_by_req,
+        "retrieved_chunks": chunks,
+        "error": None,
+    }
+
+
 @traced("test_design_agent")
 def test_design_agent_node(state: TestState) -> dict[str, Any]:
     settings = get_settings()
     task_id = state["task_id"]
+    target_key = state.get("target_key") or "mock_shop"
     analysis = RequirementAnalysis.model_validate(state["requirement_analysis"])
+    adapter = get_adapter(target_key, settings)
+    profile = state.get("target_profile") or adapter.profile(settings)
 
-    chunks: list[dict[str, Any]] = []
-    with session_scope() as session:
-        retriever = Retriever(session, settings)
-        seen: set[str] = set()
-        for req in analysis.requirements:
-            rule_text = "；".join(r.text for r in req.rules[:2])
-            query = f"{req.title} {rule_text}".strip()
-            for hit in retriever.search(query, top_k=settings.rag_top_k):
-                if hit.chunk_key not in seen:
-                    seen.add(hit.chunk_key)
-                    chunks.append(hit.to_dict())
-            if len(chunks) >= 8:
-                break
-
+    chunks = list(state.get("retrieved_chunks") or [])
+    subset = list(state.get("design_requirements_subset") or [])
+    existing = list(state.get("accepted_cases") or []) if subset else []
+    requirements_subset = None
+    if subset:
+        requirements_subset = [
+            {
+                "id": req.id,
+                "req_key": req.id,
+                "title": req.title,
+                "description": req.description,
+                "priority": req.priority,
+                "rules": [r.model_dump() for r in req.rules],
+                "acceptance_criteria": req.acceptance_criteria,
+            }
+            for req in analysis.requirements
+            if req.id in set(subset)
+        ]
     llm = LLMClient(settings, task_id=task_id)
-    result = design_test_cases(
+    outcome: DesignOutcome = design_test_cases(
         llm,
         analysis.model_dump(),
         chunks,
         design_feedback=state.get("design_feedback", ""),
+        adapter=adapter,
+        requirements_subset=requirements_subset,
     )
-    raw_cases = [case.model_dump(by_alias=True) for case in result.data.test_cases]
-    return {"retrieved_chunks": chunks, "test_cases": raw_cases, "error": None}
+    if outcome.errors:
+        log_event(task_id, "test_design_agent", "warning", {"errors": outcome.errors[:5], "calls": outcome.calls})
+    merged = [*existing, *outcome.cases]
+    return {
+        "test_cases": merged,
+        "retrieved_chunks": chunks,
+        "design_requirements_subset": [],
+        "error": None,
+    }
 
 
 @traced("post_validate")
 def post_validate_node(state: TestState) -> dict[str, Any]:
     settings = get_settings()
     task_id = state["task_id"]
-    raw_cases = []
+    target_key = state.get("target_key") or "mock_shop"
+    adapter = get_adapter(target_key, settings)
+    profile = state.get("target_profile") or adapter.profile(settings)
+    allowed_operations = {(e["method"], e["path"]) for e in profile.get("endpoints", [])}
+    text_operations = {(e["method"], e["path"]) for e in profile.get("endpoints", []) if e.get("response_kind") == "text"}
+
+    raw_cases: list[TestCase] = []
+    schema_rejected: list[dict[str, Any]] = []
     for item in state.get("test_cases") or []:
         try:
             raw_cases.append(TestCase.model_validate(item))
-        except Exception:  # noqa: BLE001 - should not happen after schema validation
-            continue
+        except Exception as exc:  # noqa: BLE001
+            schema_rejected.append({"case_key": item.get("case_key", "TC-?"), "title": item.get("title", ""), "reasons": [f"schema invalid: {exc}"[:300]]})
 
     analysis = RequirementAnalysis.model_validate(state["requirement_analysis"])
     requirement_ids = {req.id for req in analysis.requirements}
@@ -180,15 +388,25 @@ def post_validate_node(state: TestState) -> dict[str, Any]:
 
     valid, rejected = validate_cases(
         raw_cases,
-        allowed_placeholders=allowed_placeholder_keys(),
+        allowed_placeholders=adapter.allowed_placeholder_keys(settings),
         knowledge_keys=knowledge_keys,
         requirement_ids=requirement_ids,
+        allowed_operations=allowed_operations,
+        auth_header=adapter.auth_header,
+        text_operations=text_operations,
+        placeholder_aliases=adapter.placeholder_aliases(settings),
     )
+    rejected = [*schema_rejected, *rejected]
     log_event(
         task_id,
         "post_validate",
         "validation",
-        {"valid": len(valid), "rejected": rejected[:10], "feedback": (state.get("design_feedback") or "")[:300]},
+        {
+            "valid": len(valid),
+            "rejected": rejected[:10],
+            "target": target_key,
+            "feedback": (state.get("design_feedback") or "")[:300],
+        },
     )
 
     if valid:
@@ -207,24 +425,103 @@ def post_validate_node(state: TestState) -> dict[str, Any]:
                         expected_json=case["expected"],
                         rationale=case.get("rationale") or "",
                         knowledge_refs_json=case.get("knowledge_refs") or [],
+                        review_json={},
                         status="proposed",
                     )
                 )
-        return {"test_cases": valid, "design_feedback": "", "error": None}
+        return {"test_cases": valid, "accepted_cases": valid, "design_feedback": "", "error": None}
+
+    existing = list(state.get("accepted_cases") or [])
+    if existing:
+        # A targeted review-retry produced nothing extra: keep already-valid cases.
+        log_event(task_id, "post_validate", "warning", {"message": "targeted design retry produced no valid cases; keeping previous valid cases"})
+        return {"test_cases": existing, "accepted_cases": existing, "design_feedback": "", "error": None}
 
     repair_count = int(state.get("repair_count") or 0) + 1
-    detail = "；".join(
-        f"{item.get('case_key')}({' '.join(item.get('reasons', []))})" for item in rejected[:6]
-    ) or "模型未返回任何用例"
-    feedback = f"上一轮生成的用例全部未通过校验：{detail}"
+    detail = "；".join(f"{item.get('case_key')}({' '.join(item.get('reasons', []))})" for item in rejected[:6]) or "模型未返回任何用例"
+    feedback = (
+        f"上一轮生成的用例全部未通过校验：{detail}。"
+        f"只能使用这些接口：{sorted(allowed_operations)}；只能使用这些占位符：{sorted(adapter.allowed_placeholder_keys(settings))}。"
+    )
     if repair_count > settings.max_repair:
         return {
             "test_cases": [],
+            "accepted_cases": [],
             "repair_count": repair_count,
             "design_feedback": feedback,
             "error": f"test_design_agent 连续 {repair_count} 轮未产出合法用例：{detail[:600]}",
         }
-    return {"test_cases": [], "repair_count": repair_count, "design_feedback": feedback, "error": None}
+    return {"test_cases": [], "accepted_cases": [], "repair_count": repair_count, "design_feedback": feedback, "error": None}
+
+
+@traced("review_agent")
+def review_agent_node(state: TestState) -> dict[str, Any]:
+    settings = get_settings()
+    task_id = state["task_id"]
+    target_key = state.get("target_key") or "mock_shop"
+    analysis = RequirementAnalysis.model_validate(state["requirement_analysis"])
+    requirements = _requirements_list(analysis.model_dump())
+    cases = list(state.get("test_cases") or [])
+    coverage = _coverage(analysis, cases)
+    llm = LLMClient(settings, task_id=task_id)
+    try:
+        result = review_cases(llm, requirements, cases, coverage, target_key, state.get("design_feedback", ""))
+        review: ReviewResult = result.data
+        source = "llm"
+    except Exception as exc:  # noqa: BLE001
+        log_event(task_id, "review_agent", "warning", {"fallback": "deterministic", "error": str(exc)[:500]})
+        review = deterministic_review(requirements, coverage)
+        source = "deterministic_fallback"
+    # Deterministic coverage is authoritative: never mask an uncovered requirement.
+    missing = sorted(set(review.missing_requirement_ids) | set(coverage["missing_requirement_ids"]))
+    review = review.model_copy(update={"missing_requirement_ids": missing})
+    review_payload = review.model_dump()
+    review_payload["source"] = source
+    review_payload["coverage"] = coverage
+    log_event(task_id, "review_agent", "review_result", review_payload)
+
+    with session_scope() as session:
+        records = session.scalars(select(TestCaseRecord).where(TestCaseRecord.task_id == task_id)).all()
+        for record in records:
+            issues = [i.model_dump() for i in review.issues if i.case_key == record.case_key]
+            record.review_json = {"score": review.score, "verdict": review.verdict, "issues": issues}
+    return {"review": review_payload, "accepted_cases": cases, "error": None}
+
+
+@traced("supervisor_gate")
+def supervisor_gate_node(state: TestState) -> dict[str, Any]:
+    settings = get_settings()
+    task_id = state["task_id"]
+    analysis = RequirementAnalysis.model_validate(state["requirement_analysis"])
+    cases = list(state.get("test_cases") or [])
+    coverage = _coverage(analysis, cases)
+    review = state.get("review") or {}
+    missing = sorted(set(review.get("missing_requirement_ids") or []) | set(coverage["missing_requirement_ids"]))
+    review_repair_count = int(state.get("review_repair_count") or 0)
+    supervisor = SupervisorAgent(max_design_repair=settings.max_repair, max_review_repair=settings.review_max_repair)
+    decision = supervisor.after_review(
+        total_cases=len(cases),
+        missing_requirement_ids=missing,
+        review_repair_count=review_repair_count,
+        review_verdict=str(review.get("verdict") or "unknown"),
+    )
+    log_event(task_id, "supervisor_gate", "supervisor_decision", decision.to_dict())
+    if decision.action == "retry_design":
+        return {
+            "supervisor_action": "retry_design",
+            "design_requirements_subset": missing,
+            "design_feedback": f"Reviewer found uncovered requirements: {', '.join(missing)}. Add test cases for these requirements only.",
+            "review_repair_count": review_repair_count + 1,
+            "error": None,
+        }
+    if decision.action == "fail":
+        return {"supervisor_action": "fail", "error": decision.reason}
+
+    if state.get("auto_approve"):
+        gate = supervisor.after_human_gate(approved=len(cases), rejected=0, auto_approve=True)
+        log_event(task_id, "supervisor_gate", "supervisor_decision", {**gate.to_dict(), "stage": "human_gate"})
+        return {"supervisor_action": "execute_tests" if gate.action == "execute" else "fail", "error": None if gate.action == "execute" else gate.reason}
+    return {"supervisor_action": "human_review", "error": None}
 
 
 @traced("human_review")
@@ -234,6 +531,12 @@ def human_review_node(state: TestState) -> dict[str, Any]:
         return {"error": "未收到人工审核结果（approved_case_ids 缺失）"}
     if len(approved) == 0:
         return {"error": "所有用例均被驳回，未执行测试"}
+    log_event(
+        state["task_id"],
+        "supervisor_gate",
+        "supervisor_decision",
+        SupervisorAgent().after_human_gate(approved=len(approved), rejected=max(0, len(state.get("test_cases") or []) - len(approved)), auto_approve=False).to_dict(),
+    )
     return {"error": None}
 
 
@@ -243,6 +546,7 @@ def execute_tests_node(state: TestState) -> dict[str, Any]:
     task_id = state["task_id"]
     all_cases: list[dict[str, Any]] = state.get("test_cases") or []
     approved_ids = state.get("approved_case_ids")
+    target_key = state.get("target_key") or "mock_shop"
 
     if state.get("auto_approve") and approved_ids is None:
         selected = list(all_cases)
@@ -254,7 +558,7 @@ def execute_tests_node(state: TestState) -> dict[str, Any]:
     if not selected:
         return {"error": "没有可执行的已批准用例"}
 
-    results = run_suite(task_id, selected, state["target_base_url"], settings)
+    results = run_suite(task_id, selected, state["target_base_url"], settings, target_key=target_key)
     approved_set = set(approved_keys)
 
     with session_scope() as session:
@@ -310,20 +614,12 @@ def defect_analysis_node(state: TestState) -> dict[str, Any]:
             llm = LLMClient(settings, task_id=task_id)
             result = analyze_defect(llm, case, execution, requirements, chunks)
             defect = result.data.model_copy(update={"case_key": case_key})
-        except Exception as exc:  # noqa: BLE001 - one failed analysis must not fail the task
-            log_event(task_id, "defect_analysis_agent", "warning", {"case_key": case_key, "error": str(exc)[:600]})
-            expected = (case.get("expected") or {}).get("status_code", "")
-            actual = execution.get("response_excerpt") or execution.get("assertion_message") or ""
-            defect = Defect(
-                case_key=case_key,
-                category="unknown",
-                severity="low",
-                title="缺陷归因失败，需人工复核",
-                evidence=DefectEvidence(expected=f"HTTP {expected}".strip(), actual=str(actual)[:300], rule_ref=""),
-                root_cause="",
-                suggestion="检查 Defect Agent 输出或人工分析执行结果",
-                confidence=0.0,
-            )
+        except Exception as exc:  # noqa: BLE001
+            log_event(task_id, "defect_analysis_agent", "warning", {"case_key": case_key, "error": str(exc)[:600], "fallback": "heuristic"})
+            from backend.agents import offline
+
+            heuristic = offline.defect_response({"case": case, "execution": execution, "requirements": requirements})
+            defect = Defect.model_validate(heuristic).model_copy(update={"case_key": case_key, "confidence": min(0.5, float(heuristic.get("confidence", 0.4)))})
         defects.append(defect.model_dump())
 
     with session_scope() as session:

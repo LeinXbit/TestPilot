@@ -1,5 +1,6 @@
 param(
-    [switch]$Offline
+    [switch]$Offline,
+    [switch]$Mock
 )
 
 $ErrorActionPreference = "Stop"
@@ -12,18 +13,28 @@ if (-not (Test-Path $python)) {
 }
 if ($Offline) { $env:LLM_MODE = "offline" }
 
-Write-Host "启动 Mock 电商 API :8001 ..."
-Start-Process -FilePath $python -ArgumentList @("-m", "uvicorn", "mock_api.main:app", "--host", "127.0.0.1", "--port", "8001") -WorkingDirectory $root | Out-Null
-Start-Sleep -Seconds 2
-Write-Host "启动 TestPilot 后端 :8000 ..."
+if ($Mock) {
+    Write-Host "启动 Mock 电商 API :8001 ..."
+    Start-Process -FilePath $python -ArgumentList @("-m", "uvicorn", "mock_api.main:app", "--host", "127.0.0.1", "--port", "8001") -WorkingDirectory $root | Out-Null
+    Start-Sleep -Seconds 2
+} else {
+    $gva = Get-NetTCPConnection -LocalPort 8888 -State Listen -ErrorAction SilentlyContinue
+    if ($gva) {
+        Write-Host "检测到 gin-vue-admin :8888 已在运行"
+    } else {
+        Write-Host "提示：未检测到 gin-vue-admin (:8888)。请先在 D:\gin-vue-admin 启动服务，"
+        Write-Host "      推荐使用 Redis 缓存配置（captcha 答案存于 docker Redis :6380）："
+        Write-Host "      docker compose up -d redis; .\scripts\start-gva.ps1"
+    }
+}
+
+Write-Host "启动 TestPilot 后端 + 控制台 :8000 ..."
 Start-Process -FilePath $python -ArgumentList @("-m", "uvicorn", "backend.main:app", "--host", "127.0.0.1", "--port", "8000") -WorkingDirectory $root | Out-Null
-Start-Sleep -Seconds 3
-Write-Host "启动 Streamlit 工作台 :8501 ..."
-Start-Process -FilePath $python -ArgumentList @("-m", "streamlit", "run", "frontend/app.py", "--server.port", "8501", "--server.headless", "true") -WorkingDirectory $root | Out-Null
+Start-Sleep -Seconds 4
 
 Write-Host ""
 Write-Host "已启动："
-Write-Host "  Streamlit 工作台 : http://127.0.0.1:8501"
+Write-Host "  TestPilot 控制台 : http://127.0.0.1:8000/ui/"
 Write-Host "  FastAPI 文档     : http://127.0.0.1:8000/docs"
-Write-Host "  Mock API 文档    : http://127.0.0.1:8001/docs"
-Write-Host "停止服务：关闭对应的三个 python 进程，或执行 scripts\stop.ps1"
+if ($Mock) { Write-Host "  Mock API 文档    : http://127.0.0.1:8001/docs" }
+Write-Host "真实 Ollama 模式默认使用 OLLAMA_BASE_URL/OLLAMA_MODEL；加 -Offline 可切换离线桩（仅自动化测试/演示）"

@@ -44,4 +44,5 @@ def analyze_defect(
         schema_cls=Defect,
         system_prompt=load_prompt("defect_v1.md"),
         context=context,
+        num_predict=300,
     )

@@ -1,0 +1,54 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from backend.config import Settings
+from backend.executor.api_catalog import API_OPERATIONS, ERROR_CODES
+from backend.executor.fixtures import (
+    allowed_placeholder_keys,
+    build_placeholder_map,
+    placeholder_catalog,
+)
+from backend.targets.base import TargetAdapter
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+class MockShopAdapter(TargetAdapter):
+    key = "mock_shop"
+    name = "Mock Shop API"
+    description = "内置订单系统回归目标（登录 / 查单 / 取消），支持 Bug 模式用于缺陷归因回归。"
+    auth_scheme = "bearer"
+    auth_header = "Authorization"
+
+    @property
+    def default_base_url(self) -> str:
+        return "http://127.0.0.1:8001"
+
+    def endpoints(self, settings: Settings) -> list[dict[str, Any]]:
+        return API_OPERATIONS
+
+    def error_codes(self, settings: Settings) -> list[str]:
+        return ERROR_CODES
+
+    def placeholder_catalog(self, settings: Settings) -> list[dict[str, str]]:
+        return placeholder_catalog()
+
+    def allowed_placeholder_keys(self, settings: Settings) -> set[str]:
+        return allowed_placeholder_keys()
+
+    def prepare_fixtures(self, base_url: str, settings: Settings) -> dict[str, str]:
+        return build_placeholder_map(settings, reset_state=True, base_url=base_url)
+
+    def discover(self, settings: Settings) -> dict[str, Any]:
+        return {
+            "supported": False,
+            "mode": "static_catalog",
+            "operations": len(API_OPERATIONS),
+            "selected": [f"{item['method']} {item['path']}" for item in API_OPERATIONS],
+        }
+
+    def sample_requirement(self, settings: Settings) -> str:
+        path = PROJECT_ROOT / "sample_docs" / "order_requirement.md"
+        return path.read_text(encoding="utf-8") if path.exists() else ""

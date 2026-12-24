@@ -79,6 +79,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         payload = TaskCreate(
             title=title,
             requirement_text=requirement_text,
+            target_key=args.target or None,
             target_base_url=args.target_url or None,
             auto_approve=args.auto_approve,
         )
@@ -148,7 +149,8 @@ def build_parser() -> argparse.ArgumentParser:
     source.add_argument("--doc", help="需求文档路径 (.md/.txt)")
     source.add_argument("--text", help="直接传入需求文本")
     run.add_argument("--title", default=None)
-    run.add_argument("--target-url", default=None)
+    run.add_argument("--target", default=None, help="目标适配器键，如 mock_shop / gin_vue_admin；默认使用 MOCK_API_BASE_URL 对应的 mock_shop")
+    run.add_argument("--target-url", default=None, help="覆盖目标 base URL，例如 http://127.0.0.1:8888")
     run.add_argument("--auto-approve", action="store_true", help="跳过人工审核直接执行")
     run.set_defaults(func=cmd_run)
 

@@ -48,9 +48,10 @@ def allowed_placeholder_keys() -> set[str]:
     return {item["placeholder"][2:-2] for item in placeholder_catalog()}
 
 
-def reset_mock_state(settings: Settings) -> None:
+def reset_mock_state(settings: Settings, base_url: str | None = None) -> None:
+    base = (base_url or settings.mock_api_base_url).rstrip("/")
     try:
-        with httpx.Client(base_url=settings.mock_api_base_url, timeout=settings.request_timeout_s) as client:
+        with httpx.Client(base_url=base, timeout=settings.request_timeout_s) as client:
             response = client.post("/api/admin/reset")
             if response.status_code >= 400:
                 raise FixtureError(f"mock reset failed: HTTP {response.status_code}")
@@ -60,8 +61,9 @@ def reset_mock_state(settings: Settings) -> None:
         raise FixtureError(f"mock API unreachable at {settings.mock_api_base_url}: {exc}") from exc
 
 
-def _login(settings: Settings, username: str, password: str) -> str:
-    with httpx.Client(base_url=settings.mock_api_base_url, timeout=settings.request_timeout_s) as client:
+def _login(settings: Settings, username: str, password: str, base_url: str | None = None) -> str:
+    base = (base_url or settings.mock_api_base_url).rstrip("/")
+    with httpx.Client(base_url=base, timeout=settings.request_timeout_s) as client:
         response = client.post("/api/login", json={"username": username, "password": password})
         if response.status_code != 200:
             raise FixtureError(f"pre-login failed for {username}: HTTP {response.status_code} {response.text[:200]}")
@@ -71,17 +73,22 @@ def _login(settings: Settings, username: str, password: str) -> str:
         return token
 
 
-def build_placeholder_map(settings: Settings | None = None, reset_state: bool = True) -> dict[str, str]:
+def build_placeholder_map(
+    settings: Settings | None = None,
+    reset_state: bool = True,
+    base_url: str | None = None,
+) -> dict[str, str]:
     settings = settings or get_settings()
     data = load_fixture_file()
+    base = (base_url or settings.mock_api_base_url).rstrip("/")
     if reset_state:
-        reset_mock_state(settings)
+        reset_mock_state(settings, base_url=base)
 
     mapping: dict[str, str] = {}
     for user_key, user in data["users"].items():
         mapping[f"username:{user_key}"] = user["username"]
         mapping[f"password:{user_key}"] = user["password"]
-        mapping[f"token:{user_key}"] = _login(settings, user["username"], user["password"])
+        mapping[f"token:{user_key}"] = _login(settings, user["username"], user["password"], base_url=base)
     mapping["password:wrong"] = data["wrong_password"]
     mapping["token:invalid"] = data["invalid_token"]
     for order_key, order_id in data["orders"].items():

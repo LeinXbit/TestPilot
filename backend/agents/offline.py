@@ -277,11 +277,51 @@ def _find_rule_ref(requirements: list[dict[str, Any]], case: dict[str, Any], exp
     return ""
 
 
+def knowledge_response(context: dict[str, Any]) -> dict[str, Any]:
+    requirements = context.get("requirements") or []
+    target_key = context.get("target_key") or "mock_shop"
+    if context.get("stage") == "grade":
+        evidence = context.get("evidence") or {}
+        return {
+            "sufficient": True,
+            "gaps": [],
+            "summary": f"{len(evidence)} evidence groups collected for {len(requirements)} requirements",
+        }
+    return {
+        "queries": [
+            {
+                "requirement_id": req.get("req_key") or req.get("id") or f"REQ-{idx:03d}",
+                "query": str(req.get("title") or "")[:160],
+                "rationale": f"stub query for {target_key}",
+            }
+            for idx, req in enumerate(requirements, start=1)
+        ]
+    }
+
+
+def review_response(context: dict[str, Any]) -> dict[str, Any]:
+    coverage = context.get("coverage") or {}
+    missing = list(coverage.get("missing_requirement_ids") or [])
+    return {
+        "verdict": "revise" if missing else "approve",
+        "score": 72 if missing else 90,
+        "summary": "离线桩复核：存在未覆盖需求" if missing else "离线桩复核：用例可执行且覆盖全部需求",
+        "issues": [],
+        "rejected_case_keys": [],
+        "missing_requirement_ids": missing,
+        "coverage_comment": f"covered {coverage.get('covered', 0)}/{coverage.get('total', 0)}",
+    }
+
+
 def respond(node: str, context: dict[str, Any]) -> dict[str, Any]:
     if node == "requirement_agent":
         return requirement_response(context)
+    if node == "knowledge_agent":
+        return knowledge_response(context)
     if node == "test_design_agent":
         return test_design_response(context)
+    if node == "review_agent":
+        return review_response(context)
     if node == "defect_analysis_agent":
         return defect_response(context)
     raise ValueError(f"offline stub has no response for node {node!r}")

@@ -138,12 +138,22 @@ def _build_context(session, task: Task) -> dict[str, Any]:
         "requirement_coverage": round(covered / len(requirements) * 100, 1) if requirements else 0.0,
     }
 
+    target_key = getattr(task, "target_key", None) or "mock_shop"
+    try:
+        from backend.targets import get_adapter
+
+        target_name = get_adapter(target_key, settings).name
+    except Exception:  # noqa: BLE001
+        target_name = target_key
     return {
         "task": {
             "id": task.id,
             "title": task.title,
             "status": task.status,
+            "target_key": target_key,
+            "target_name": target_name,
             "target_base_url": task.target_base_url,
+            "model_name": getattr(task, "model_name", None) or settings.model_name,
             "created_at": _iso(task.created_at),
             "finished_at": _iso(task.finished_at),
             "token_in": task.token_in or 0,
@@ -152,6 +162,21 @@ def _build_context(session, task: Task) -> dict[str, Any]:
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
         "stats": stats,
         "requirements": requirement_rows,
+        "cases": [
+            {
+                "case_key": c.case_key,
+                "title": c.title,
+                "category": c.category,
+                "priority": c.priority,
+                "requirement_ids": c.requirement_ids_json or [],
+                "request": c.request_json or {},
+                "expected": c.expected_json or {},
+                "rationale": c.rationale,
+                "status": c.status,
+                "knowledge_refs": c.knowledge_refs_json or [],
+            }
+            for c in cases
+        ],
         "executions": execution_rows,
         "defects": defect_rows,
         "knowledge_refs": knowledge_rows,

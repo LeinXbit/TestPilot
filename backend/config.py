@@ -5,7 +5,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -25,15 +25,35 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "TestPilot"
-    # api = real OpenAI-compatible LLM; offline = deterministic local stub (tests / demo without key)
-    llm_mode: Literal["api", "offline"] = "api"
+    app_version: str = "0.2.0"
+
+    # ollama = native local Ollama runtime (default); openai = OpenAI-compatible API;
+    # stub / offline = deterministic test double used only by unit tests.
+    llm_mode: Literal["ollama", "openai", "api", "stub", "offline"] = "ollama"
+    ollama_base_url: str = "http://127.0.0.1:11434"
+    ollama_model: str = "codellama-test:latest"
+    ollama_num_ctx: int = 2048
+    ollama_num_predict: int = 620
+    ollama_keep_alive: str = "30m"
+    ollama_timeout_s: float = 180.0
+
     llm_base_url: str = "https://api.deepseek.com"
     llm_api_key: str = ""
     llm_model: str = "deepseek-chat"
 
+    # Local hashing embedding enables hybrid retrieval without any external dependency.
+    # Set EMBEDDING_PROVIDER=openai to use an OpenAI-compatible embedding endpoint.
+    embedding_provider: Literal["local", "openai"] = "local"
+    embedding_dim: int = 384
     embedding_base_url: str = "https://api.siliconflow.cn/v1"
     embedding_api_key: str = ""
     embedding_model: str = "BAAI/bge-m3"
+
+    # local = vectors stored in SQLite; qdrant = optional Docker middleware (see docker-compose.yml)
+    vector_backend: Literal["local", "qdrant"] = "local"
+    qdrant_url: str = "http://127.0.0.1:6333"
+    qdrant_collection: str = "testpilot_kb"
+    redis_url: str = "redis://127.0.0.1:6380/0"
 
     database_url: str = "sqlite:///./data/testpilot.db"
     knowledge_dir: Path = Path("./knowledge_base")
@@ -41,15 +61,22 @@ class Settings(BaseSettings):
     runs_dir: Path = Path("./runs")
 
     mock_api_base_url: str = "http://127.0.0.1:8001"
+    gin_vue_admin_base_url: str = "http://127.0.0.1:8888"
+    gin_vue_admin_username: str = "admin"
+    gin_vue_admin_password: str = "123456"
+    gin_vue_admin_swagger_path: Path = Path(r"D:\gin-vue-admin\server\docs\swagger.json")
     allowed_target_hosts: str = "127.0.0.1,localhost"
     mock_bug_mode: bool = False
 
     llm_temperature: float = 0.1
     max_repair: int = 2
-    rag_top_k: int = 3
-    rag_min_score: float = 0.35
-    request_timeout_s: float = 5.0
-    suite_timeout_s: int = 90
+    requirement_chunk_chars: int = 450
+    rag_top_k: int = 4
+    rag_min_score: float = 0.12
+    knowledge_max_rounds: int = 2
+    review_max_repair: int = 1
+    request_timeout_s: float = 8.0
+    suite_timeout_s: int = 120
 
     @field_validator("knowledge_dir", "reports_dir", "runs_dir", mode="after")
     @classmethod
@@ -68,6 +95,38 @@ class Settings(BaseSettings):
             raise ValueError("Only sqlite:/// URLs are supported in V1")
         raw = url[len("sqlite:///"):]
         return _abs_path(raw)
+
+    @property
+    def effective_llm_mode(self) -> str:
+        if self.llm_mode in {"stub", "offline"}:
+            return "stub"
+        if self.llm_mode in {"openai", "api"}:
+            return "openai"
+        return "ollama"
+
+    @property
+    def llm_configured(self) -> bool:
+        mode = self.effective_llm_mode
+        if mode == "stub":
+            return True
+        if mode == "ollama":
+            return bool(self.ollama_base_url.strip() and self.ollama_model.strip())
+        return bool(self.llm_api_key.strip() and self.llm_api_key.strip() != "sk-xxx")
+
+    @property
+    def embedding_configured(self) -> bool:
+        if self.embedding_provider == "local":
+            return True
+        return bool(self.embedding_api_key.strip())
+
+    @property
+    def model_name(self) -> str:
+        mode = self.effective_llm_mode
+        if mode == "ollama":
+            return self.ollama_model
+        if mode == "openai":
+            return self.llm_model
+        return "stub"
 
     def ensure_dirs(self) -> None:
         for path in (self.sqlite_path.parent, self.reports_dir, self.runs_dir):

@@ -1,241 +1,198 @@
 # TestPilot
 
-**基于 Multi-Agent 的智能 API 测试与质量分析平台**
+**Multi-Agent 驱动的 API 测试与质量闭环平台（MVP）**
 
-输入一份需求文档，TestPilot 会自动完成：**需求分析 → 测试用例设计（RAG）→ 人工审核 → 确定性 API 执行 → 缺陷归因 → 测试报告**。
+输入一份需求文档，TestPilot 在本地 Ollama 小模型上完成：**需求分析 → Agentic RAG 知识检索 → 测试用例设计 → 自动评审 → 等价类/边界夹具准备 → 确定性 API 执行 → 缺陷归因 → 测试报告**。全流程可在深色工业化控制台中观察、审批和导出。
 
-> 个人独立项目 · Python · LangGraph · FastAPI · Pydantic v2 · pytest + HTTPX · SQLite · Streamlit
+> 本地小模型：默认 Ollama `codellama-test:latest`（`http://127.0.0.1:11434`）；离线桩 `LLM_MODE=offline` 只用于自动化测试，不作为产品默认路径。
 >
-> 完整设计与 12 天冲刺排期见：[TestPilot-V1.0-MVP开发方案.md](./TestPilot-V1.0-MVP开发方案.md)
+> 真实被测对象：本地 `D:\gin-vue-admin`（`http://127.0.0.1:8888`，Swagger 文档 + RBAC 鉴权）；Mock Shop 保留用于回归。
 
----
+## MVP 闭环（已验证）
 
-## ✨ 功能特性
-
-| 能力 | 说明 |
+| 项 | 结果 |
 | --- | --- |
-| Multi-Agent 工作流 | LangGraph `StateGraph` 编排 Requirement / Test Design / Defect Analysis 三个专业 Agent，Supervisor 负责确定性路由、有限重试与状态追踪 |
-| Human-in-the-loop | `interrupt_before=["human_review"]` + SQLite Checkpointer；用例生成后暂停，用户可剔除用例，再恢复执行 |
-| 结构化输出可靠性 | JSON Mode + Pydantic 校验 + 校验错误回灌修复（最多 2 次）+ Token 统计 + 原始响应落盘 |
-| RAG 知识增强 | 知识库按标题切块 → Embedding API（可选）→ SQLite 向量 + numpy 余弦检索；无 Key 自动降级为关键词检索；用例回填知识来源并在报告中引用 |
-| 确定性测试执行 | LLM 只产出 JSON 用例，由通用 pytest 夹具 + HTTPX 子进程执行，JUnit XML 回收结果；占位符夹具、断言算子白名单、目标主机白名单、超时隔离 |
-| 缺陷归因 | 仅对失败用例逐条分析：`product_defect` / `test_case_issue` / `env_issue` / `unknown`，给出证据、规则引用、根因与修复建议 |
-| 可控的 Mock 被测系统 | 电商登录 / 查单 / 取消 3 个接口 + 种子数据；`MOCK_BUG_MODE=1` 预埋 2 个缺陷（越权查单、已发货订单可取消），用于演示与评估缺陷闭环 |
-| 测试报告 | 确定性 Jinja2 模板生成 Markdown / HTML 报告：概览、需求覆盖、用例结果、缺陷详情、知识引用、工作流时间线 |
-| 工作台 | Streamlit 单页应用：任务列表、新建任务（上传或粘贴）、Agent 运行时间线、用例勾选审批、结果与缺陷、报告预览下载 |
-| 离线演示模式 | `LLM_MODE=offline` 使用确定性测试桩，不配置任何 API Key 也能跑通全链路与全部测试；真实模式 `LLM_MODE=api` 调用 OpenAI 兼容模型 |
+| 真实任务 | `Gin-Vue-Admin 登录与鉴权回归（MVP）` |
+| LLM | Ollama `codellama-test:latest`（无云端依赖） |
+| 需求 | 5 条需求全部覆盖（覆盖率 100%） |
+| 设计 | 8 条用例：健康检查、验证码、登录正/负例、用户信息鉴权正/负例、用户列表鉴权正/负例 |
+| 执行 | 8 执行 / 8 通过 / 0 缺陷（Redis 夹具提供确定性验证码答案） |
+| 报告 | Markdown / HTML：`reports/{task_id}/report.md` / `report.html` |
+| 控制台 | `http://127.0.0.1:8000/ui/`（Dashboard / Orchestrations / Test Cases / Reports / Knowledge / System） |
 
----
+> 早期 OCR 识别验证码会导致登录正例偶发失败；现由 Docker Redis（`testpilot-redis`，端口 6380）+ gin-vue-admin Redis 缓存配置读取 `CAPTCHA_<captchaId>` 精确答案，OCR 仅作为未启用 Redis 时的回退。
 
-## 🏗 架构
+## 架构
 
 ```mermaid
 flowchart LR
-    UI["Streamlit 工作台 :8501"] -->|REST + 轮询| API["FastAPI 后端 :8000"]
-    API --> DB[("SQLite<br/>业务表 + LangGraph Checkpoint")]
-    API --> WF["LangGraph Workflow<br/>Supervisor 路由"]
-    WF --> RA["Requirement Agent"]
-    WF --> TD["Test Design Agent"]
-    WF --> DA["Defect Analysis Agent"]
-    WF --> RG["Report Generator"]
-    RA --> LLM["LLM API<br/>OpenAI 兼容"]
-    TD --> LLM
-    DA --> LLM
-    TD --> RET["Retriever"]
-    RET --> KB[("kb_chunks<br/>文本 + 向量 BLOB")]
-    WF --> EXE["确定性执行器<br/>pytest + HTTPX"]
-    EXE --> MOCK["Mock 电商 API :8001<br/>正常 / Bug 模式"]
-    RG --> REPORTS[("reports/{task_id}/<br/>report.md / .html")]
+    UI["深色控制台 /ui<br/>静态 ES Module（无构建步骤）"] -->|REST + 轮询| API["FastAPI :8000"]
+    API --> DB[("SQLite<br/>tasks / cases / results / kb_chunks")]
+    API --> WF["LangGraph 工作流"]
+    WF --> SA["Supervisor<br/>路由 / 重试 / 预算"]
+    WF --> RA["Requirement Agent<br/>分块抽取 + 校验"]
+    WF --> KA["Knowledge Agent<br/>Agentic RAG plan→retrieve→grade"]
+    WF --> TD["Test Design Agent<br/>端点选择 + 占位符 + 断言"]
+    WF --> RV["Review Agent<br/>风险 / 覆盖 / 可执行性"]
+    WF --> EX["执行器<br/>HTTPX + 夹具 + 断言"]
+    WF --> DA["Defect Agent<br/>product/test_case/env"]
+    WF --> RG["Report Generator<br/>Markdown / HTML"]
+    KA --> KB[("kb_chunks<br/>本地 hash embedding + 混合检索")]
+    EX --> GVA["gin-vue-admin :8888"]
+    EX -.回归.-> MOCK["Mock Shop :8001"]
+    EX -.夹具.-> REDIS[("Docker Redis :6380<br/>CAPTCHA_<id>")]
+    WF --> LLM["本地 Ollama :11434"]
 ```
 
-```mermaid
-flowchart TD
-    S([START]) --> L[load_context]
-    L --> R[requirement_agent]
-    R -->|校验通过| D[test_design_agent + RAG]
-    R -->|重试耗尽| F([END · failed])
-    D --> V{post_validate}
-    V -->|合法用例 > 0| H{auto_approve?}
-    V -->|不合法且 repair < 2| D
-    V -->|重试耗尽| F
-    H -->|是| E[execute_tests]
-    H -->|否| HR[human_review · interrupt_before]
-    HR -->|批准| E
-    HR -->|全部驳回| F
-    E --> Q{有 failed / error 用例?}
-    Q -->|是| DA[defect_analysis_agent]
-    Q -->|否| RP[report_generator]
-    DA --> RP
-    RP --> T([END])
-```
+### Agent 职责
 
----
+- **Supervisor**：状态机路由、阶段事件、最大重试/错误收敛，不替代专业 Agent。
+- **Requirement Agent**：按 Markdown 章节分块，控制上下文与 `num_predict`，避免截断；输出 REQ 结构化需求与验收规则。
+- **Knowledge Agent（Agentic RAG）**：LLM 生成检索计划 → 混合检索 → LLM 评估证据充分性 → 不足则补检；全过程 trace 在任务节点与报告中可见。
+- **Test Design Agent**：结合 OpenAPI/Swagger 端点、业务错误码、等价类/边界夹具与知识片段生成可执行 JSON 用例；校验器自动纠正单方法路径、归一化占位符别名、清理纯文本端点的 JSON 断言。
+- **Review Agent**：对每条用例评分/结论/问题清单，可在人工审批前先行拦截低质量用例。
+- **Executor**：不依赖 LLM 的 HTTPX 执行器；占位符夹具、主机白名单、断言算子白名单、超时隔离；仅白名单/低风险接口执行。
+- **Defect Agent**：只分析失败用例，区分 `product_defect` / `test_case_issue` / `env_issue` / `unknown`，给出证据与建议。
+- **Report Generator**：确定性模板输出 Markdown/HTML，含概览、需求覆盖、用例结果、缺陷、Agent trace、知识引用。
 
-## 🚀 快速开始（Windows / PowerShell）
+## 快速开始
+
+### 1. 环境
+
+- Windows PowerShell 7，Python 3.13（项目 `.venv`）
+- Docker Desktop（Redis 中间件）
+- 本地 Ollama（`D:\Ollama`，模型在 `D:\OllamaModels`）
+- 本地 gin-vue-admin（`D:\gin-vue-admin`，`admin/123456`）
 
 ```powershell
-cd D:\TestPilot
-
-# 1. 虚拟环境与依赖
+Set-Location D:\TestPilot
+# 安装（已创建 .venv 可跳过）
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
-
-# 2. 配置环境变量
-Copy-Item .env.example .env
-#   无 API Key 想先跑通：把 .env 中 LLM_MODE 改为 offline
-#   使用真实模型：LLM_MODE=api，并填入 LLM_BASE_URL / LLM_API_KEY / LLM_MODEL
-
-# 3. 一键端到端演示（正常模式 + Bug 模式 + 人工审核，无需先启动服务）
-.\.venv\Scripts\python.exe scripts\demo.py --hitl
-
-# 4. 启动三个服务（Mock API :8001 / FastAPI :8000 / Streamlit :8501）
-.\scripts\start.ps1
-#    停止：.\scripts\stop.ps1
-
-# 5. 运行测试
-.\.venv\Scripts\python.exe -m pytest -q
 ```
 
-启动后访问：
+### 2. 配置
 
-- Streamlit 工作台：http://127.0.0.1:8501
-- FastAPI Swagger：http://127.0.0.1:8000/docs
-- Mock API Swagger：http://127.0.0.1:8001/docs
+复制 `.env.example` 为 `.env`，关键默认值：
 
-> 当前本地 `.env` 默认是 `LLM_MODE=offline` 便于立即演示；拿到 Key 后在 `.env` 里改成 `LLM_MODE=api` 并填 `LLM_API_KEY` 即可切换为真实模型。可先运行 `python scripts/check_llm.py` 检查连通性。
+```dotenv
+LLM_MODE=ollama
+OLLAMA_BASE_URL=http://127.0.0.1:11434
+OLLAMA_MODEL=codellama-test:latest
+OLLAMA_NUM_CTX=2048
+OLLAMA_NUM_PREDICT=620
+OLLAMA_KEEP_ALIVE=30m
+REQUIREMENT_CHUNK_CHARS=450
+EMBEDDING_PROVIDER=local
+VECTOR_BACKEND=local
+REDIS_URL=redis://127.0.0.1:6380/0
+GIN_VUE_ADMIN_BASE_URL=http://127.0.0.1:8888
+GIN_VUE_ADMIN_USERNAME=admin
+GIN_VUE_ADMIN_PASSWORD=123456
+GIN_VUE_ADMIN_SWAGGER_PATH=D:/gin-vue-admin/server/docs/swagger.json
+```
 
-### 命令行用法
+### 3. 启动中间件与目标
 
 ```powershell
-# 自动批准并执行完整流程
-.\.venv\Scripts\python.exe -m backend.cli run --doc sample_docs\order_requirement.md --auto-approve
+# 1) Redis（captcha 夹具 / 预留缓存）
+docker compose up -d redis
 
-# 人工审核模式：先运行到 waiting_review，再批准
-.\.venv\Scripts\python.exe -m backend.cli run --doc sample_docs\order_requirement.md
-.\.venv\Scripts\python.exe -m backend.cli approve --task-id <task_id> --all
-.\.venv\Scripts\python.exe -m backend.cli approve --task-id <task_id> --cases TC-001,TC-003
-.\.venv\Scripts\python.exe -m backend.cli status --task-id <task_id>
+# 2) gin-vue-admin 使用 Redis 配置：脚本会在 data/gva.redis.yaml 生成派生配置
+#    （use-redis: true + cache 端口 6380），不修改 D:\gin-vue-admin 源文件
+.\scripts\start-gva.ps1
 ```
 
-### 演示 Bug 模式
+> 如果使用原 `D:\gin-vue-admin\server` 的进程内缓存，不启动 Redis 也可运行；此时验证码夹具回退到 ddddocr OCR，正例可能因识别误差失败。建议 MVP 演示固定使用 Redis 配置。
 
-1. 在 `.env` 中设置 `MOCK_BUG_MODE=1`（或在启动 Mock API 的终端里设置环境变量）。
-2. 新建任务并运行（`scripts/demo.py` 会自动切换并演示）。
-3. 预期 11 条用例中 **TC-004（越权查单，返回 200 而非 403）** 与 **TC-006（已发货订单可取消，返回 200 而非 409）** 失败，Defect Agent 输出 2 个 `product_defect` 并生成报告。
+### 4. 启动 TestPilot
 
----
+```powershell
+.\scripts\start.ps1
+```
 
-## 🔌 主要 API
+- 控制台：<http://127.0.0.1:8000/ui/>
+- OpenAPI：<http://127.0.0.1:8000/docs>
+- 健康检查：`GET http://127.0.0.1:8000/health`
 
-| Method & Path | 说明 |
-| --- | --- |
-| `GET /health` | 健康检查、当前模型模式与配置状态 |
-| `POST /api/documents` | 上传需求文档（`.md` / `.txt` / `.pdf`，multipart） |
-| `POST /api/tasks` | 创建任务 `{title, document_id?, requirement_text?, target_base_url?, auto_approve?}` |
-| `GET /api/tasks` | 任务列表 |
-| `GET /api/tasks/{id}` | 任务详情、统计与最近事件（前端轮询） |
-| `POST /api/tasks/{id}/run` | 后台线程启动工作流 |
-| `GET /api/tasks/{id}/events` | 事件 Trace（`?after_seq=` 增量） |
-| `GET /api/tasks/{id}/cases` | 生成用例及知识引用 |
-| `POST /api/tasks/{id}/approve` | 审批并恢复：`{approved_case_ids?: [...], approve_all?: true}` |
-| `GET /api/tasks/{id}/results` | 执行结果与缺陷列表 |
-| `GET /api/tasks/{id}/report` | 报告：`?format=json|md|html` |
+> `frontend/dist` 是零构建原生 ES Module 控制台，直接由 FastAPI 挂载在 `/ui`；`frontend/src` 为后续 React/Vite 迁移源码（当前未要求构建）。
 
-任务状态：`created → running → waiting_review → running → completed`，任意阶段异常 → `failed`。
+### 5. 创建并运行任务
 
----
+控制台左侧 **Orchestrations → New Run** 选择目标 `gin_vue_admin`、粘贴/加载示例需求并开启 `auto_approve`；或使用 CLI：
 
-## ⚙️ 配置项（`.env`）
+```powershell
+.\.venv\Scripts\python.exe -m backend.cli run `
+  --doc sample_docs\gin_vue_admin_requirement.md `
+  --target gin_vue_admin `
+  --title "Gin-Vue-Admin 登录与鉴权回归（MVP）" `
+  --auto-approve
+```
+
+Mock Shop 回归：
+
+```powershell
+.\scripts\start.ps1 -Mock
+.\.venv\Scripts\python.exe -m backend.cli run --doc sample_docs\order_requirement.md --auto-approve
+```
+
+## 配置项（扩展点）
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `LLM_MODE` | `api` | `api` 调用真实模型；`offline` 使用确定性离线桩（测试/无 Key 演示） |
-| `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` | DeepSeek | 任意 OpenAI 兼容 Chat Completions 服务（需支持 JSON Mode） |
-| `EMBEDDING_BASE_URL` / `EMBEDDING_API_KEY` / `EMBEDDING_MODEL` | 硅基流动 BGE-M3 | 留空则自动使用关键词检索 |
-| `DATABASE_URL` | `sqlite:///./data/testpilot.db` | SQLite 数据库（同时存放 LangGraph Checkpoint） |
-| `MOCK_API_BASE_URL` | `http://127.0.0.1:8001` | 被测 Mock 服务地址 |
-| `ALLOWED_TARGET_HOSTS` | `127.0.0.1,localhost` | 执行器目标主机白名单（防 SSRF） |
-| `MOCK_BUG_MODE` | `0` | `1` 开启两个预埋缺陷 |
-| `MAX_REPAIR` | `2` | 结构化输出校验失败后的最大修复次数 |
-| `RAG_TOP_K` / `RAG_MIN_SCORE` | `3` / `0.35` | 检索条数与向量相似度阈值 |
-| `REQUEST_TIMEOUT_S` / `SUITE_TIMEOUT_S` | `5` / `90` | 单请求超时 / 套件子进程超时 |
+| `LLM_MODE` | `ollama` | `ollama` / `openai`(兼容) / `offline`(仅测试) |
+| `OLLAMA_*` | 见 `.env.example` | 本地模型地址、模型名、上下文/输出上限、keep-alive |
+| `EMBEDDING_PROVIDER` | `local` | 本地 hash embedding；可扩展 OpenAI/其他 |
+| `VECTOR_BACKEND` | `local` | 目前 SQLite BLOB + numpy 余弦；`qdrant` 已预留 compose 服务/配置，适配器待扩展 |
+| `REDIS_URL` | `redis://127.0.0.1:6380/0` | Docker Redis，目标夹具缓存（验证码答案） |
+| `QDRANT_URL` | `http://127.0.0.1:6333` | 预留向量库服务（`docker compose --profile vector up -d qdrant`） |
+| `GIN_VUE_ADMIN_*` | 见上 | 目标地址、账号、swagger 路径 |
+| `MOCK_API_BASE_URL` | `http://127.0.0.1:8001` | Mock 回归目标 |
 
----
+设计上所有中间件均为“可替换实现”：`backend/targets` 以适配器注册目标；`backend/agents/*` 按 Agent 分离；`backend/graph/nodes.py` 为编排扩展点；`backend/api/system.py` 暴露运行时/中间件状态，前端 System 页直接展示。
 
-## 🧠 关键设计
+## 目录
 
-- **Supervisor 是确定性的**：路由基于状态与重试计数，不用 LLM 调度；LLM 只负责三类开放任务（需求理解、用例设计、缺陷归因）。
-- **用例是数据不是代码**：LLM 输出受 Pydantic 约束的 JSON 用例 → 后置校验（接口白名单、夹具占位符白名单、断言路径）→ 执行器解析夹具并生成 pytest 套件。
-- **夹具与独立性**：`{{token:alice}}`、`{{order:alice_shipped}}` 等占位符由执行器预登录/查表替换；写操作使用不同订单夹具，每次套件执行前重置 Mock 种子数据。
-- **执行确定性**：pytest 子进程 + `--junitxml`，结合 harness 观测 JSONL 回收 HTTP 状态、耗时、响应摘要；网络异常/超时归为 `error(env)`，不误报为产品缺陷。
-- **知识库轻量向量检索**：`Retriever` 接口隔离存储；当前规模（<200 chunks）用 SQLite 存 float32 向量 + numpy 余弦即可，规避 Windows 上 Milvus Lite 的兼容与部署成本，后续可无缝替换 Milvus / Chroma。
-- **HITL 持久化**：`thread_id = task_id` 的 SQLite Checkpoint；审批时 `update_state(..., as_node="post_validate")` 写入 `approved_case_ids`，随后 `invoke(None)` 恢复。
+```text
+backend/
+  agents/          Supervisor 之外的各专业 Agent、Ollama/OpenAI 客户端、prompt 模板、校验器
+  api/             tasks / system 路由
+  database/        SQLAlchemy 模型与会话
+  executor/        HTTPX 执行器与占位符夹具
+  graph/           LangGraph 状态、节点、工作流、runner
+  rag/             知识库摄取、embedding、混合检索
+  reporting/       Markdown/HTML 报告生成
+  schemas/         Pydantic 契约
+  services/        任务、事件、分析聚合
+  targets/         mock_shop / gin_vue_admin 目标适配器
+frontend/
+  dist/            当前可用的深色工业化控制台（index.html/styles.css/app.js）
+  src/             后续 React 迁移源码
+knowledge_base/    领域 API 知识文档（gin_vue_admin_api.md 等）
+sample_docs/       示例需求文档
+tests/             pytest：工作流、RAG/校验、LLM 客户端等
+docker-compose.yml Redis / Qdrant / MySQL 可选中间件
+```
 
----
-
-## 🧪 测试
+## 测试
 
 ```powershell
+Set-Location D:\TestPilot
+$env:PYTHONIOENCODING='utf-8'
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-当前包含 27 个测试，覆盖：
+- 单元/集成测试默认使用 `LLM_MODE=offline` 桩，不消耗 Ollama 时间；真实 Ollama + gin-vue-admin 的闭环通过控制台/CLI 运行验证。
+- 已验证真实任务：5 需求 / 8 用例 / 8 通过 / 0 缺陷 / 100% 覆盖。
 
-- Mock API 正常模式全部规则 + Bug 模式 2 个缺陷 + 状态重置
-- 文档切块、关键词检索、用例后置校验、断言算子、主机白名单
-- 执行器：正常模式全通过 / Bug 模式恰好 2 条失败 / 非白名单目标 / 目标不可达
-- LLM 客户端：Markdown 围栏剥离、JSON 修复重试、重试耗尽、缺少 Key 的明确报错
-- LangGraph 端到端：人工审核暂停 → 剔除 1 条 → 恢复 → 报告；自动 Bug 模式 → 2 个 `product_defect`；全部驳回 → failed；事件 Trace
-- FastAPI 全流程：文档上传 → 创建 → 运行 → 审批 → 结果 → 报告下载 → 冲突校验
+## 后续优化方向
 
-> 默认测试不访问外网：使用 `LLM_MODE=offline` 与本地 Mock 服务。真实模型调用请先在 `.env` 配置 Key 后运行 `scripts/check_llm.py`。
-
----
-
-## 📁 项目结构
-
-```text
-TestPilot/
-├── backend/
-│   ├── main.py                    # FastAPI 实例 / lifespan / CORS
-│   ├── config.py                  # pydantic-settings
-│   ├── api/{documents.py,tasks.py}
-│   ├── agents/                    # llm.py / offline.py / validation.py / 3 个 Agent + prompts/
-│   ├── graph/                     # state.py / nodes.py / workflow.py / runner.py
-│   ├── rag/                       # loader.py / embedding.py / retriever.py / ingest.py
-│   ├── executor/                  # fixtures.py / assertions.py / suite_builder.py / pytest_harness.py / runner.py / api_catalog.py
-│   ├── reporting/                 # generator.py + Jinja2 模板 (md/html)
-│   ├── schemas/                   # Pydantic v2 契约
-│   ├── database/                  # SQLAlchemy 模型与会话
-│   ├── services/                  # 任务/事件服务
-│   └── cli.py
-├── mock_api/                      # 被测电商 API（main.py / seed.py / bug_mode.py / fixtures.json）
-├── frontend/app.py                # Streamlit 工作台
-├── knowledge_base/                # 业务规则 / API 说明 / 测试规范
-├── sample_docs/order_requirement.md
-├── scripts/                       # demo.py / check_llm.py / seed_kb.py / start.ps1 / stop.ps1
-├── tests/                         # 单元 / 集成 / 端到端
-├── data/ runs/ reports/           # 运行时生成（gitignore）
-├── .env.example
-├── pyproject.toml
-└── README.md
-```
+1. **前端**：将 `frontend/src` React 版本在可用 npm 环境构建，或继续增强原生控制台的图表交互与报告内嵌。
+2. **Qdrant 适配器**：将 `VECTOR_BACKEND=qdrant` 接入实际向量读写与过滤检索。
+3. **更多目标**：新增适配器（如 Swagger/OpenAPI 通用适配器），扩展 `backend/targets`。
+4. **Agent 深度**：RAG 查询改写/多轮补检、评审规则库、缺陷聚类与历史对比、执行器并行化。
+5. **可观测性**：Agent 级 token/耗时指标已记录，可接 OpenTelemetry/Prometheus。
 
 ---
 
-## 📌 已知限制与 Roadmap
-
-**已知限制**
-
-- `LLM_MODE=offline` 是确定性测试桩（固定规则），只用于无 Key 演示与测试管线，不代表真实模型效果；真实效果请切换 `LLM_MODE=api` 后评估。
-- 单进程部署、单 worker；SQLite + 后台线程，未引入任务队列，不支持高并发任务。
-- 仅支持本地白名单目标（默认 `127.0.0.1,localhost`），定位是个人项目/演示，不做任意地址压测。
-- 上传文档暂不支持 `.docx`；PDF 仅支持文本型 PDF。
-
-**P1 计划**
-
-- SSE 实时事件（`GET /tasks/{id}/events/stream`）
-- Dockerfile + docker-compose 一键部署
-- 单 Agent（一次 Prompt 直出用例）vs Multi-Agent 对照评估脚本与指标记录
-- Milvus Lite / Chroma 检索后端对照、BM25 + Reranker
-- 用例在线编辑、报告导出 PDF、LangSmith Trace 接入、MCP 封装测试工具
+个人独立项目 · Python · LangGraph · FastAPI · Pydantic v2 · HTTPX · SQLite · Ollama · Docker · 原生 ES Module 控制台

@@ -34,13 +34,25 @@ def run_task(task_id: str, resume: bool = False, settings: Settings | None = Non
             "task_id": task.id,
             "title": task.title,
             "requirement_text": task.requirement_text,
+            "target_key": getattr(task, "target_key", None) or "mock_shop",
             "target_base_url": task.target_base_url,
+            "model_name": getattr(task, "model_name", None) or settings.model_name,
             "auto_approve": bool(task.auto_approve),
+            "target_profile": {},
+            "discovery_summary": {},
             "requirement_analysis": {},
+            "retrieval_plan": {},
+            "retrieval_rounds": [],
+            "evidence_by_requirement": {},
             "retrieved_chunks": [],
             "test_cases": [],
+            "accepted_cases": [],
             "design_feedback": "",
             "repair_count": 0,
+            "review": {},
+            "review_repair_count": 0,
+            "design_requirements_subset": [],
+            "supervisor_action": "",
             "approved_case_ids": None,
             "execution_results": [],
             "defects": [],
@@ -122,5 +134,9 @@ def approve_task(
 
     graph = build_graph(settings)
     config = thread_config(task_id)
-    graph.update_state(config, {"approved_case_ids": approved}, as_node="post_validate")
+    graph.update_state(
+        config,
+        {"approved_case_ids": approved, "supervisor_action": "human_review"},
+        as_node="supervisor_gate",
+    )
     return approved

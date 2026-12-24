@@ -81,6 +81,7 @@ def run_suite(
     cases: list[dict[str, Any]],
     target_base_url: str,
     settings: Settings | None = None,
+    target_key: str = "mock_shop",
 ) -> list[ExecutionResult]:
     settings = settings or get_settings()
     if not cases:
@@ -97,9 +98,12 @@ def run_suite(
             target.unlink()
 
     try:
-        placeholder_map = build_placeholder_map(settings)
+        from backend.targets import get_adapter
+
+        adapter = get_adapter(target_key, settings)
+        placeholder_map = adapter.prepare_fixtures(target_base_url, settings)
         suite = build_suite(cases, placeholder_map)
-    except (FixtureError, Exception) as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
         return _error_results(cases, f"ENV_PREPARE: {exc}")
 
     suite_path = run_dir / "suite.json"

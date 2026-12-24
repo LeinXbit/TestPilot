@@ -51,8 +51,33 @@ def get_session_factory() -> sessionmaker:
     return _session_factory
 
 
+def _ensure_sqlite_columns(engine: Engine) -> None:
+    """Tiny forward-only migration for existing local SQLite databases."""
+    if engine.dialect.name != "sqlite":
+        return
+    additions = {
+        "tasks": {
+            "target_key": "VARCHAR(60) DEFAULT 'mock_shop'",
+            "model_name": "VARCHAR(120)",
+        },
+        "test_cases": {
+            "review_json": "JSON DEFAULT '{}'",
+        },
+    }
+    with engine.begin() as conn:
+        for table, columns in additions.items():
+            existing = {row[1] for row in conn.exec_driver_sql(f"PRAGMA table_info({table})").fetchall()}
+            if not existing:
+                continue
+            for name, ddl in columns.items():
+                if name not in existing:
+                    conn.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+
+
 def init_db() -> None:
-    Base.metadata.create_all(bind=get_engine())
+    engine = get_engine()
+    Base.metadata.create_all(bind=engine)
+    _ensure_sqlite_columns(engine)
 
 
 def reset_engine(url: str | None = None) -> None:

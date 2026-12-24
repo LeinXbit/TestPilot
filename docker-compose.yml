@@ -1,0 +1,47 @@
+# TestPilot local middleware for development.
+# Core app works without these services (local SQLite + local hash embeddings);
+# start Redis when running gin-vue-admin with Redis-backed captcha/cache, and
+# start Qdrant when switching VECTOR_BACKEND=qdrant.
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: testpilot-redis
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "6380:6379"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  qdrant:
+    &qdrant
+    image: qdrant/qdrant:latest
+    container_name: testpilot-qdrant
+    profiles: ["vector"]
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - testpilot_qdrant:/qdrant/storage
+    restart: unless-stopped
+
+  # Optional MySQL instance if you are not reusing the gin-vue-admin local MySQL.
+  mysql:
+    image: mysql:8.0
+    container_name: testpilot-mysql
+    profiles: ["mysql"]
+    environment:
+      MYSQL_ROOT_PASSWORD: GJH123gjh+
+      MYSQL_DATABASE: gva
+    ports:
+      - "3307:3306"
+    volumes:
+      - testpilot_mysql:/var/lib/mysql
+    restart: unless-stopped
+
+volumes:
+  testpilot_qdrant:
+  testpilot_mysql:

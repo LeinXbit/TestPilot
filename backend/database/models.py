@@ -32,7 +32,9 @@ class Task(Base):
     title: Mapped[str] = mapped_column(String(200))
     document_id: Mapped[int | None] = mapped_column(ForeignKey("documents.id"), nullable=True)
     requirement_text: Mapped[str] = mapped_column(Text)
+    target_key: Mapped[str] = mapped_column(String(60), default="mock_shop")
     target_base_url: Mapped[str] = mapped_column(String(500))
+    model_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     auto_approve: Mapped[bool] = mapped_column(Boolean, default=False)
     status: Mapped[str] = mapped_column(String(30), default="created", index=True)
     current_node: Mapped[str | None] = mapped_column(String(60), nullable=True)
@@ -73,6 +75,7 @@ class TestCaseRecord(Base):
     expected_json: Mapped[dict] = mapped_column(JSON, default=dict)
     rationale: Mapped[str] = mapped_column(Text, default="")
     knowledge_refs_json: Mapped[list] = mapped_column(JSON, default=list)
+    review_json: Mapped[dict] = mapped_column(JSON, default=dict)
     status: Mapped[str] = mapped_column(String(20), default="proposed")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 

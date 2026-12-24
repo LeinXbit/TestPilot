@@ -1,15 +1,19 @@
 from __future__ import annotations
 
+import asyncio
+import json
+import time
 from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
-from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, StreamingResponse
 
 from backend.config import get_settings
 from backend.database.models import Task
 from backend.database.session import session_scope
 from backend.graph.runner import approve_task, run_task
 from backend.schemas.task import ApproveRequest, TaskCreate
+from backend.services.analytics import get_task_graph
 from backend.services.events import log_event, update_task
 from backend.services.tasks import (
     create_task,
@@ -39,8 +43,12 @@ def create_task_endpoint(payload: TaskCreate) -> dict:
 
 
 @router.get("")
-def list_tasks_endpoint(limit: int = Query(default=20, ge=1, le=100), offset: int = Query(default=0, ge=0)) -> dict:
-    return list_tasks(limit=limit, offset=offset)
+def list_tasks_endpoint(
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    with_stats: bool = Query(default=False),
+) -> dict:
+    return list_tasks(limit=limit, offset=offset, with_stats=with_stats)
 
 
 @router.get("/{task_id}")
@@ -63,6 +71,39 @@ def run_task_endpoint(task_id: str, background_tasks: BackgroundTasks) -> dict:
 def list_events_endpoint(task_id: str, after_seq: int = Query(default=0, ge=0)) -> dict:
     _ensure_task_exists(task_id)
     return {"events": list_events(task_id, after_seq=after_seq)}
+
+
+@router.get("/{task_id}/events/stream")
+async def stream_events_endpoint(task_id: str, after_seq: int = Query(default=0, ge=0), max_seconds: int = Query(default=180, ge=5, le=600)) -> StreamingResponse:
+    _ensure_task_exists(task_id)
+
+    async def generator():
+        cursor = after_seq
+        started = time.time()
+        while True:
+            events = list_events(task_id, after_seq=cursor)
+            for event in events:
+                cursor = max(cursor, int(event.get("seq") or 0))
+                yield f"event: task_event\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
+            task = get_task(task_id)
+            status = task["status"] if task else "missing"
+            yield f"event: task_status\ndata: {json.dumps({'id': task_id, 'status': status, 'current_node': task.get('current_node') if task else None}, ensure_ascii=False)}\n\n"
+            if status in {"completed", "failed"}:
+                break
+            if time.time() - started > max_seconds:
+                break
+            await asyncio.sleep(0.8)
+
+    return StreamingResponse(generator(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@router.get("/{task_id}/graph")
+def task_graph_endpoint(task_id: str) -> dict:
+    _ensure_task_exists(task_id)
+    try:
+        return get_task_graph(task_id, get_settings())
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.get("/{task_id}/cases")

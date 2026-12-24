@@ -20,6 +20,7 @@ from backend.database.models import (
 from backend.database.session import session_scope
 from backend.schemas.task import TaskCreate
 from backend.services.events import serialize_event
+from backend.targets import get_adapter
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -38,12 +39,24 @@ def create_task(payload: TaskCreate, settings: Settings | None = None) -> dict[s
         if not requirement_text:
             raise ValueError("需求文本不能为空")
 
+        target_key = payload.target_key
+        supplied_base = (payload.target_base_url or "").rstrip("/")
+        if not target_key:
+            # Backward compatible: explicit mock server URL means Mock Shop; otherwise use the real target.
+            target_key = "mock_shop" if supplied_base and supplied_base == settings.mock_api_base_url.rstrip("/") else "gin_vue_admin"
+        adapter = get_adapter(target_key, settings)
+        explicit_base = supplied_base or adapter.default_base_url
+        if not explicit_base:
+            raise ValueError(f"target {target_key} has no base URL")
+
         task = Task(
             id=str(uuid.uuid4()),
             title=payload.title.strip(),
             document_id=payload.document_id,
             requirement_text=requirement_text,
-            target_base_url=(payload.target_base_url or settings.mock_api_base_url).rstrip("/"),
+            target_key=adapter.key,
+            target_base_url=explicit_base.rstrip("/"),
+            model_name=settings.model_name,
             auto_approve=payload.auto_approve,
             status="created",
         )
@@ -52,14 +65,24 @@ def create_task(payload: TaskCreate, settings: Settings | None = None) -> dict[s
         return serialize_task(task)
 
 
-def serialize_task(task: Task) -> dict[str, Any]:
+def serialize_task(task: Task, settings: Settings | None = None) -> dict[str, Any]:
+    settings = settings or get_settings()
+    target_key = getattr(task, "target_key", None) or "mock_shop"
+    try:
+        adapter = get_adapter(target_key, settings)
+        target_name = adapter.name
+    except Exception:  # noqa: BLE001
+        target_name = target_key
     return {
         "id": task.id,
         "title": task.title,
         "status": task.status,
         "current_node": task.current_node,
         "requirement_text": task.requirement_text,
+        "target_key": target_key,
+        "target_name": target_name,
         "target_base_url": task.target_base_url,
+        "model_name": getattr(task, "model_name", None) or settings.model_name,
         "auto_approve": task.auto_approve,
         "error": task.error,
         "report_path": task.report_path,
@@ -100,6 +123,17 @@ def _stats(session: Session, task_id: str) -> dict[str, Any]:
     total = sum(execution_counts.values())
     passed = execution_counts.get("passed", 0)
     defects = session.scalar(select(func.count()).select_from(DefectRecord).where(DefectRecord.task_id == task_id)) or 0
+    requirements_total = session.scalar(select(func.count()).select_from(Requirement).where(Requirement.task_id == task_id)) or 0
+    req_rows = session.scalars(select(Requirement.req_key).where(Requirement.task_id == task_id)).all()
+    case_records = session.scalars(select(TestCaseRecord).where(TestCaseRecord.task_id == task_id)).all()
+    covered_req_ids: set[str] = set()
+    for case in case_records:
+        covered_req_ids.update(case.requirement_ids_json or [])
+    covered = sum(1 for key in req_rows if key in covered_req_ids)
+    severity_rows = session.execute(
+        select(DefectRecord.severity, func.count()).where(DefectRecord.task_id == task_id).group_by(DefectRecord.severity)
+    ).all()
+    severities = {sev: int(count) for sev, count in severity_rows}
     return {
         "cases_total": int(cases_total),
         "cases_approved": int(cases_approved),
@@ -109,29 +143,39 @@ def _stats(session: Session, task_id: str) -> dict[str, Any]:
         "error": int(execution_counts.get("error", 0)),
         "pass_rate": round(passed / total, 4) if total else None,
         "defects": int(defects),
+        "defect_severity": severities,
+        "requirements_total": int(requirements_total),
+        "requirements_covered": int(covered),
+        "requirement_coverage": round(covered / int(requirements_total), 4) if requirements_total else 0.0,
     }
 
 
-def list_tasks(limit: int = 20, offset: int = 0) -> dict[str, Any]:
+def list_tasks(limit: int = 20, offset: int = 0, with_stats: bool = False) -> dict[str, Any]:
     with session_scope() as session:
         total = session.scalar(select(func.count()).select_from(Task)) or 0
         tasks = session.scalars(
             select(Task).order_by(Task.created_at.desc()).limit(limit).offset(offset)
         ).all()
-        return {
-            "items": [
-                {
-                    "id": t.id,
-                    "title": t.title,
-                    "status": t.status,
-                    "current_node": t.current_node,
-                    "created_at": _iso(t.created_at),
-                    "updated_at": _iso(t.updated_at),
-                }
-                for t in tasks
-            ],
-            "total": int(total),
-        }
+        items = []
+        for t in tasks:
+            item = {
+                "id": t.id,
+                "title": t.title,
+                "status": t.status,
+                "current_node": t.current_node,
+                "target_key": getattr(t, "target_key", None) or "mock_shop",
+                "model_name": getattr(t, "model_name", None) or get_settings().model_name,
+                "created_at": _iso(t.created_at),
+                "updated_at": _iso(t.updated_at),
+            }
+            try:
+                item["target_name"] = get_adapter(item["target_key"]).name
+            except Exception:  # noqa: BLE001
+                item["target_name"] = item["target_key"]
+            if with_stats:
+                item["stats"] = _stats(session, t.id)
+            items.append(item)
+        return {"items": items, "total": int(total)}
 
 
 def list_events(task_id: str, after_seq: int = 0) -> list[dict[str, Any]]:
@@ -177,6 +221,7 @@ def list_cases(task_id: str) -> list[dict[str, Any]]:
                 "expected": c.expected_json or {},
                 "rationale": c.rationale,
                 "knowledge_refs": c.knowledge_refs_json or [],
+                "review": getattr(c, "review_json", None) or {},
                 "status": c.status,
             }
             for c in rows

@@ -13,6 +13,7 @@ class TaskCreate(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     document_id: int | None = None
     requirement_text: str | None = None
+    target_key: str | None = None
     target_base_url: str | None = None
     auto_approve: bool = False
 
@@ -37,6 +38,9 @@ class TaskListItem(BaseModel):
     title: str
     status: TaskStatus
     current_node: str | None = None
+    target_key: str = "mock_shop"
+    target_name: str = ""
+    model_name: str = ""
     created_at: str
     updated_at: str
 
@@ -45,7 +49,9 @@ class TaskDetail(TaskListItem):
     model_config = ConfigDict(extra="ignore")
 
     requirement_text: str
+    target_key: str = "mock_shop"
     target_base_url: str
+    model_name: str = ""
     auto_approve: bool
     error: str | None = None
     report_path: str | None = None

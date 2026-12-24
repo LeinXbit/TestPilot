@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import RedirectResponse
+from fastapi.staticfiles import StaticFiles
 
-from backend.api import documents, tasks
-from backend.config import get_settings
+from backend.api import documents, system, tasks
+from backend.config import PROJECT_ROOT, get_settings
 from backend.database.session import init_db
 from backend.rag.ingest import ensure_kb_indexed
 
@@ -30,8 +33,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="TestPilot API",
-    version="0.1.0",
-    description="Multi-Agent intelligent API testing and quality analysis platform",
+    version="0.2.0",
+    description="Multi-Agent intelligent API testing and quality analysis platform (Ollama + Agentic RAG)",
     lifespan=lifespan,
 )
 app.add_middleware(
@@ -43,6 +46,24 @@ app.add_middleware(
 )
 app.include_router(documents.router)
 app.include_router(tasks.router)
+app.include_router(system.router)
+
+_DIST_DIR: Path = PROJECT_ROOT / "frontend" / "dist"
+if _DIST_DIR.exists():
+    app.mount("/ui", StaticFiles(directory=str(_DIST_DIR), html=True), name="ui")
+
+
+@app.get("/")
+def root():
+    if _DIST_DIR.exists():
+        return RedirectResponse(url="/ui/")
+    return {
+        "name": "TestPilot API",
+        "version": "0.2.0",
+        "docs": "/docs",
+        "health": "/health",
+        "ui": "frontend/dist is missing; restore the zero-build console files under frontend/dist/",
+    }
 
 
 @app.get("/health")
@@ -50,8 +71,16 @@ def health() -> dict:
     settings = get_settings()
     return {
         "status": "ok",
+        "version": settings.app_version,
         "llm_mode": settings.llm_mode,
-        "llm_configured": settings.llm_mode == "offline" or bool(settings.llm_api_key and settings.llm_api_key != "sk-xxx"),
-        "embedding_configured": bool(settings.embedding_api_key),
+        "llm_provider": settings.effective_llm_mode,
+        "model": settings.model_name,
+        "llm_configured": settings.llm_configured,
+        "ollama_base_url": settings.ollama_base_url,
+        "embedding_provider": settings.embedding_provider,
+        "embedding_configured": settings.embedding_configured,
+        "vector_backend": settings.vector_backend,
         "mock_api_base_url": settings.mock_api_base_url,
+        "gin_vue_admin_base_url": settings.gin_vue_admin_base_url,
+        "ui": "/ui/" if _DIST_DIR.exists() else None,
     }
