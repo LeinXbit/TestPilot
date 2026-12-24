@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from backend.api import documents, system, tasks
+from backend.api import documents, system, targets, tasks
 from backend.config import PROJECT_ROOT, get_settings
 from backend.database.session import init_db
 from backend.rag.ingest import ensure_kb_indexed
@@ -46,6 +46,7 @@ app.add_middleware(
 )
 app.include_router(documents.router)
 app.include_router(tasks.router)
+app.include_router(targets.router)
 app.include_router(system.router)
 
 _DIST_DIR: Path = PROJECT_ROOT / "frontend" / "dist"

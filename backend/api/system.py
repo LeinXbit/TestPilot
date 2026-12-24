@@ -12,7 +12,6 @@ from backend.services.analytics import (
     get_system_status,
     search_knowledge,
 )
-from backend.targets import list_adapters
 
 router = APIRouter(prefix="/api", tags=["platform"])
 
@@ -37,12 +36,6 @@ def system_status_endpoint() -> dict:
 def system_models_endpoint() -> dict:
     """Provider-neutral model layer: profiles, capabilities and per-agent resolution."""
     return describe_models(get_settings())
-
-
-@router.get("/targets")
-def targets_endpoint() -> dict:
-    settings = get_settings()
-    return {"targets": list_adapters(settings), "default_target": "gin_vue_admin"}
 
 
 @router.get("/agents")

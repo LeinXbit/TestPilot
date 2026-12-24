@@ -25,6 +25,8 @@ from backend.executor.assertions import evaluate_assertions  # noqa: F401 - re-e
 from backend.rag.embedding import EmbeddingClient
 from backend.services.tasks import _stats, serialize_task
 from backend.targets import get_adapter, list_adapters
+from backend.llm import describe_models
+from backend.services.targets import list_targets
 
 AGENT_CATALOG: list[dict[str, Any]] = [
     {
@@ -532,4 +534,6 @@ def get_system_status(settings: Settings | None = None) -> dict[str, Any]:
             "request_timeout_s": settings.request_timeout_s,
         },
         "targets_catalog": list_adapters(settings),
+        "model_layer": describe_models(settings),
+        "configured_targets": list_targets(settings),
     }

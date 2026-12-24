@@ -71,9 +71,10 @@ def _parse_observations(path: Path) -> dict[str, dict[str, Any]]:
     return observations
 
 
-def _host_allowed(target_base_url: str, settings: Settings) -> bool:
-    parsed = urlparse(target_base_url)
-    return parsed.scheme in {"http", "https"} and (parsed.hostname or "").lower() in settings.allowed_hosts
+def _host_allowed(target_base_url: str, settings: Settings, target_key: str | None = None) -> bool:
+    from backend.services.targets import is_host_allowed
+
+    return is_host_allowed(target_base_url, settings, target_key)
 
 
 def run_suite(
@@ -86,7 +87,7 @@ def run_suite(
     settings = settings or get_settings()
     if not cases:
         return []
-    if not _host_allowed(target_base_url, settings):
+    if not _host_allowed(target_base_url, settings, target_key):
         return _error_results(cases, f"ENV_TARGET_NOT_ALLOWED: {target_base_url} 不在允许的主机白名单中")
 
     settings.ensure_dirs()
@@ -102,7 +103,7 @@ def run_suite(
 
         adapter = get_adapter(target_key, settings)
         placeholder_map = adapter.prepare_fixtures(target_base_url, settings)
-        suite = build_suite(cases, placeholder_map)
+        suite = build_suite(cases, placeholder_map, default_headers=adapter.default_headers(settings))
     except Exception as exc:  # noqa: BLE001
         return _error_results(cases, f"ENV_PREPARE: {exc}")
 

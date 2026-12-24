@@ -25,6 +25,42 @@ class FixtureSpec(BaseModel):
     meaning: str
 
 
+class TargetCreate(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    name: str = Field(min_length=1, max_length=160)
+    adapter_type: Literal["openapi", "http"] = "openapi"
+    base_url: str = Field(min_length=1, max_length=500)
+    spec_url: str | None = None
+    auth_type: Literal["none", "bearer", "basic", "api_key"] = "none"
+    auth_config: dict[str, Any] = Field(default_factory=dict)
+    headers: dict[str, str] = Field(default_factory=dict)
+    endpoints: list[EndpointSpec] = Field(default_factory=list)
+    description: str = ""
+    environment: Literal["development", "testing", "staging", "production"] = "testing"
+    timeout_s: float = Field(default=15.0, ge=1.0, le=120.0)
+    allow_write: bool = False
+    authorized: bool = True
+
+
+class TargetUpdate(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    name: str | None = None
+    adapter_type: Literal["openapi", "http"] | None = None
+    base_url: str | None = None
+    spec_url: str | None = None
+    auth_type: Literal["none", "bearer", "basic", "api_key"] | None = None
+    auth_config: dict[str, Any] | None = None
+    headers: dict[str, str] | None = None
+    endpoints: list[EndpointSpec] | None = None
+    description: str | None = None
+    environment: Literal["development", "testing", "staging", "production"] | None = None
+    timeout_s: float | None = Field(default=None, ge=1.0, le=120.0)
+    allow_write: bool | None = None
+    authorized: bool | None = None
+
+
 class TargetProfile(BaseModel):
     model_config = ConfigDict(extra="ignore")
 

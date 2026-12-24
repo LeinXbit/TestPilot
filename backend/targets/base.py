@@ -44,6 +44,10 @@ class TargetAdapter(ABC):
     def discover(self, settings: Settings) -> dict[str, Any]:
         return {"supported": False, "summary": "static API catalogue"}
 
+    def default_headers(self, settings: Settings) -> dict[str, str]:
+        """Static headers merged into every executed request (target-level defaults)."""
+        return {}
+
     def sample_requirement(self, settings: Settings) -> str:
         return ""
 
@@ -76,9 +80,16 @@ def get_adapter(key: str | None, settings: Settings | None = None) -> TargetAdap
     settings = settings or get_settings()
     if not key or key == "auto":
         return _adapter_registry["gin_vue_admin" if settings.gin_vue_admin_base_url else "mock_shop"]
-    if key not in _adapter_registry:
-        raise ValueError(f"unknown target adapter: {key}")
-    return _adapter_registry[key]
+    if key in _adapter_registry:
+        return _adapter_registry[key]
+    if key.startswith("tgt:"):
+        from backend.services.targets import resolve_configured_adapter
+
+        configured = resolve_configured_adapter(key, settings)
+        if configured is not None:
+            return configured
+        raise ValueError(f"configured target not found: {key}")
+    raise ValueError(f"unknown target adapter: {key}")
 
 
 def list_adapters(settings: Settings | None = None) -> list[dict[str, Any]]:

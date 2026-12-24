@@ -41,9 +41,20 @@ def create_task(payload: TaskCreate, settings: Settings | None = None) -> dict[s
             raise ValueError("需求文本不能为空")
 
         target_key = payload.target_key
+        target_id = payload.target_id
         supplied_base = (payload.target_base_url or "").rstrip("/")
+        raw_target: dict[str, Any] | None = None
+        if target_id:
+            from backend.services.targets import get_target
+
+            raw_target = get_target(target_id, settings, raw=True)
+            if raw_target is None:
+                raise ValueError(f"target {target_id} not found")
+            if not raw_target.get("authorized"):
+                raise ValueError(f"target {target_id} 尚未授权，请先在 Test Targets 中确认授权")
+            target_key = f"tgt:{target_id}"
+            supplied_base = supplied_base or str(raw_target.get("base_url") or "").rstrip("/")
         if not target_key:
-            # Backward compatible: explicit mock server URL means Mock Shop; otherwise use the real target.
             target_key = "mock_shop" if supplied_base and supplied_base == settings.mock_api_base_url.rstrip("/") else "gin_vue_admin"
         adapter = get_adapter(target_key, settings)
         explicit_base = supplied_base or adapter.default_base_url
@@ -60,6 +71,7 @@ def create_task(payload: TaskCreate, settings: Settings | None = None) -> dict[s
             document_id=payload.document_id,
             requirement_text=requirement_text,
             target_key=adapter.key,
+            target_id=target_id,
             target_base_url=explicit_base.rstrip("/"),
             model_name=settings.model_name,
             model_override=model_override,
