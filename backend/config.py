@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "TestPilot"
-    app_version: str = "0.2.0"
+    app_version: str = "0.3.0"
 
     # ollama = native local Ollama runtime (default); openai = OpenAI-compatible API;
     # stub / offline = deterministic test double used only by unit tests.
