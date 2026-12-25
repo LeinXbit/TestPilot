@@ -123,22 +123,33 @@ Connect target (OpenAPI / HTTP / preset)
 
 Cost controls: local Ollama default, per-agent routing (use cloud only where quality matters), per-task override, chunked prompts, bounded retries, deterministic executor (no LLM tokens during HTTP execution), SQLite + local hash embedding with optional Docker Redis/Qdrant.
 
-## 7. Observability boundary (Langfuse)
+## 7. Observability boundary (normalized modes + graceful degradation)
 
-`backend/observability/tracing.py` isolates all tracing concerns behind a small adapter (`LangfuseTracer`):
+`backend/observability/tracing.py` isolates all tracing concerns behind a normalized facade (`ObservabilityTracer`) with two interchangeable backends:
 
-- Every task gets a deterministic trace ID derived from `task_id`; the ID is persisted on `tasks.trace_id`, so TestPilot rows and Langfuse traces correlate without a separate tracing store.
-- The LangGraph runner opens the root task span; the node decorator opens `node.<name>` spans; `LLMClient` opens `llm.<agent>` Generation spans for each real provider attempt with prompt name/version, model, token usage and latency.
-- Blank Langfuse keys disable tracing completely (no-op contexts); SDK/export failures are warning-only and never fail a test task.
-- Self-hosted or cloud Langfuse is configured only through `LANGFUSE_*` environment variables; the workflow and agents never import the Langfuse SDK directly.
+- **`LocalTracer` / `LocalTraceStore`**: append-only JSONL under `runs/{task_id}/trace.jsonl` with `trace_id`, `span_id`, `parent_span_id`, type, input/output, metadata, model, usage and duration. Zero external dependencies; parent/child relationships are maintained with a ContextVar span stack.
+- **`LangfuseTracer`**: native Langfuse v5 SDK / OpenTelemetry mapping — task → Trace, LangGraph node → Span, LLM attempt → Generation (model, prompt name/version, attempt, tokens, latency, status).
+- **Modes** (`OBSERVABILITY_MODE`): `off` (no-op), `local` (JSONL only, never loads Langfuse), `langfuse` (Langfuse, falling back to local JSONL if keys are missing or SDK initialisation fails), `auto` (Langfuse + local mirror when configured, otherwise local). `LANGFUSE_ENABLED=false` still disables `auto` mode for backward compatibility.
+- Every non-off mode keeps the local JSONL trace available; `describe()` reports `mode`, `effective_mode`, `provider`, `degraded`, `degraded_reason`, `local_trace_enabled`, `local_mirror_enabled` and `local_fallback` with secrets redacted.
+- Every task gets a deterministic trace ID `sha256(task_id)[:16]`, persisted as `tasks.trace_id`; `tasks.trace_backend` records the effective provider. SDK/export failures are warning-only and never fail a test task.
+- APIs: `GET /api/system/observability`, `GET /api/tasks/{id}/trace` (resolves URL only when Langfuse is active, reports local trace availability), `GET /api/tasks/{id}/trace/local` (returns local events); `/health` exposes observability mode/effective mode/degraded fields.
 
-## 8. Database additions (forward-only SQLite migrations)
+## 8. Golden Dataset evaluation boundary
+
+`backend/evaluation/` is an independent read-mostly layer on top of the public task services and persisted artifacts:
+
+- **Datasets** (`backend/evaluation/datasets/*.json`): versioned dataset metadata, fixed requirement snapshot with SHA256 integrity check, scenario definitions, expected seeded defects and acceptance thresholds.
+- **Runner** (`runner.py`): for each scenario creates a normal task (`create_task` → `run_task` with `auto_approve=True`), then computes metrics from cases, executions, defects, requirements, `design_audit.json` and task accounting. Dataset requirement hash mismatch aborts the run before executing tasks.
+- **Metrics** (`metrics.py`): pure functions for valid case rate, requirement coverage, normalized defect matching (method, path regex, expected/actual HTTP status; supports both current and legacy evidence shapes), defect detection rate, false positives, pass rate, token totals, estimated cost and duration. Aggregate metrics recompute rates from summed numerators/denominators. Threshold checks are explicit records (`scope`, `metric`, `comparator`, `value`, `actual`, `passed`). Comparison does not assume equal test-case counts.
+- **Storage / interfaces**: `EvaluationStore` persists JSON under `runs/evaluations/`; CLI is `python -m backend.evaluation {run,compare,list,list-datasets}`; read-only API is `/api/evaluations/*`; console page **Evaluations** renders datasets, runs, scenario evidence and failed checks. Adding a new dataset requires no workflow changes.
+
+## 9. Database additions (forward-only SQLite migrations)
 
 - `test_targets`: configured targets (see `backend/database/models.py`).
-- `tasks.target_id`, `tasks.model_override`, `tasks.trace_id`, `tasks.trace_url`: target reference, per-run model override and observability correlation.
+- `tasks.target_id`, `tasks.model_override`, `tasks.trace_id`, `tasks.trace_url`, `tasks.trace_backend`: target reference, per-run model override and observability correlation/backend.
 - `test_cases.review_json`: review agent output (existing forward migration in `backend/database/session.py`).
 
-## 9. Where to change what
+## 10. Where to change what
 
 | Change | Touch only |
 | --- | --- |
@@ -146,6 +157,7 @@ Cost controls: local Ollama default, per-agent routing (use cloud only where qua
 | Add model provider | `backend/llm/__init__.py`, `backend/agents/llm.py` transport methods |
 | Change prompt / agent logic | `backend/agents/<agent>.py` + prompt template |
 | Add workflow stage | `backend/graph/nodes.py`, `workflow.py`, `state.py`, `services/analytics.py` catalog |
-| Add observability fields | `backend/observability/tracing.py` + call sites (runner / node decorator / LLM client) |
+| Add observability field/backend | `backend/observability/tracing.py` (+ call sites runner / node decorator / LLM client) |
+| Add golden dataset or metric | `backend/evaluation/datasets/*.json`, `backend/evaluation/metrics.py` |
 | Add UI screen | `frontend/dist/app.js` + `styles.css` (or replace with React against the same `/api`) |
 | Add report field | `backend/reporting/generator.py` + `services/analytics.py` |

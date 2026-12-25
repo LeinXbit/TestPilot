@@ -1,5 +1,29 @@
 # Changelog
 
+## v0.6.0 — Golden Dataset evaluation & normalized observability
+
+### Added
+
+- Normalized observability modes (`OBSERVABILITY_MODE=auto|local|langfuse|off`) with alias normalization and a composite `ObservabilityTracer`; `describe()` reports requested/effective mode, provider, degraded state, degradation reason and local trace availability with secrets redacted.
+- Local JSONL trace backend (`LocalTracer` + `LocalTraceStore`): `runs/{task_id}/trace.jsonl` records task, node and Generation spans with `span_id`/`parent_span_id` hierarchy, model, usage, metadata and duration using zero external services.
+- Graceful degradation: `auto` without Langfuse keys and `langfuse` mode with missing keys or unavailable SDK fall back to local JSONL instead of failing or dropping observability; Langfuse mode keeps a local mirror as an audit trail.
+- `tasks.trace_backend` column with forward-only SQLite migration; task serialization returns the real `trace_provider`.
+- Trace APIs extended: `GET /api/tasks/{id}/trace` now returns `mode`, `effective_mode`, `degraded`, `degraded_reason`, `local_trace_available` and `local_trace_url`; new `GET /api/tasks/{id}/trace/local` returns local trace events. `/health` exposes observability mode/effective mode/provider/degraded fields.
+- Golden Dataset evaluation package (`backend/evaluation/`):
+  - versioned `mock_shop_v1` dataset with SHA256-verified requirement snapshot, `normal` and `bug` scenarios, seeded defect matchers (`BUG-01`, `BUG-02`) and acceptance thresholds;
+  - deterministic metrics for valid case rate (accepted vs hard-rejected submissions), raw acceptance rate, dedup rate, requirement coverage, defect detection rate, false positives, pass rate, token usage, estimated cost and duration; aggregate metrics recompute rates from summed counts;
+  - standalone CLI initializes the SQLite schema and output directories automatically (verified with a regression test);
+  - explicit threshold checks, persisted results under `runs/evaluations/`, and cross-run comparison that supports different test-case counts;
+  - CLI `python -m backend.evaluation {run,compare,list,list-datasets}` with `--fail-on-threshold`, `--json`, model override, base URL override and cost pricing options;
+  - read-only API `GET /api/evaluations*` and console **Evaluations** page with datasets, runs, scenario evidence, defect hits and failed checks.
+- Tests: `tests/test_observability_modes.py` (mode normalization, local span tree, off no-op, Langfuse degradation, Langfuse + local mirror, trace APIs) and `tests/test_evaluation.py` (dataset integrity, evidence matching, metrics/cost, thresholds, comparison, API/CLI and offline end-to-end evaluation).
+
+### Changed
+
+- Orchestrations task detail shows the effective trace provider and opens either the Langfuse trace or the local trace; console navigation includes Evaluations and displays version `v0.6.0`.
+- README is product-focused; internal development-planning markdown files were removed from the repository.
+- Version bumped to `0.6.0` (`APP_VERSION`, `pyproject.toml`, `.env.example`).
+
 ## v0.5.0 — V1.0 Reliability 阶段二（Langfuse 可观测性）
 
 ### Added
@@ -36,7 +60,7 @@
 - Request-hygiene validation: scalar-only query values, HTTP token header names, CR/LF/control-character rejection, no query strings embedded in `request.path`, no JSON body on GET/HEAD, no stray body on bodyless mutation endpoints.
 - JSONPath subset extended with root-array indexing (`$[0].field`), projections (`$[].field`), and assertions `type`, `min_length`, `max_length`, `matches`.
 - Failure classifier grounds missing-field verdicts in `response_schema` (including array item fields), so documented contract fields are attributed to `target_bug` instead of `test_case_issue`.
-- Stage 1 regression suite `tests/test_v1_stage1_reliability.py` and V1.0 roadmap `docs/ROADMAP_V1.md`.
+- Stage 1 regression suite `tests/test_v1_stage1_reliability.py`.
 
 ### Changed
 

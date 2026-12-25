@@ -1,95 +1,100 @@
 # TestPilot
 
-**Multi-Agent 驱动的 API 测试与质量闭环平台（v0.5.0，V1.0 Reliability 阶段二 · Langfuse 可观测性）**
+**Multi-Agent 驱动的 API 测试与质量闭环平台（v0.6.0）**
 
-输入需求文档，TestPilot 通过本地 Ollama 或云端 API 完成：**需求分析 → Agentic RAG 知识检索 → 测试用例设计 → 自动评审 → 环境就绪检查与夹具 → 确定性 API 执行 → 缺陷归因 → 测试报告**。控制台提供目标接入、运行编排、用例审批、报告、知识与模型路由管理；接入 Langfuse 后，每个任务可按 `task_id` 关联到完整 Trace / Span / Generation。
+输入需求文档，TestPilot 通过本地 Ollama 或云端 API 完成：**需求分析 → Agentic RAG 知识检索 → 测试用例设计 → 确定性校验与自动评审 → 环境就绪检查与夹具 → 真实 API 执行 → 缺陷归因 → 测试报告**。控制台覆盖目标接入、运行编排、用例审批、测试报告、知识库、模型路由，以及可重复的 Golden Dataset 系统评估。
 
 > 默认模型为本地 Ollama（`LLM_MODE=ollama`），云端 OpenAI-compatible API 可按全局 / Agent / 单次任务切换；`LLM_MODE=offline` 仅用于自动化测试，不作为产品演示路径。
 
-## 核心能力（v0.5.0）
+## 核心能力
 
 | 领域 | 能力 |
 | --- | --- |
 | 可插拔测试目标 | `TestTarget` 实体 + Target Manager：OpenAPI/Swagger 导入、手动 HTTP 端点；预设 `gin_vue_admin` / `mock_shop` 适配器保留 |
-| 统一适配契约 | `TargetAdapter`：连接/发现/接口目录/鉴权夹具/错误语义/默认请求头/示例需求；Agent 不依赖具体目标 |
+| 统一适配契约 | `TargetAdapter`：连接 / 发现 / 接口目录 / 鉴权夹具 / 错误语义 / 默认请求头 / 示例需求；Agent 不依赖具体目标 |
 | Environment Inspector | 启动前检查授权、连通性、OpenAPI 解析、认证、依赖服务、写操作范围，输出 Ready / Blocked 报告 |
 | 模型 Provider 层 | 本地 Ollama / OpenAI-compatible 云 API / 测试桩；全局默认 + `LLM_AGENT_MODELS_JSON` 按 Agent 路由 + `model_override` 按任务覆盖；能力清单与密钥脱敏 |
 | 完整 Agent 职责 | Supervisor、Requirement、Agentic RAG Knowledge、Test Design、Review/Critic、API Discovery、Deterministic Executor、Defect Analysis、Report |
-| 可观测性 | Langfuse 原生 OTel 集成：一次任务 = 一个 Trace，LangGraph 节点 = Agent/Tool Span，每次模型调用 = Generation（模型、Token、耗时、Prompt 版本）；未配置密钥时自动 no-op，不阻断测试链路 |
-| 深色工业化控制台 | Dashboard、Orchestrations、Test Cases、**Test Targets**、**Models & Agents**、Reports、Knowledge、System；无构建原生 ES Module |
-| 可扩展基础设施 | SQLite、本地 hash embedding（可扩展）、Docker Compose（Redis/Qdrant/MySQL 可选）；OpenAPI/HTTP 适配器运行时动态加载 |
+| 质量门 | TestCase Validator 硬校验、语义场景去重、需求覆盖与用例数量门、确定性失败预分类、有限修复重试 |
+| 可观测性 | 规范化 `auto / local / langfuse / off` 模式；任务 = Trace、节点 = Span、LLM 调用 = Generation；本地 JSONL 轨迹开箱即用，Langfuse 缺失或异常时优雅降级 |
+| Golden Dataset 评估 | 版本化需求快照、预埋缺陷场景、有效用例率 / 需求覆盖率 / 缺陷检出率 / 误报数 / Token 成本 / 耗时、阈值门禁、跨版本对比 |
+| 深色工业化控制台 | Dashboard、Orchestrations、Test Cases、Test Targets、Models & Agents、Reports、Evaluations、Knowledge、System；无构建原生 ES Module |
+| 可扩展基础设施 | SQLite、本地 hash embedding（可扩展向量库）、Docker Compose（Redis/Qdrant/MySQL 可选）；OpenAPI/HTTP 适配器运行时动态加载 |
 
-架构边界与扩展指南见 [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)；V1.0 分阶段规划与验收指标见 [docs/ROADMAP_V1.md](./docs/ROADMAP_V1.md)。
+架构边界与扩展方式见 [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)。
 
-## v0.5.0 可观测性阶段二（Langfuse）
+## 可观测性与优雅降级
 
-阶段二只做可观测性接入，不新增业务 Agent 或依赖中间件，保持核心测试链路与 Langfuse 解耦：
+`OBSERVABILITY_MODE` 统一管理链路追踪后端，任何模式都不会阻断测试主链路：
 
-- **任务 → Trace**：`run_task` 为每个任务生成确定性 `trace_id`（`sha256(task_id)[:16]`，与 Langfuse `create_trace_id(seed=task_id)` 等价），并将 `trace_id` 持久化到任务表；`GET /api/tasks/{id}/trace` 可按 `task_id` 解析/补算 Trace 并返回 Langfuse 页面 URL。
-- **LangGraph 节点 → Span**：`requirement_agent`、`knowledge_agent`、`test_design_agent`、`review_agent`、`post_validate`、`execute_tests`、`report_generator` 等节点均生成 `node.<name>` Span，按 Agent / Tool 类型标注并作为任务 Trace 的子 Span；保留原有事件流 `/events` 与图状态 `/graph`。
-- **模型调用 → Generation**：每次实际 Ollama / OpenAI-compatible 请求都记录 `llm.<agent>` Generation，包含模型名、Prompt 模板版本（`prompt_name` / `prompt_version`）、尝试序号、输入/输出摘要、Token 用量与耗时；JSON/Schema 修复重试保留每次尝试并标记 WARNING；测试桩不产生 Generation。
-- **可观测性不影响主链路**：`LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` 为空时全链路 no-op；任何 Langfuse SDK 异常只记录 warning，不阻断任务执行；密钥在 `/api/system/observability` 中脱敏。
-- **API 与界面**：新增 `GET /api/system/observability`、`GET /api/tasks/{id}/trace`；任务列表/详情返回 `trace_id`、`trace_url`、`trace_provider`；Orchestrations 任务详情显示 Trace 短 ID，并可解析/打开 Langfuse Trace。
-- **验证**：新增 `tests/test_langfuse_observability.py`，使用真实 Langfuse SDK + `InMemorySpanExporter` 离线验证 3 层嵌套（任务 Span → 节点 Span → Generation）、同 Trace ID、`task_id` 元数据、模型/版本/Token 字段，以及 LLM 客户端重试记录。
-- **质量门补充**：云端真实验证发现模型可能生成契约中不存在的 `exists` 字段断言（如用 `$.id` 代替契约字段 `$.order_id`）；Validator 现会拒绝未文档化的成功响应字段断言，失败分类器也会将此类 `exists` 失败归为 `test_case_issue` 而非 `target_bug`。
+| 模式 | 行为 |
+| --- | --- |
+| `auto`（默认） | 配置了 Langfuse Key 时启用 Langfuse 并同时写本地 JSONL 镜像；未配置 Key 时自动降级为本地 JSONL，并标记 `degraded=true` |
+| `local` | 只写 `runs/{task_id}/trace.jsonl`，不加载 Langfuse SDK，零外部依赖 |
+| `langfuse` | 优先使用 Langfuse；Key 缺失或 SDK 不可用时优雅降级到本地 JSONL |
+| `off` | 完全关闭追踪（`LANGFUSE_ENABLED=false` 也会关闭 `auto` 模式，保持兼容） |
 
-### 启用 Langfuse
-
-1. 准备任意 Langfuse 实例：Langfuse Cloud，或按官方文档自托管（Langfuse v4 自托管包含 web/worker/postgres/clickhouse/redis/minio；本项目未强制绑定部署方式）。
-2. 在 Langfuse 项目中创建 API Key，写入本地 `.env`（不要提交）：
+- **任务 → Trace**：每个任务使用确定性 `trace_id = sha256(task_id)[:16]`，持久化 `trace_id`、`trace_url`、`trace_backend`。
+- **节点 → Span / 模型调用 → Generation**：LangGraph 节点记录 `node.<name>` Span（agent / tool / span）；真实模型调用记录 `llm.<agent>` Generation，包含模型、Prompt 版本、尝试序号、Token、耗时与状态；离线测试桩不产生 Generation。
+- **本地轨迹**：`runs/{task_id}/trace.jsonl` 按父子关系记录任务、节点与 Generation 事件，无需任何外部服务即可审计。
+- **Langfuse 接入**：在 `.env` 中配置 `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` / `LANGFUSE_HOST`，重启后访问 `GET /api/system/observability` 或 `/health` 查看当前模式、生效后端与降级原因；`GET /api/tasks/{id}/trace` 返回 Trace 信息与 `local_trace_url`，`GET /api/tasks/{id}/trace/local` 返回本地事件；Orchestrations 详情可直接打开 Langfuse Trace 或本地轨迹。
 
 ```dotenv
+OBSERVABILITY_MODE=auto
 LANGFUSE_ENABLED=true
 LANGFUSE_PUBLIC_KEY=pk-lf-...
 LANGFUSE_SECRET_KEY=sk-lf-...
-LANGFUSE_HOST=https://cloud.langfuse.com   # 自托管示例：http://127.0.0.1:3000
+LANGFUSE_HOST=http://127.0.0.1:3000
 LANGFUSE_ENVIRONMENT=development
-LANGFUSE_RELEASE=testpilot@0.5.0
-LANGFUSE_SAMPLE_RATE=1.0
+LANGFUSE_RELEASE=testpilot@0.6.0
 ```
 
-3. 重启服务后访问 `GET /api/system/observability` 或 `/health` 确认 `langfuse_configured=true`、`langfuse_enabled=true`；运行任务的 Orchestrations 详情会显示 Trace 短 ID 与 **Open Langfuse trace**。
-4. 若暂不接入 Langfuse，保持 Key 为空即可：任务照常执行，`trace_id` 为空，界面不显示 Trace 入口。
+## Golden Dataset 与系统评估
 
-### v0.4.0 可靠性阶段一
+评估模块位于 `backend/evaluation/`，通过真实运行多 Agent 工作流并从持久化产物中计算确定性指标，所有结果落盘在 `runs/evaluations/{evaluation_id}.json`：
 
-对应 V1.0 规划阶段一（P0 核心质量与可靠性加固），在不增加 Agent / 中间件的前提下提升通用 OpenAPI 目标与请求执行的可信度：
+- **版本化数据集**：`backend/evaluation/datasets/mock_shop_v1.json` 固定需求快照（含 SHA256 校验）、目标、场景与验收阈值；`normal` 场景不预埋缺陷，`bug` 场景预埋 `BUG-01`（订单详情越权）与 `BUG-02`（已发货订单可取消）。
+- **核心指标**：有效用例率（通过校验数 / (通过校验数 + 硬拒绝数)，来自 `design_audit.json`）、原始接受率（通过校验数 / LLM 原始生成数）、去重率（语义去重合并数 / 原始生成数）、需求覆盖率、缺陷检出率（归一化 HTTP 方法 / 路径正则 / 期望与实际状态码匹配，兼容新旧证据结构）、误报数、用例通过率、Token、估算成本（可配置单价与币种）与耗时。将硬拒绝与语义去重分开统计，既能发现非法用例，也能观察模型重复生成问题；聚合指标按分子分母汇总后重新计算，不做比率的简单平均。
+- **质量门**：数据集与场景阈值自动转成可审计的 checks；CLI `--fail-on-threshold` 可在失败时返回退出码 1。
+- **版本对比**：比较两次运行的有效率、覆盖率、检出率、误报、成本等变化，不要求两次用例数量相同；用例数单独展示为参考信息。
+- **API 与界面**：`GET /api/evaluations`、`GET /api/evaluations/datasets`、`GET /api/evaluations/{id}`、`GET /api/evaluations/compare`；控制台 **Evaluations** 页面展示数据集、评分结果、场景证据、缺陷命中与失败检查项。
 
-- **通用 OpenAPI 契约**：解析并保留真实成功状态码（如 `201`）、`query_params`（required/type）、`request_body_required`、`response_schema`（object 字段 / array 元素字段）；请求体仅强制 OpenAPI 声明的 required 字段。
-- **请求卫生校验**：`request.params` 仅允许标量或标量列表；header 名称/CR-LF 注入检查；禁止 `path` 内嵌查询串；GET/HEAD 不发送请求体；无请求体的写接口拒绝多余 JSON；路径参数必须为标量。
-- **JSONPath 能力扩展**：支持根数组 `$[0].field`、投影 `$[].field`、`$.items[]`，新增断言操作符 `type`、`min_length`、`max_length`、`matches`；响应契约为数组时拒绝 `$.field` 对象根断言，避免执行期误判。
-- **缺陷归因泛化**：失败分类器结合 OpenAPI `response_schema` 的字段定义，能够把数组元素/响应对象缺失契约字段归因为 `target_bug`，而不是笼统归为 `test_case_issue`。
-- **回归覆盖**：新增请求卫生、OpenAPI 契约解析与通用数组断言回归测试；云端模型真实验证正常模式 21/21 通过、Bug 模式检出 3 个 `target_bug`（越权 + 已发货取消）、人工审核拒绝用例不执行（18/18 通过）。
+```powershell
+# 启动 Mock Shop 正常与 Bug 两个实例（8001 正常 / 8002 预埋缺陷）后运行完整评估
+.\.venv\Scripts\python.exe -m backend.evaluation run --dataset mock_shop_v1 --label "baseline" --fail-on-threshold
 
-## v0.3.1 质量与可靠性改造
+# 单独运行场景、指定目标地址或模型覆盖
+.\.venv\Scripts\python.exe -m backend.evaluation run --dataset mock_shop_v1 --scenarios bug `
+  --bug-url http://127.0.0.1:8002 --model-override cloud:deepseek-chat
 
-针对自检中暴露的“失败全被判为用例问题、用例生成数量/覆盖不足、错误用例进入执行”等问题，v0.3.1 将质量保证前移为确定性流水线，LLM 只负责生成与解释：
-
-- **TestCase Validator（硬门禁）**：校验方法/端点契约、路径参数、请求体字段、认证语义、JSONPath 与文档化错误码、需求关联与场景去重；未通过用例不会进入人工评审或执行器，审计明细写入 `runs/{task_id}/design_audit.json`（保留原始 LLM 输出、标准化结果、验证结果、拒绝原因与去重目标）。
-- **语义去重**：不再按 `method + path` 简单合并；相同端点但不同身份、不同订单状态夹具、不同请求体、不同期望行为/错误码的用例全部保留；审计记录原始数、去重数、被删用例与被合并目标。
-- **确定性请求构建**：路径参数替换、Query 编码、Header/Bearer 注入、JSON Body 与 JSONPath 断言全部由 Python 完成；未解析的路径参数会生成明确的构建错误而不会发送网络请求。
-- **确定性失败预分类 + Defect Agent 解释**：先用规则把失败分为 `target_bug / test_case_issue / executor_issue / environment_issue / unknown`，Defect Agent 不得把已命中规则的 `target_bug` 改写为用例问题；每个缺陷保存实际请求/响应、期望/实际、需求 ID、分类依据与置信度。
-- **用例生成质量门**：需求文档按需求生成最少用例数（默认 8 条且每条需求至少 2 条，可由 `MIN_DESIGN_CASES` 调整）；Review/Critic 同时做确定性校验与 LLM 复核，Supervisor 在覆盖不足、数量不足或存在阻塞问题时触发带反馈的有限重试（默认 2 次），预算耗尽仍不达标则任务失败而不是放行。
-- **执行隔离与只读保护**：支持 `reset_before_case_url` 的目标在每个用例前复位状态；只读目标过滤写操作并在执行器侧二次拦截；报告包含每次失败的实际请求、响应、需求关联与分类依据。
+# 计费估算、查看历史与版本对比
+.\.venv\Scripts\python.exe -m backend.evaluation run --dataset mock_shop_v1 `
+  --input-cost-per-1k 0.001 --output-cost-per-1k 0.002 --currency USD
+.\.venv\Scripts\python.exe -m backend.evaluation list
+.\.venv\Scripts\python.exe -m backend.evaluation compare --old <old_evaluation_id> --new <new_evaluation_id>
+.\.venv\Scripts\python.exe -m backend.evaluation list-datasets
+```
 
 ## 架构概览
 
 ```mermaid
 flowchart LR
     UI["控制台 /ui<br/>静态 ES Module"] -->|REST + 轮询| API["FastAPI"]
-    API --> SVC["Application Services<br/>tasks / targets / analytics"]
+    API --> SVC["Application Services<br/>tasks / targets / analytics / evaluations"]
     SVC --> WF["LangGraph Workflow + Agents"]
     WF --> ML["Model Provider Layer<br/>local Ollama / cloud API"]
     WF --> RAG["Agentic RAG<br/>plan → retrieve → grade"]
     WF --> TA["TargetAdapter<br/>preset | OpenAPI | HTTP"]
     WF --> EXE["Deterministic Executor<br/>HTTPX + placeholders"]
+    WF --> OBS["Observability<br/>local JSONL / Langfuse"]
+    SVC --> EVAL["Golden Dataset Evaluation<br/>metrics / thresholds / compare"]
     TA --> TGT[("System under test")]
     EXE --> TGT
     EXE -. fixtures .-> REDIS[("Docker Redis<br/>optional")]
     SVC --> DB[("SQLite")]
 ```
 
-关键原则：**Workflow/Agent 不直接依赖某个模型厂商、某个测试对象或某个 CLI；外部能力全部通过适配层注入。**
+关键原则：**Workflow/Agent 不直接依赖某个模型厂商、某个测试对象、某个追踪服务或某个 CLI；外部能力全部通过适配层注入。**
 
 ## 快速开始
 
@@ -107,9 +112,11 @@ python -m venv .venv
 
 ### 2. 配置
 
-复制 `.env.example` 为 `.env` 并按本机环境修改。默认值的关键项：
+复制 `.env.example` 为 `.env` 并按本机环境修改。关键项：
 
 ```dotenv
+APP_VERSION=0.6.0
+
 LLM_MODE=ollama
 OLLAMA_BASE_URL=http://127.0.0.1:11434
 OLLAMA_MODEL=codellama-test:latest
@@ -134,18 +141,19 @@ GIN_VUE_ADMIN_USERNAME=admin
 GIN_VUE_ADMIN_PASSWORD=123456
 GIN_VUE_ADMIN_SWAGGER_PATH=./vendor/gin-vue-admin/server/docs/swagger.json
 
-# 可选：Langfuse 可观测性（留空 Key 自动关闭，不影响任务执行）
+# 可观测性：auto | local | langfuse | off
+OBSERVABILITY_MODE=auto
 LANGFUSE_ENABLED=true
 LANGFUSE_PUBLIC_KEY=
 LANGFUSE_SECRET_KEY=
 LANGFUSE_HOST=http://127.0.0.1:3000
 LANGFUSE_ENVIRONMENT=development
-LANGFUSE_RELEASE=
+LANGFUSE_RELEASE=testpilot@0.6.0
 ```
 
-> 密钥只放在环境变量或本地配置中，不会写入仓库；`/api/system/models` 与 `/api/targets` 返回的敏感字段均已脱敏。
+> 密钥只放在环境变量或本地配置中，不会写入仓库；`/api/system/models`、`/api/system/observability` 与 `/api/targets` 返回的敏感字段均已脱敏。
 
-### 3. 启动（可选中间件与预设目标）
+### 3. 启动
 
 ```powershell
 # 可选：Redis（gin-vue-admin 使用 Redis 缓存验证码时提供确定性夹具；Qdrant 用 --profile vector）
@@ -164,15 +172,13 @@ docker compose up -d redis
 
 如不使用 Docker Redis，gin-vue-admin 的进程内缓存也能运行，验证码夹具会回退到 OCR，登录正例可能偶发失败。
 
-### 4. 使用流程（低成本闭环）
+### 4. 使用流程
 
-1. **Test Targets** → `Connect target`：
-   - 选择 `OpenAPI / Swagger import`，填写 Base URL 与 spec 文件路径/URL；或
-   - 选择 `Manual HTTP endpoints`，按 `METHOD /path | description` 每行一个接口；
-   - 选择鉴权方式（none / bearer / api_key / basic）、环境与写操作范围，确认授权。
-2. 点击 **Run inspector**：确认授权、连通性、OpenAPI 解析、认证/依赖与写范围检查全部通过。
+1. **Test Targets** → `Connect target`：选择 `OpenAPI / Swagger import` 或 `Manual HTTP endpoints`，填写 Base URL / 鉴权 / 写操作范围并确认授权。
+2. 点击 **Run inspector**，确认授权、连通性、OpenAPI 解析、认证、依赖与写范围检查全部通过。
 3. 点击 **New run on this target**（或右上角 **New run**）：粘贴需求；可选填写本次任务的模型覆盖，例如 `local:qwen2.5:3b` 或 `cloud:gpt-4o-mini`；选择是否自动审批。
-4. 在 **Orchestrations** 观察节点流程、Agent trace 与事件流；在 **Test Cases / Reports** 查看用例、结果与缺陷报告。
+4. 在 **Orchestrations** 观察节点流程、Agent trace 与事件流，打开 Langfuse 或本地轨迹；在 **Test Cases / Reports** 查看用例、结果与缺陷报告。
+5. 使用 **Evaluations** 页面或 `python -m backend.evaluation` 对固定 Golden Dataset 进行可重复评估与版本对比。
 
 CLI 等价示例：
 
@@ -195,22 +201,27 @@ CLI 等价示例：
 | `GET/PUT/PATCH/DELETE /api/targets/{id}` | 目标详情、更新、删除（密钥脱敏） |
 | `POST /api/targets/{target_key}/check` | Environment Inspector，返回 `ready` / `checks` / `blocking_reasons` |
 | `GET /api/system/models` | Provider profiles、能力清单、各 Agent 生效模型与密钥脱敏状态 |
-| `GET /api/system/observability` | Langfuse 配置摘要、启停状态、映射关系（密钥脱敏） |
-| `POST /api/tasks` | 新增 `target_id`、`model_override` 字段；返回任务 `model_override` |
+| `GET /api/system/observability` | 可观测性模式、生效后端、降级原因与映射关系（密钥脱敏） |
+| `POST /api/tasks` | 创建任务（支持 `target_id`、`target_base_url`、`model_override`） |
 | `GET /api/tasks/{id}/graph` | 节点状态、Agent trace、discovery/Agentic RAG 事件 |
-| `GET /api/tasks/{id}/trace` | 按 `task_id` 解析 Langfuse Trace ID 与 Trace URL（启用时按需补算并持久化） |
+| `GET /api/tasks/{id}/trace` | 解析任务 Trace（Langfuse URL 或本地轨迹可用性） |
+| `GET /api/tasks/{id}/trace/local` | 返回 `runs/{task_id}/trace.jsonl` 记录的事件 |
+| `GET /api/evaluations` | 已保存的系统评估列表与摘要指标 |
+| `GET /api/evaluations/datasets` | Golden Dataset 列表、阈值与场景定义 |
+| `GET /api/evaluations/{id}` | 单次评估完整结果（场景、指标、缺陷命中、检查项） |
+| `GET /api/evaluations/compare` | 两次评估指标对比（允许用例数量不同） |
 
 ## 测试
 
 ```powershell
 $env:PYTHONIOENCODING='utf-8'
-.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -m pytest
 ```
 
-- 自动化测试使用 `LLM_MODE=offline` 桩与临时 SQLite，不消耗真实模型时间。
-- `tests/test_model_provider.py` 覆盖本地/云端/Agent 路由/任务覆盖与脱敏；`tests/test_targets.py` 覆盖 OpenAPI 解析、HTTP 目标 CRUD、适配器解析、授权主机与 Inspector。
-- `tests/test_langfuse_observability.py` 使用真实 Langfuse SDK 与内存 Span 导出器离线验证 Trace/Span/Generation 结构与关联，不需要外部 Langfuse 服务。
-- 真实闭环验证记录见 `reports/{task_id}/report.md` / `report.html`。
+- 自动化测试使用 `LLM_MODE=offline` 桩与临时 SQLite，不消耗真实模型时间；测试桩仅用于验证系统逻辑，不代表模型生成质量。
+- `tests/test_model_provider.py` 覆盖本地 / 云端 / Agent 路由 / 任务覆盖与脱敏；`tests/test_targets.py` 覆盖 OpenAPI 解析、HTTP 目标 CRUD、适配器解析、授权主机与 Inspector。
+- `tests/test_langfuse_observability.py` 使用真实 Langfuse SDK 与内存 Span 导出器离线验证 Trace / Span / Generation 结构与关联；`tests/test_observability_modes.py` 覆盖模式规范化、本地 JSONL 父子关系与 Langfuse 缺失时的优雅降级。
+- `tests/test_evaluation.py` 覆盖数据集完整性、缺陷证据匹配、指标聚合、阈值门禁、版本对比、评估 API/CLI 与离线端到端评估闭环。
 
 ## 目录
 
@@ -218,18 +229,19 @@ $env:PYTHONIOENCODING='utf-8'
 backend/
   agents/        专业 Agent、Prompt 模板、LLM 客户端、校验器
   llm/           Provider-neutral Model Registry / ResolvedModel
-  api/           tasks / targets / system / documents 路由
+  evaluation/    Golden Dataset、确定性指标、阈值门禁、版本对比与评估 CLI
+  api/           tasks / targets / system / documents / evaluations 路由
   database/      SQLAlchemy 模型与会话（含 forward-only SQLite 迁移）
   executor/      HTTPX 执行器、占位符夹具、断言、suite builder
   graph/         LangGraph 状态、节点、工作流、runner
-  observability/ Langfuse / OpenTelemetry Trace、Span、Generation 适配
+  observability/ 规范化追踪门面：本地 JSONL 后端 + Langfuse/OpenTelemetry 适配
   rag/           知识库摄取、embedding、混合检索
   reporting/     Markdown/HTML 报告生成
   schemas/       Pydantic 契约
   services/      tasks / targets / inspector / analytics / events
   targets/       TargetAdapter 契约 + 预设与可配置 OpenAPI/HTTP 适配器
 frontend/
-  dist/          当前可用的零构建深色工业化控制台
+  dist/          零构建深色工业化控制台
   src/           后续 React/Vite 迁移源码（可选）
 knowledge_base/  领域 API 知识文档
 sample_docs/     示例需求文档
@@ -237,14 +249,6 @@ scripts/         start.ps1 / start-gva.ps1 / demo.py
 docs/            ARCHITECTURE.md（架构边界与扩展指南）
 docker-compose.yml  Redis / Qdrant / MySQL 可选中间件
 ```
-
-## 后续路线（预留边界）
-
-1. **前端**：可将 `frontend/src` 的 React 版本构建落地，继续复用现有 `/api/*`，不影响后端与 Agent 核心。
-2. **向量库**：接入 Qdrant 实际适配器（当前为本地 SQLite BLOB + 余弦检索）。
-3. **更多 Target Adapter**：Docker Compose 环境生命周期、Postman、MCP 工具；仅需实现 `TargetAdapter` 契约。
-4. **本地 Coding Agent Runtime**：Codex CLI / Claude Code 等属于执行运行时而非模型 Provider，后续通过独立 `BaseAgentRuntime` 接入并做进程隔离与权限审批。
-5. **可观测性扩展**：已完成 Langfuse Trace/Span/Generation 接入；后续可增加成本面板、告警与模型/版本对比，无需改动业务 Agent。
 
 ---
 
