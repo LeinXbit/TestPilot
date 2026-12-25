@@ -76,6 +76,7 @@ def design_test_cases(
             node="test_design_agent",
             schema_cls=TestCaseList,
             system_prompt=load_prompt("test_design_v1.md"),
+            prompt_name="test_design_v1.md",
             context=legacy_context,
         )
         return DesignOutcome(
@@ -198,6 +199,7 @@ def design_test_cases(
                 node="test_design_agent",
                 schema_cls=TestCaseList,
                 system_prompt=load_prompt("test_design_v1.md"),
+            prompt_name="test_design_v1.md",
                 context=context,
                 num_predict=700,
             )

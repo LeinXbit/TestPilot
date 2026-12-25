@@ -19,12 +19,36 @@ from pydantic import BaseModel, ValidationError
 
 from backend.config import Settings, get_settings
 from backend.llm import resolve_model
+from backend.observability import tracing
 from backend.services.events import add_tokens, log_event, update_task
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
 
 _FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE | re.MULTILINE)
+_PROMPT_VERSION_RE = re.compile(r"^(?P<name>.+)_v(?P<version>\d+)$")
+_DEFAULT_PROMPTS: dict[str, tuple[str, str]] = {
+    "requirement": ("requirement", "v1"),
+    "knowledge": ("knowledge_plan", "v1"),
+    "test_design": ("test_design", "v1"),
+    "review": ("review", "v1"),
+    "defect": ("defect", "v1"),
+}
+
+
+def _prompt_meta(node: str, prompt_name: str | None = None) -> tuple[str, str]:
+    """Resolve (prompt_name, prompt_version) for Langfuse generation metadata."""
+    raw = prompt_name or ""
+    if not raw:
+        short = node[:-6] if node.endswith("_agent") else node
+        return _DEFAULT_PROMPTS.get(short, (short or "unknown", "v1"))
+    base = raw.replace("\\", "/").rsplit("/", 1)[-1]
+    if base.endswith(".md"):
+        base = base[:-3]
+    match = _PROMPT_VERSION_RE.match(base)
+    if match:
+        return match.group("name"), f"v{match.group('version')}"
+    return base, "v1"
 
 
 class LLMError(RuntimeError):
@@ -115,6 +139,38 @@ class LLMClient:
         self._client: Any = None  # OpenAI client injection point used by tests
         self._http: httpx.Client | None = None
         self.resolved = resolve_model(node, self.settings, model_override)
+        self.tracer = tracing.get_tracer(self.settings)
+
+    def _generation(self, node: str, attempt: int, *, input: Any, prompt_name: str | None = None):
+        """Create a Langfuse Generation observation for one model request attempt."""
+        pname, pver = _prompt_meta(node, prompt_name)
+        model_parameters: dict[str, Any] = {"temperature": self.resolved.temperature}
+        if self.resolved.provider == "ollama":
+            model_parameters.update(
+                {
+                    "num_predict": self.resolved.num_predict,
+                    "num_ctx": self.resolved.num_ctx,
+                    "keep_alive": self.resolved.keep_alive,
+                    "format": "json",
+                }
+            )
+        elif self.resolved.provider == "openai":
+            model_parameters["response_format"] = "json_object"
+        return self.tracer.generation_context(
+            name=f"llm.{node}",
+            model=self.resolved.model,
+            input=input,
+            model_parameters=model_parameters,
+            metadata={
+                "task_id": self.task_id or "",
+                "node": node,
+                "attempt": attempt,
+                "provider": self.resolved.provider,
+                "prompt_name": pname,
+                "prompt_version": pver,
+            },
+            version=pver,
+        )
 
     # ------------------------------------------------------------------ helpers
     def _event(self, node: str, payload: dict[str, Any], duration_ms: float | None = None) -> None:
@@ -152,13 +208,16 @@ class LLMClient:
         context: dict[str, Any],
         *,
         num_predict: int | None = None,
+        prompt_name: str | None = None,
     ) -> LLMResult:
         mode = self.resolved.provider
         if mode == "stub":
             return self._structured_stub(node, schema_cls, context)
         if mode == "ollama":
-            return self._structured_ollama(node, schema_cls, system_prompt, context, num_predict=num_predict)
-        return self._structured_openai(node, schema_cls, system_prompt, context)
+            return self._structured_ollama(
+                node, schema_cls, system_prompt, context, num_predict=num_predict, prompt_name=prompt_name
+            )
+        return self._structured_openai(node, schema_cls, system_prompt, context, prompt_name=prompt_name)
 
     # ------------------------------------------------------------------- stub
     def _structured_stub(self, node: str, schema_cls: type[T], context: dict[str, Any]) -> LLMResult:
@@ -220,6 +279,7 @@ class LLMClient:
         context: dict[str, Any],
         *,
         num_predict: int | None = None,
+        prompt_name: str | None = None,
     ) -> LLMResult:
         if not self.resolved.base_url or not self.resolved.model:
             raise LLMConfigurationError("OLLAMA_BASE_URL / OLLAMA_MODEL 未配置")
@@ -236,70 +296,83 @@ class LLMClient:
         total_latency = 0.0
         for attempt in range(1, attempts + 1):
             started = time.perf_counter()
-            try:
-                raw, tokens_in, tokens_out, _elapsed = self._ollama_generate(prompt, num_predict=num_predict)
-            except Exception as exc:  # noqa: BLE001 - network or runtime failure, retry once
-                total_latency += (time.perf_counter() - started) * 1000
-                last_error = str(exc)
-                payload = {
-                    "mode": "ollama", "model": self.resolved.model, "attempt": attempt,
-                    "ok": False, "error": last_error[:300], "tokens_in": 0, "tokens_out": 0,
-                }
-                self._event(node, payload, duration_ms=round((time.perf_counter() - started) * 1000, 1))
-                if attempt >= attempts:
-                    raise LLMError(f"Ollama call failed after {attempts} attempts: {last_error}") from exc
+            call_failed = False
+            with self._generation(node, attempt, input={"prompt": prompt}, prompt_name=prompt_name) as gen:
+                try:
+                    raw, tokens_in, tokens_out, _elapsed = self._ollama_generate(prompt, num_predict=num_predict)
+                except Exception as exc:  # noqa: BLE001 - network or runtime failure, retry once
+                    elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
+                    total_latency += elapsed_ms
+                    last_error = str(exc)
+                    gen.update(level="ERROR", status_message=last_error[:500], metadata={"duration_ms": elapsed_ms})
+                    payload = {
+                        "mode": "ollama", "model": self.resolved.model, "attempt": attempt,
+                        "ok": False, "error": last_error[:300], "tokens_in": 0, "tokens_out": 0,
+                    }
+                    self._event(node, payload, duration_ms=elapsed_ms)
+                    if attempt >= attempts:
+                        raise LLMError(f"Ollama call failed after {attempts} attempts: {last_error}") from exc
+                    call_failed = True
+                if not call_failed:
+                    total_in += tokens_in
+                    total_out += tokens_out
+                    self._add_tokens(tokens_in, tokens_out)
+                    self._save_raw(node, attempt, raw)
+                    last_raw = raw
+                    gen.update(
+                        output=raw,
+                        usage_details={"prompt_tokens": tokens_in, "completion_tokens": tokens_out},
+                    )
+                    try:
+                        parsed = _extract_json(raw)
+                        data = schema_cls.model_validate(parsed)
+                    except (json.JSONDecodeError, ValidationError, ValueError) as exc:
+                        if isinstance(exc, ValidationError):
+                            error_text = json.dumps(
+                                [{"loc": list(e.get("loc", [])), "msg": e.get("msg", "")} for e in exc.errors()][:6],
+                                ensure_ascii=False,
+                            )
+                        else:
+                            error_text = str(exc)[:500]
+                        last_error = error_text
+                        gen.update(level="WARNING", status_message=f"invalid structured output: {error_text[:400]}")
+                        payload = {
+                            "mode": "ollama", "model": self.resolved.model, "attempt": attempt,
+                            "ok": False, "error": error_text[:500], "tokens_in": tokens_in, "tokens_out": tokens_out,
+                            "latency_ms": _elapsed,
+                        }
+                        self._event(node, payload, duration_ms=_elapsed)
+                        total_latency += _elapsed
+                        if attempt < attempts:
+                            # Re-send the same bounded input plus a short repair note (never append the
+                            # long previous output: with a small local context it would crowd out space).
+                            prompt = (
+                                f"{base_prompt}\n\n"
+                                f"REPAIR: previous output was invalid ({error_text[:220]}). "
+                                "Return ONE complete, syntactically valid, compact JSON object only. "
+                                "Keep every string short; close all braces/brackets."
+                            )
+                    else:
+                        gen.update(level="DEFAULT")
+                        payload = {
+                            "mode": "ollama", "model": self.resolved.model, "attempt": attempt, "ok": True,
+                            "tokens_in": tokens_in, "tokens_out": tokens_out, "latency_ms": _elapsed,
+                            "total_duration_ms": round(total_latency + _elapsed, 1),
+                        }
+                        self._event(node, payload, duration_ms=_elapsed)
+                        return LLMResult(
+                            data=data,
+                            attempts=attempt,
+                            prompt_tokens=total_in,
+                            completion_tokens=total_out,
+                            mode="ollama",
+                            model=self.resolved.model,
+                            latency_ms=round(total_latency + _elapsed, 1),
+                            raw=last_raw,
+                        )
+            if call_failed:
                 time.sleep(0.5)
                 continue
-            total_in += tokens_in
-            total_out += tokens_out
-            self._add_tokens(tokens_in, tokens_out)
-            self._save_raw(node, attempt, raw)
-            last_raw = raw
-            try:
-                parsed = _extract_json(raw)
-                data = schema_cls.model_validate(parsed)
-            except (json.JSONDecodeError, ValidationError, ValueError) as exc:
-                if isinstance(exc, ValidationError):
-                    error_text = json.dumps(
-                        [{"loc": list(e.get("loc", [])), "msg": e.get("msg", "")} for e in exc.errors()][:6],
-                        ensure_ascii=False,
-                    )
-                else:
-                    error_text = str(exc)[:500]
-                last_error = error_text
-                payload = {
-                    "mode": "ollama", "model": self.resolved.model, "attempt": attempt,
-                    "ok": False, "error": error_text[:500], "tokens_in": tokens_in, "tokens_out": tokens_out,
-                    "latency_ms": _elapsed,
-                }
-                self._event(node, payload, duration_ms=_elapsed)
-                total_latency += _elapsed
-                if attempt < attempts:
-                    # Re-send the same bounded input plus a short repair note (never append the
-                    # long previous output: with a small local context it would crowd out space).
-                    prompt = (
-                        f"{base_prompt}\n\n"
-                        f"REPAIR: previous output was invalid ({error_text[:220]}). "
-                        "Return ONE complete, syntactically valid, compact JSON object only. "
-                        "Keep every string short; close all braces/brackets."
-                    )
-                continue
-            payload = {
-                "mode": "ollama", "model": self.resolved.model, "attempt": attempt, "ok": True,
-                "tokens_in": tokens_in, "tokens_out": tokens_out, "latency_ms": _elapsed,
-                "total_duration_ms": round(total_latency + _elapsed, 1),
-            }
-            self._event(node, payload, duration_ms=_elapsed)
-            return LLMResult(
-                data=data,
-                attempts=attempt,
-                prompt_tokens=total_in,
-                completion_tokens=total_out,
-                mode="ollama",
-                model=self.resolved.model,
-                latency_ms=round(total_latency + _elapsed, 1),
-                raw=last_raw,
-            )
         raise StructuredOutputError(
             f"ollama structured output failed after {attempts} attempts: {last_error}",
             raw=last_raw,
@@ -328,6 +401,8 @@ class LLMClient:
         schema_cls: type[T],
         system_prompt: str,
         context: dict[str, Any],
+        *,
+        prompt_name: str | None = None,
     ) -> LLMResult:
         client = self._get_openai()
         messages: list[dict[str, str]] = [
@@ -350,56 +425,70 @@ class LLMClient:
             return response, round((time.perf_counter() - started) * 1000, 1)
 
         for attempt in range(1, max_attempts + 1):
-            response, latency_ms = _complete(messages)
-            raw = response.choices[0].message.content or ""
-            usage = getattr(response, "usage", None)
-            p_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
-            c_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
-            total_in += p_tokens
-            total_out += c_tokens
-            self._add_tokens(p_tokens, c_tokens)
-            self._save_raw(node, attempt, raw)
-            last_raw = raw
-            try:
-                parsed = _extract_json(raw)
-                data = schema_cls.model_validate(parsed)
-            except (json.JSONDecodeError, ValidationError, ValueError) as exc:
-                if isinstance(exc, ValidationError):
-                    error_text = json.dumps(
-                        [{"loc": list(e.get("loc", [])), "msg": e.get("msg", "")} for e in exc.errors()][:6],
-                        ensure_ascii=False,
+            with self._generation(
+                node, attempt, input={"messages": messages}, prompt_name=prompt_name
+            ) as gen:
+                try:
+                    response, latency_ms = _complete(messages)
+                except Exception as exc:  # noqa: BLE001 - record and re-raise provider error
+                    gen.update(level="ERROR", status_message=f"{type(exc).__name__}: {exc}"[:500])
+                    raise
+                raw = response.choices[0].message.content or ""
+                usage = getattr(response, "usage", None)
+                p_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
+                c_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
+                total_in += p_tokens
+                total_out += c_tokens
+                self._add_tokens(p_tokens, c_tokens)
+                self._save_raw(node, attempt, raw)
+                last_raw = raw
+                gen.update(
+                    output=raw,
+                    usage_details={"prompt_tokens": p_tokens, "completion_tokens": c_tokens},
+                    metadata={"duration_ms": latency_ms},
+                )
+                try:
+                    parsed = _extract_json(raw)
+                    data = schema_cls.model_validate(parsed)
+                except (json.JSONDecodeError, ValidationError, ValueError) as exc:
+                    if isinstance(exc, ValidationError):
+                        error_text = json.dumps(
+                            [{"loc": list(e.get("loc", [])), "msg": e.get("msg", "")} for e in exc.errors()][:6],
+                            ensure_ascii=False,
+                        )
+                    else:
+                        error_text = str(exc)[:500]
+                    last_error = error_text
+                    gen.update(level="WARNING", status_message=f"invalid structured output: {error_text[:400]}")
+                    self._event(
+                        node,
+                        {"mode": "openai", "model": self.resolved.model, "attempt": attempt, "ok": False,
+                         "error": error_text[:400], "tokens_in": p_tokens, "tokens_out": c_tokens, "latency_ms": latency_ms},
+                        duration_ms=latency_ms,
                     )
-                else:
-                    error_text = str(exc)[:500]
-                last_error = error_text
+                    messages = [
+                        *messages,
+                        {"role": "assistant", "content": raw},
+                        {"role": "user", "content": f"你的输出未通过 JSON/Schema 校验：{error_text}。请返回修复后的完整 JSON，只输出 JSON。"},
+                    ]
+                    continue
+                gen.update(level="DEFAULT")
                 self._event(
                     node,
-                    {"mode": "openai", "model": self.resolved.model, "attempt": attempt, "ok": False,
-                     "error": error_text[:400], "tokens_in": p_tokens, "tokens_out": c_tokens, "latency_ms": latency_ms},
+                    {"mode": "openai", "model": self.resolved.model, "attempt": attempt, "ok": True,
+                     "tokens_in": p_tokens, "tokens_out": c_tokens, "latency_ms": latency_ms},
                     duration_ms=latency_ms,
                 )
-                messages = [
-                    *messages,
-                    {"role": "assistant", "content": raw},
-                    {"role": "user", "content": f"你的输出未通过 JSON/Schema 校验：{error_text}。请返回修复后的完整 JSON，只输出 JSON。"},
-                ]
-                continue
-            self._event(
-                node,
-                {"mode": "openai", "model": self.resolved.model, "attempt": attempt, "ok": True,
-                 "tokens_in": p_tokens, "tokens_out": c_tokens, "latency_ms": latency_ms},
-                duration_ms=latency_ms,
-            )
-            return LLMResult(
-                data=data,
-                attempts=attempt,
-                prompt_tokens=total_in,
-                completion_tokens=total_out,
-                mode="openai",
-                model=self.resolved.model,
-                latency_ms=latency_ms,
-                raw=last_raw,
-            )
+                return LLMResult(
+                    data=data,
+                    attempts=attempt,
+                    prompt_tokens=total_in,
+                    completion_tokens=total_out,
+                    mode="openai",
+                    model=self.resolved.model,
+                    latency_ms=latency_ms,
+                    raw=last_raw,
+                )
         raise StructuredOutputError(
             f"structured output failed after {max_attempts} attempts: {last_error}",
             raw=last_raw,

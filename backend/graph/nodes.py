@@ -30,6 +30,7 @@ from backend.database.models import (
 from backend.database.session import session_scope
 from backend.executor.runner import run_suite
 from backend.graph.state import TestState
+from backend.observability import tracing
 from backend.rag.ingest import ensure_kb_indexed
 from backend.rag.retriever import Retriever
 from backend.reporting.generator import generate_report
@@ -65,26 +66,65 @@ def _summary_of(result: dict[str, Any]) -> str:
     return ", ".join(parts) or "done"
 
 
+def _trace_input(state: TestState) -> dict[str, Any]:
+    """Small, privacy-conscious node input for tracing (never the full requirement text)."""
+    keys = (
+        "title",
+        "target_key",
+        "model_override",
+        "auto_approve",
+        "repair_count",
+        "review_repair_count",
+        "approved_case_ids",
+    )
+    summary: dict[str, Any] = {key: state.get(key) for key in keys if state.get(key) not in (None, "", [])}
+    if state.get("requirement_text"):
+        summary["requirement_chars"] = len(str(state.get("requirement_text") or ""))
+    if state.get("execution_results"):
+        summary["execution_round"] = len(state.get("execution_results") or [])
+    return summary
+
+
 def traced(node_name: str) -> Callable:
     def decorator(func: Callable[[TestState], dict[str, Any]]) -> Callable[[TestState], dict[str, Any]]:
         @functools.wraps(func)
         def wrapper(state: TestState) -> dict[str, Any]:
             task_id = state["task_id"]
+            settings = get_settings()
+            tracer = tracing.get_tracer(settings)
             started = time.perf_counter()
             update_task(task_id, current_node=node_name, status="running")
             log_event(task_id, node_name, "node_start")
-            try:
-                result = func(state) or {}
-                if not isinstance(result, dict):
-                    result = {}
-            except Exception as exc:  # noqa: BLE001
+            with tracer.node_context(
+                node_name,
+                input=_trace_input(state),
+                metadata={"task_id": task_id, "app_version": settings.app_version},
+            ) as span:
+                try:
+                    result = func(state) or {}
+                    if not isinstance(result, dict):
+                        result = {}
+                except Exception as exc:  # noqa: BLE001
+                    duration = round((time.perf_counter() - started) * 1000, 1)
+                    message = f"{type(exc).__name__}: {exc}"
+                    span.update(
+                        level="ERROR",
+                        status_message=message[:500],
+                        output={"status": "error", "error": message[:1200]},
+                        metadata={"duration_ms": duration},
+                    )
+                    log_event(task_id, node_name, "error", {"error": message[:1200]}, duration)
+                    return {"error": message[:2000]}
                 duration = round((time.perf_counter() - started) * 1000, 1)
-                message = f"{type(exc).__name__}: {exc}"
-                log_event(task_id, node_name, "error", {"error": message[:1200]}, duration)
-                return {"error": message[:2000]}
-            duration = round((time.perf_counter() - started) * 1000, 1)
-            log_event(task_id, node_name, "node_end", {"summary": _summary_of(result)[:500]}, duration)
-            return result
+                summary = _summary_of(result)[:500]
+                span.update(
+                    output={"summary": summary, "status": "error" if result.get("error") else "ok", "error": result.get("error")},
+                    level="ERROR" if result.get("error") else "DEFAULT",
+                    status_message=str(result.get("error"))[:500] if result.get("error") else None,
+                    metadata={"duration_ms": duration},
+                )
+                log_event(task_id, node_name, "node_end", {"summary": summary}, duration)
+                return result
 
         return wrapper
 

@@ -12,6 +12,7 @@ from backend.config import get_settings
 from backend.database.models import Task
 from backend.database.session import session_scope
 from backend.graph.runner import approve_task, run_task
+from backend.observability import get_tracer
 from backend.schemas.task import ApproveRequest, TaskCreate
 from backend.services.analytics import get_task_graph
 from backend.services.events import log_event, update_task
@@ -104,6 +105,30 @@ def task_graph_endpoint(task_id: str) -> dict:
         return get_task_graph(task_id, get_settings())
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/{task_id}/trace")
+def task_trace_endpoint(task_id: str) -> dict:
+    """Resolve the Langfuse Trace for a task (task_id <-> trace_id correlation)."""
+    task = _ensure_task_exists(task_id)
+    settings = get_settings()
+    tracer = get_tracer(settings)
+    trace_id = task.get("trace_id")
+    if not trace_id and tracer.enabled:
+        trace_id = tracer.trace_id_for(task_id)
+        update_task(task_id, trace_id=trace_id)
+    trace_url = task.get("trace_url")
+    if tracer.enabled and trace_id and not trace_url:
+        trace_url = tracer.trace_url(trace_id)
+        if trace_url:
+            update_task(task_id, trace_url=trace_url)
+    return {
+        "task_id": task_id,
+        "provider": "langfuse",
+        "enabled": bool(tracer.enabled),
+        "trace_id": trace_id,
+        "trace_url": trace_url,
+    }
 
 
 @router.get("/{task_id}/cases")

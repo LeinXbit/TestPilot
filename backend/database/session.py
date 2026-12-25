@@ -61,6 +61,8 @@ def _ensure_sqlite_columns(engine: Engine) -> None:
             "model_name": "VARCHAR(120)",
             "target_id": "VARCHAR(36)",
             "model_override": "VARCHAR(160)",
+            "trace_id": "VARCHAR(64)",
+            "trace_url": "VARCHAR(1000)",
         },
         "test_cases": {
             "review_json": "JSON DEFAULT '{}'",

@@ -116,6 +116,7 @@ const api = {
   cases: (id) => request(`/api/tasks/${id}/cases`),
   results: (id) => request(`/api/tasks/${id}/results`),
   approve: (id, approved_case_ids, approve_all) => request(`/api/tasks/${id}/approve`, { method: 'POST', body: JSON.stringify({ approved_case_ids, approve_all }) }),
+  trace: (id) => request(`/api/tasks/${id}/trace`),
   report: (id) => request(`/api/tasks/${id}/report?format=json`),
 }
 
@@ -610,10 +611,12 @@ function renderOrchestrations() {
             <span>run ${esc(shortId(task.id))}</span><span>target ${esc(task.target_name || task.target_key)}</span><span>model ${esc(task.model_name || '—')}</span>
             <span>${stats.cases_approved ?? 0} cases approved</span><span>${stats.passed ?? 0} passed · ${stats.failed ?? 0} failed</span>
             <span>${((task.token_in || 0) + (task.token_out || 0)).toLocaleString()} tokens</span>
+            ${task.trace_id ? `<span title="Langfuse Trace ID">trace ${esc(shortId(task.trace_id))}</span>` : ''}
           </div>
         </div>
         <div class="run-actions">
           ${status === 'waiting_review' ? `<button class="btn btn-primary" id="orch-approve">${ic('check', 14)} Approve all cases</button>` : ''}
+          ${task.trace_id ? `<button class="btn btn-ghost" id="orch-trace" data-url="${esc(task.trace_url || '')}">${ic('chart', 14)} ${task.trace_url ? 'Open Langfuse trace' : 'Resolve trace link'}</button>` : ''}
           ${task.report_path ? `<a class="btn btn-ghost" href="/api/tasks/${esc(task.id)}/report?format=html" target="_blank" rel="noreferrer">${ic('file', 14)} Open report</a>` : ''}
           <span class="live-pill ${live ? 'on' : ''}"><span class="pulse"></span> ${live ? 'live' : 'idle'}</span>
         </div>
@@ -675,6 +678,19 @@ function renderOrchestrations() {
   document.getElementById('orch-approve')?.addEventListener('click', async (e) => {
     e.preventDefault()
     try { await api.approve(state.taskId, null, true); await loadOrchGraph(); renderOrchestrations() } catch (err) { alert(err.message) }
+  })
+  document.getElementById('orch-trace')?.addEventListener('click', async (e) => {
+    e.preventDefault()
+    let url = e.currentTarget.dataset.url
+    try {
+      if (!url) {
+        const info = await api.trace(state.taskId)
+        url = info?.trace_url || ''
+        if (state.graph?.task) state.graph.task.trace_url = url
+      }
+      if (url) window.open(url, '_blank', 'noopener,noreferrer')
+      else alert('Langfuse is not connected for this task. Set LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY and LANGFUSE_HOST, then rerun.')
+    } catch (err) { alert(err.message) }
   })
   $$('[data-task]').forEach((btn) => btn.addEventListener('click', async () => {
     state.taskId = btn.dataset.task

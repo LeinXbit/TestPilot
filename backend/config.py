@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "TestPilot"
-    app_version: str = "0.4.0"
+    app_version: str = "0.5.0"
 
     # ollama = native local Ollama runtime (default); openai = OpenAI-compatible API;
     # stub / offline = deterministic test double used only by unit tests.
@@ -51,6 +51,19 @@ class Settings(BaseSettings):
     embedding_base_url: str = "https://api.siliconflow.cn/v1"
     embedding_api_key: str = ""
     embedding_model: str = "BAAI/bge-m3"
+
+    # Optional Langfuse observability (task -> Trace, LangGraph node -> Span, LLM call -> Generation).
+    # Tracing is disabled automatically when public/secret keys are blank; the core workflow never depends on it.
+    langfuse_enabled: bool = True
+    langfuse_public_key: str = ""
+    langfuse_secret_key: str = ""
+    langfuse_host: str = "http://127.0.0.1:3000"
+    langfuse_environment: str = "development"
+    langfuse_release: str = ""
+    langfuse_sample_rate: float = 1.0
+    langfuse_timeout_s: int = 5
+    langfuse_flush_at: int = 20
+    langfuse_flush_interval: float = 2.0
 
     # local = vectors stored in SQLite; qdrant = optional Docker middleware (see docker-compose.yml)
     vector_backend: Literal["local", "qdrant"] = "local"
@@ -122,6 +135,21 @@ class Settings(BaseSettings):
         if self.embedding_provider == "local":
             return True
         return bool(self.embedding_api_key.strip())
+
+    @property
+    def langfuse_configured(self) -> bool:
+        if not self.langfuse_enabled:
+            return False
+        public = self.langfuse_public_key.strip()
+        secret = self.langfuse_secret_key.strip()
+        if not public or not secret:
+            return False
+        placeholder_tokens = {"pk-lf-xxx", "sk-lf-xxx", "your-public-key", "your-secret-key"}
+        return public.lower() not in placeholder_tokens and secret.lower() not in placeholder_tokens
+
+    @property
+    def langfuse_effective_release(self) -> str:
+        return self.langfuse_release.strip() or f"testpilot@{self.app_version}"
 
     @property
     def model_name(self) -> str:

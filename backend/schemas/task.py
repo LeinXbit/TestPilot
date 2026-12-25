@@ -44,6 +44,7 @@ class TaskListItem(BaseModel):
     target_id: str | None = None
     target_name: str = ""
     model_name: str = ""
+    trace_id: str | None = None
     created_at: str
     updated_at: str
 
@@ -62,6 +63,9 @@ class TaskDetail(TaskListItem):
     report_path: str | None = None
     token_in: int = 0
     token_out: int = 0
+    trace_id: str | None = None
+    trace_url: str | None = None
+    trace_provider: str = "langfuse"
     stats: dict[str, Any] = Field(default_factory=dict)
     finished_at: str | None = None
     recent_events: list[dict[str, Any]] = Field(default_factory=list)
