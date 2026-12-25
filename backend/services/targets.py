@@ -55,13 +55,12 @@ def serialize_target(row: TestTarget) -> dict[str, Any]:
 
 
 def _validate_base_url(base_url: str, settings: Settings) -> str:
+    # The local control plane may register any http/https target the operator owns.
+    # The host allowlist is enforced separately for external MCP base_url overrides.
     value = (base_url or "").strip().rstrip("/")
     parsed = urlparse(value)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise ValueError("base_url 必须是合法的 http/https 地址")
-    host = parsed.hostname.lower()
-    if host not in settings.allowed_hosts and not value:
-        raise ValueError(f"目标主机 {host} 未被授权")
     return value
 
 
@@ -209,7 +208,9 @@ def is_host_allowed(target_base_url: str, settings: Settings, target_key: str | 
     if parsed.scheme not in {"http", "https"}:
         return False
     host = (parsed.hostname or "").lower()
-    if host in settings.allowed_hosts:
+    from backend.services.system_config import effective_allowed_hosts
+
+    if host in effective_allowed_hosts(settings):
         return True
     if target_key and target_key.startswith("tgt:"):
         raw = get_target(target_key.split(":", 1)[1], settings, raw=True)

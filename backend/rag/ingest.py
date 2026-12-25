@@ -31,10 +31,11 @@ def ingest_knowledge(
     if not knowledge_dir.exists():
         return stats
 
-    for path in sorted(knowledge_dir.glob("*.md")):
+    for path in sorted(knowledge_dir.rglob("*.md")):
+        rel_name = path.relative_to(knowledge_dir).as_posix()
         content = path.read_text(encoding="utf-8")
         digest = _sha256(content)
-        existing = session.scalar(select(KbDocument).where(KbDocument.name == path.name))
+        existing = session.scalar(select(KbDocument).where(KbDocument.name == rel_name))
 
         if existing and existing.sha256 == digest and not force:
             existing_chunks = session.scalars(select(KbChunk).where(KbChunk.doc_id == existing.id)).all()
@@ -55,7 +56,7 @@ def ingest_knowledge(
             session.delete(existing)
             session.flush()
 
-        document = KbDocument(name=path.name, source_path=str(path), sha256=digest)
+        document = KbDocument(name=rel_name, source_path=str(path), sha256=digest)
         session.add(document)
         session.flush()
 
@@ -64,6 +65,7 @@ def ingest_knowledge(
         if embedding_client.enabled and drafts:
             vectors = embedding_client.embed([f"{d.heading}\n{d.content}" for d in drafts])
 
+        chunk_prefix = rel_name[:-3].replace("/", "-") if rel_name.endswith(".md") else rel_name.replace("/", "-")
         for index, draft in enumerate(drafts):
             embedding_blob = None
             dim = None
@@ -74,7 +76,7 @@ def ingest_knowledge(
             session.add(
                 KbChunk(
                     doc_id=document.id,
-                    chunk_key=f"{path.stem}#chunk-{index}",
+                    chunk_key=f"{chunk_prefix}#chunk-{index}",
                     chunk_index=index,
                     heading=draft.heading,
                     content=draft.content,

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -25,7 +26,7 @@ from backend.executor.assertions import evaluate_assertions  # noqa: F401 - re-e
 from backend.rag.embedding import EmbeddingClient
 from backend.services.tasks import _stats, serialize_task
 from backend.targets import get_adapter, list_adapters
-from backend.llm import describe_models
+from backend.llm import ModelRegistry, describe_models
 from backend.services.targets import list_targets
 
 AGENT_CATALOG: list[dict[str, Any]] = [
@@ -187,16 +188,17 @@ def get_overview(settings: Settings | None = None) -> dict[str, Any]:
             if duration_ms:
                 total_duration_ms += duration_ms
             try:
-                target_name = get_adapter(getattr(task, "target_key", None) or "mock_shop").name
+                target_key = getattr(task, "target_key", None) or ""
+                target_name = get_adapter(target_key).name if target_key else "未指定目标"
             except Exception:  # noqa: BLE001
-                target_name = getattr(task, "target_key", None) or "mock_shop"
+                target_name = getattr(task, "target_key", None) or "未指定目标"
             recent_runs.append(
                 {
                     "id": task.id,
                     "title": task.title,
                     "status": task.status,
                     "current_node": task.current_node,
-                    "target_key": getattr(task, "target_key", None) or "mock_shop",
+                    "target_key": getattr(task, "target_key", None) or "",
                     "target_name": target_name,
                     "model_name": getattr(task, "model_name", None) or settings.model_name,
                     "created_at": _iso(created),
@@ -240,6 +242,8 @@ def get_overview(settings: Settings | None = None) -> dict[str, Any]:
         kb_docs = session.scalar(select(func.count()).select_from(KbDocument)) or 0
         kb_chunks = session.scalar(select(func.count()).select_from(KbChunk)) or 0
 
+    default_model = ModelRegistry(settings).resolve("default")
+    default_public = default_model.public()
     return {
         "generated_at": _iso(datetime.now(timezone.utc)),
         "kpis": {
@@ -273,8 +277,9 @@ def get_overview(settings: Settings | None = None) -> dict[str, Any]:
         "agent_stats": agent_stats,
         "runtime": {
             "llm_mode": settings.llm_mode,
-            "llm_provider": settings.effective_llm_mode,
-            "model": settings.model_name,
+            "llm_provider": default_model.provider,
+            "model": default_model.model,
+            "llm_configured": bool(default_public.get("configured")),
             "observed_modes": modes,
             "embedding_provider": settings.embedding_provider,
             "embedding_dim": settings.embedding_dim,
@@ -412,7 +417,10 @@ def get_knowledge_overview(settings: Settings | None = None) -> dict[str, Any]:
             {
                 "id": d.id,
                 "name": d.name,
-                "source_path": d.source_path,
+                "title": Path(d.name).name.removesuffix(".md") if str(d.name).startswith("custom/") else Path(d.name).stem,
+                "source": d.name,
+                "origin": "custom" if str(d.name).startswith("custom/") else "bundled",
+                "editable": str(d.name).startswith("custom/"),
                 "chars": len(d.content or "") if hasattr(d, "content") else None,
                 "chunks": chunk_count_by_doc.get(d.id, 0),
                 "sha256": (d.sha256 or "")[:12],
@@ -470,62 +478,106 @@ def _probe(url: str, timeout: float = 2.0) -> tuple[bool, Any]:
 
 def get_system_status(settings: Settings | None = None) -> dict[str, Any]:
     settings = settings or get_settings()
-    ollama_info: dict[str, Any] = {"url": settings.ollama_base_url, "model": settings.ollama_model, "reachable": False, "models": [], "model_available": False}
-    try:
-        response = httpx.get(f"{settings.ollama_base_url.rstrip('/')}/api/tags", timeout=2.0)
-        if response.status_code == 200:
-            models = [str(m.get("name")) for m in (response.json().get("models") or [])]
-            ollama_info.update(
-                {
-                    "reachable": True,
-                    "models": models,
-                    "model_available": settings.ollama_model in models or f"{settings.ollama_model}:latest" in models or any(m == settings.ollama_model for m in models),
-                }
-            )
-    except Exception as exc:  # noqa: BLE001
-        ollama_info["error"] = str(exc)[:200]
+    from backend.services.system_config import effective_allowed_hosts
+    from backend.services.targets import list_targets as configured_targets_list
 
+    registry = ModelRegistry(settings)
+    default_model = registry.resolve("default")
+    model_public = default_model.public()
+    active_provider = default_model.provider
+    ollama_info: dict[str, Any] = {
+        "url": default_model.base_url if active_provider == "ollama" else settings.ollama_base_url,
+        "model": default_model.model if active_provider == "ollama" else settings.ollama_model,
+        "reachable": None,
+        "models": [],
+        "model_available": None,
+        "enabled": active_provider == "ollama",
+        "optional": active_provider != "ollama",
+        "detail": "",
+    }
+    if active_provider == "ollama":
+        try:
+            response = httpx.get(f"{ollama_info['url'].rstrip('/')}/api/tags", timeout=2.0)
+            if response.status_code == 200:
+                models = [str(m.get("name")) for m in (response.json().get("models") or [])]
+                ollama_info.update(
+                    {
+                        "reachable": True,
+                        "models": models,
+                        "model_available": any(
+                            m == ollama_info["model"]
+                            or m == f"{ollama_info['model']}:latest"
+                            or m.removesuffix(":latest") == str(ollama_info["model"]).removesuffix(":latest")
+                            for m in models
+                        ),
+                        "detail": "当前启用的 Provider",
+                    }
+                )
+            else:
+                ollama_info.update(reachable=False, model_available=False, detail=f"HTTP {response.status_code}")
+        except Exception as exc:  # noqa: BLE001
+            ollama_info.update(reachable=False, model_available=False, error=str(exc)[:200], detail="连接失败")
+    else:
+        ollama_info["detail"] = "未启用，作为可选 Provider 保留"
+
+    # Health only probes explicitly configured targets; builtin adapters are optional fixtures.
     target_checks = []
-    for adapter in (get_adapter("gin_vue_admin", settings), get_adapter("mock_shop", settings)):
-        ok, detail = _probe(f"{adapter.default_base_url.rstrip('/')}/health")
+    for target in configured_targets_list(settings):
+        ok, detail = _probe(str(target.get("base_url") or ""), timeout=2.0) if target.get("authorized") else (False, "目标尚未授权")
         target_checks.append(
             {
-                "key": adapter.key,
-                "name": adapter.name,
-                "base_url": adapter.default_base_url,
+                "key": target.get("adapter_key") or f"tgt:{target.get('id')}",
+                "id": target.get("id"),
+                "name": target.get("name") or "",
+                "base_url": target.get("base_url") or "",
+                "authorized": bool(target.get("authorized")),
                 "reachable": ok,
                 "detail": str(detail)[:160],
             }
         )
 
     middleware = []
-    qdrant_ok, qdrant_detail = _probe(f"{settings.qdrant_url.rstrip('/')}/readyz", timeout=1.5)
-    middleware.append({"name": "Qdrant (optional vector store)", "url": settings.qdrant_url, "reachable": qdrant_ok, "detail": str(qdrant_detail)[:160], "enabled": settings.vector_backend == "qdrant"})
+    qdrant_enabled = settings.vector_backend == "qdrant"
+    if qdrant_enabled:
+        qdrant_ok, qdrant_detail = _probe(f"{settings.qdrant_url.rstrip('/')}/readyz", timeout=1.5)
+    else:
+        qdrant_ok, qdrant_detail = False, "可选依赖，未启用"
+    middleware.append({"name": "Qdrant（可选向量库）", "url": settings.qdrant_url, "reachable": qdrant_ok, "detail": str(qdrant_detail)[:160], "enabled": qdrant_enabled})
     redis_url = settings.redis_url
-    middleware.append({"name": "Redis (optional cache/event bus)", "url": redis_url, "reachable": False, "detail": "docker compose service on port 6380", "enabled": False})
+    middleware.append({"name": "Redis（可选缓存/事件总线）", "url": redis_url, "reachable": False, "detail": "可选依赖，未启用", "enabled": False})
 
     with session_scope() as session:
         kb_docs = session.scalar(select(func.count()).select_from(KbDocument)) or 0
         kb_chunks = session.scalar(select(func.count()).select_from(KbChunk)) or 0
         embedded = session.scalar(select(func.count()).select_from(KbChunk).where(KbChunk.embedding.is_not(None))) or 0
 
+    fallback_note = ""
+    if settings.effective_llm_mode == "stub":
+        fallback_note = "当前离线桩仅用于自动化测试；真实工作流请配置 OpenAI-compatible API 或可选本地模型"
+    elif not model_public.get("configured"):
+        fallback_note = "当前默认模型尚未完成配置，请前往 Agent 运行时配置 Provider 与连接测试"
     return {
         "app": {"name": settings.app_name, "version": settings.app_version},
         "llm": {
             "mode": settings.llm_mode,
-            "provider": settings.effective_llm_mode,
-            "model": settings.model_name,
-            "configured": settings.llm_configured,
+            "provider": active_provider,
+            "model": default_model.model,
+            "configured": bool(model_public.get("configured")),
+            "profile": default_model.profile,
+            "source": default_model.source,
             "ollama": ollama_info,
-            "fallback_note": "offline/stub is only for automated tests; product default is ollama" if settings.effective_llm_mode == "stub" else "",
+            "required_ready": bool(model_public.get("configured")),
+            "fallback_note": fallback_note,
         },
         "embedding": {"provider": settings.embedding_provider, "dim": settings.embedding_dim, "configured": settings.embedding_configured},
-        "vector": {"backend": settings.vector_backend, "qdrant_url": settings.qdrant_url, "collection": settings.qdrant_collection},
+        "vector": {"backend": settings.vector_backend, "qdrant_url": settings.qdrant_url, "collection": settings.qdrant_collection, "enabled": qdrant_enabled},
         "middleware": middleware,
         "targets": target_checks,
+        "targets_configured": len(target_checks),
+        "builtin_examples": list_adapters(settings),
         "knowledge": {"documents": int(kb_docs), "chunks": int(kb_chunks), "embedded_chunks": int(embedded)},
         "guardrails": {
-            "allowed_target_hosts": sorted(settings.allowed_hosts),
+            "allowed_target_hosts": sorted(effective_allowed_hosts(settings)),
             "max_repair": settings.max_repair,
             "requirement_chunk_chars": settings.requirement_chunk_chars,
             "rag_top_k": settings.rag_top_k,
