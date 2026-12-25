@@ -32,7 +32,7 @@ class Task(Base):
     title: Mapped[str] = mapped_column(String(200))
     document_id: Mapped[int | None] = mapped_column(ForeignKey("documents.id"), nullable=True)
     requirement_text: Mapped[str] = mapped_column(Text)
-    target_key: Mapped[str] = mapped_column(String(60), default="mock_shop")
+    target_key: Mapped[str] = mapped_column(String(60), default="")
     target_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     target_base_url: Mapped[str] = mapped_column(String(500))
     model_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
@@ -149,6 +149,37 @@ class TaskEvent(Base):
     event_type: Mapped[str] = mapped_column(String(30))
     payload_json: Mapped[dict] = mapped_column(JSON, default=dict)
     duration_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class PlatformConfig(Base):
+    """Versioned, auditable control-plane configuration.
+
+    Each write creates a new immutable version and marks it active.  Rollback copies
+    an earlier payload into a new version so the audit trail stays append-only.
+    """
+
+    __tablename__ = "platform_configs"
+
+    namespace: Mapped[str] = mapped_column(String(40), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    payload_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    summary: Mapped[str] = mapped_column(String(300), default="")
+    active: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class RuntimeTestRecord(Base):
+    """Audit record for Agent Runtime protocol / model connection checks."""
+
+    __tablename__ = "runtime_test_records"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    target_name: Mapped[str] = mapped_column(String(120))
+    kind: Mapped[str] = mapped_column(String(40), default="command")
+    ok: Mapped[bool] = mapped_column(Boolean, default=False)
+    latency_ms: Mapped[float] = mapped_column(Float, default=0.0)
+    message: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 

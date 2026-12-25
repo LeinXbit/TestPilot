@@ -57,8 +57,8 @@ const title = `Web E2E · Mock Shop close loop · ${new Date().toISOString().sli
 console.log(`\n[1] Create project from Web UI · ${title}`);
 await page.goto(`${UI}#/projects`, { waitUntil: 'domcontentloaded' });
 await page.waitForSelector('main.content');
-await page.getByRole('button', { name: /New test project/ }).click();
-await page.getByRole('heading', { name: 'New Test Project', exact: true }).waitFor({ timeout: 10_000 });
+await page.getByRole('button', { name: /新建测试项目/ }).first().click();
+await page.getByRole('heading', { name: '新建测试项目', exact: true }).waitFor({ timeout: 10_000 });
 const modal = page.locator('.overlay').last();
 await modal.locator('input[type="text"]').first().fill(title);
 await modal.getByLabel('测试目标').selectOption('mock_shop');
@@ -118,15 +118,15 @@ if (task.status === 'waiting_review') {
   console.log('\n[3] Approve proposed cases through Requirements & Test Cases');
   await page.goto(`${UI}#/cases?task=${taskId}`, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('main.content');
-  const approveAll = page.getByRole('button', { name: /Approve all & execute/ }).first();
+  const approveAll = page.getByRole('button', { name: /全部批准并执行/ }).first();
   await approveAll.waitFor({ timeout: 20_000 });
   const approvalText = await page.locator('main.content').innerText();
-  assert(/Generated Test Cases|Requirement & Coverage/.test(approvalText), 'Cases page shows proposed cases before approval');
+  assert(/生成的测试用例|需求与覆盖/.test(approvalText), 'Cases page shows proposed cases before approval');
   await shot(page, 'e2e-03-cases-waiting-approval');
 
   await approveAll.click();
-  await page.getByRole('heading', { name: /Approve all proposed cases & execute/, exact: true }).waitFor({ timeout: 8_000 });
-  const confirmButton = page.locator('.overlay').last().getByRole('button', { name: /Approve all \(/ });
+  await page.getByRole('heading', { name: /批准全部待审批用例并执行/, exact: true }).waitFor({ timeout: 8_000 });
+  const confirmButton = page.locator('.overlay').last().getByRole('button', { name: /全部批准（/ });
   const [approveResponse] = await Promise.all([
     page.waitForResponse((response) => response.url().includes(`/api/tasks/${taskId}/approve`) && response.request().method() === 'POST', { timeout: 60_000 }),
     confirmButton.click(),
@@ -163,10 +163,10 @@ await page.goto(`${UI}#/defects?task=${taskId}`, { waitUntil: 'domcontentloaded'
 // Reload gives a clean document so any delayed in-app navigation from the approval mutation cannot race this check.
 await page.reload({ waitUntil: 'domcontentloaded' });
 await page.waitForSelector('main.content');
-await page.getByRole('heading', { name: 'Defects & Reports', exact: true }).waitFor({ timeout: 15_000 });
+await page.getByRole('heading', { name: '缺陷与报告', exact: true }).waitFor({ timeout: 15_000 });
 await page.waitForTimeout(1200);
 // Navigate to report tab (URL param is preserved by the page).
-const reportTab = page.getByRole('tab', { name: /Quality Report/ });
+const reportTab = page.getByRole('tab', { name: /质量报告/ });
 await reportTab.click();
 await page.waitForSelector('iframe.report-frame', { timeout: 25_000 });
 const frame = page.frameLocator('iframe.report-frame');
@@ -179,7 +179,7 @@ await page.goto(`${UI}#/runs/${taskId}`, { waitUntil: 'domcontentloaded' });
 await page.waitForSelector('main.content');
 await page.waitForTimeout(1500);
 const detailText = await page.locator('main.content').innerText();
-assert(/Run completed|COMPLETED/i.test(detailText), 'Run detail shows completed state');
+assert(/运行已完成|已完成/.test(detailText), 'Run detail shows completed state');
 await shot(page, 'e2e-07-run-detail-completed');
 
 await browser.close();

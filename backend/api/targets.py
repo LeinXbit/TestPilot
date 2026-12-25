@@ -26,7 +26,8 @@ def targets_endpoint() -> dict:
         "targets": builtin,
         "builtin": builtin,
         "configured": configured,
-        "default_target": "gin_vue_admin",
+        "default_target": None,
+        "explicit_target_required": True,
         "adapter_types": ["openapi", "http", "gin_vue_admin", "mock_shop"],
     }
 

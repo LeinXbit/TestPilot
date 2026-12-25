@@ -21,7 +21,7 @@ import {
 } from '../components/ui';
 
 export function WorkflowPage() {
-  useDocumentTitle('Agent Workflow');
+  useDocumentTitle('Agent 工作流');
   const navigate = useNavigate();
   const [taskParam, setTaskParam] = useUrlParam('task', '');
 
@@ -69,16 +69,16 @@ export function WorkflowPage() {
   return (
     <div className="page">
       <PageHeader
-        title="Agent Workflow"
+        title="Agent 工作流"
         description="查看 TestPilot 多 Agent 工作流的实时执行图、节点契约、Supervisor 决策、Agentic RAG 轮次与每阶段成本。"
         actions={
           <>
             <Button variant="secondary" icon={<RefreshCw size={14} />} onClick={() => { graphQuery.refetch(); taskQuery.refetch(); }}>
-              Refresh
+              刷新
             </Button>
             {task && (
               <Button variant="secondary" icon={<ArrowRight size={14} />} onClick={() => navigate(`/runs/${task.id}`)}>
-                Open run detail
+                打开运行详情
               </Button>
             )}
           </>
@@ -88,7 +88,7 @@ export function WorkflowPage() {
       <Panel>
         <div className="row-between">
           <div className="row" style={{ gap: 8, flex: 1 }}>
-            <span className="small dim">Run</span>
+            <span className="small dim">运行</span>
             <TaskSelector tasks={tasks} value={selectedTaskId} onChange={setTaskParam} />
             {task && (
               <>
@@ -96,14 +96,14 @@ export function WorkflowPage() {
                   {TASK_STATUS_LABEL[task.status] ?? task.status}
                 </StatusPill>
                 <span className="small dim">
-                  {task.target_name || task.target_key} · <span className="mono">{task.model_name || 'default'}</span>
+                  {task.target_name || task.target_key} · <span className="mono">{task.model_name || '默认'}</span>
                 </span>
               </>
             )}
           </div>
           {task && task.status === 'waiting_review' && (
             <Button size="sm" variant="primary" icon={<FileCheck2 size={13} />} onClick={() => navigate(`/cases?task=${task.id}`)}>
-              Review cases
+              审阅用例
             </Button>
           )}
         </div>
@@ -113,7 +113,7 @@ export function WorkflowPage() {
       {tasksQuery.isError && <ErrorState title="项目列表加载失败" error={tasksQuery.error} onRetry={() => tasksQuery.refetch()} />}
       {!tasksQuery.isLoading && tasks.length === 0 && (
         <Panel>
-          <EmptyState icon={<Activity size={20} />} title="没有可展示的工作流" description="创建并运行一个测试项目后，这里会显示 12 阶段的 Agent 编排执行图。" action={<Button variant="primary" onClick={() => navigate('/runs')}>Go to Test Runs</Button>} />
+          <EmptyState icon={<Activity size={20} />} title="没有可展示的工作流" description="创建并运行一个测试项目后，这里会显示 12 阶段的 Agent 编排执行图。" action={<Button variant="primary" onClick={() => navigate('/runs')}>前往测试运行</Button>} />
         </Panel>
       )}
 
@@ -122,11 +122,11 @@ export function WorkflowPage() {
       {graphQuery.data && <WorkflowBoard graph={graphQuery.data} />}
 
       <Panel
-        title="Agent & tool catalog"
-        subtitle={`${catalogStats.agents} agents · ${catalogStats.tools} deterministic tools / gates · runtime roles are pluggable`}
+        title="Agent 与工具目录"
+        subtitle={`${catalogStats.agents} 个 Agent · ${catalogStats.tools} 个确定性工具 / 质量门 · Runtime 角色可插拔`}
         actions={
           <Button size="sm" variant="ghost" onClick={() => navigate('/runtimes')}>
-            Runtime matrix <ArrowRight size={12} />
+            查看运行时矩阵 <ArrowRight size={12} />
           </Button>
         }
       >
@@ -140,14 +140,14 @@ export function WorkflowPage() {
                   {agent.kind === 'agent' ? <Bot size={14} style={{ color: 'var(--cyan)' }} /> : <Wrench size={14} style={{ color: 'var(--violet)' }} />}
                   <span className="runtime-role">{agent.name}</span>
                 </div>
-                <Badge tone={agent.kind === 'agent' ? 'info' : 'violet'}>{agent.kind}</Badge>
+                <Badge tone={agent.kind === 'agent' ? 'info' : 'violet'}>{agent.kind === 'agent' ? '推理 Agent' : '确定性工具'}</Badge>
               </div>
               <div className="small dim">
                 {agent.role} · <span className="mono">{agent.id}</span>
               </div>
               <p className="target-desc">{agent.responsibility}</p>
               <div className="row" style={{ gap: 4 }}>
-                <span className="small dim">in:</span>
+                <span className="small dim">输入：</span>
                 {agent.inputs.map((input) => (
                   <span className="tag" key={input}>
                     {input}
@@ -155,7 +155,7 @@ export function WorkflowPage() {
                 ))}
               </div>
               <div className="row" style={{ gap: 4 }}>
-                <span className="small dim">out:</span>
+                <span className="small dim">输出：</span>
                 {agent.outputs.map((output) => (
                   <span className="tag tone-info" key={output}>
                     {output}
@@ -168,7 +168,7 @@ export function WorkflowPage() {
       </Panel>
       {task && (
         <div className="small dim">
-          Selected project <span className="mono">{shortId(task.id)}</span>
+          当前项目 <span className="mono">{shortId(task.id)}</span>
         </div>
       )}
     </div>

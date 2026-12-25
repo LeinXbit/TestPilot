@@ -5,7 +5,7 @@ import { Button, EmptyState, PageHeader, Panel } from '../components/ui';
 export function NotFoundPage() {
   return (
     <div className="page">
-      <PageHeader title="Not found" description="该路径不存在或尚未实现" />
+      <PageHeader title="页面不存在" description="该路径不存在或尚未实现" />
       <Panel>
         <EmptyState
           icon={<Compass size={20} />}
@@ -32,7 +32,7 @@ export function RouteErrorPage() {
 
   return (
     <div className="page" style={{ padding: 24 }}>
-      <PageHeader title="Navigation error" description="路由加载失败。你可以刷新页面或返回 Dashboard。" />
+      <PageHeader title="页面加载失败" description="路由加载失败。你可以刷新页面或返回总览。" />
       <Panel>
         <EmptyState
           icon={<Compass size={20} />}

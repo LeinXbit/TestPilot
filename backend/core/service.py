@@ -284,7 +284,7 @@ def analyze_contract(
     base_url = ""
     if project_id:
         task = _require_project(project_id, settings)
-        target_key = str(task.get("target_key") or "mock_shop")
+        target_key = str(task.get("target_key") or "")
         base_url = str(task.get("target_base_url") or "")
     elif not target_key:
         raise CoreValidationError("provide project_id or target_key")

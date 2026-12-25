@@ -10,6 +10,7 @@ __pycache__/
 data/
 runs/
 reports/
+knowledge_base/custom/
 *.db
 *.db-wal
 *.db-shm

@@ -152,7 +152,8 @@ export interface TargetsResponse {
   targets: BuiltinTarget[];
   builtin: BuiltinTarget[];
   configured: ConfiguredTarget[];
-  default_target: string;
+  default_target: string | null;
+  explicit_target_required?: boolean;
   adapter_types: string[];
 }
 
@@ -461,8 +462,21 @@ export interface KnowledgeChunk {
   doc_id?: number;
 }
 
+export interface KnowledgeDocument {
+  id: number;
+  name: string;
+  title?: string;
+  source?: string;
+  source_path?: string;
+  origin?: 'custom' | 'bundled' | string;
+  editable?: boolean;
+  chars?: number | null;
+  chunks: number;
+  sha256?: string;
+}
+
 export interface KnowledgeResponse {
-  documents: Array<{ id: number; name: string; source_path?: string; chars?: number | null; chunks: number; sha256?: string }>;
+  documents: KnowledgeDocument[];
   chunks: KnowledgeChunk[];
   stats: {
     documents: number;
@@ -491,33 +505,129 @@ export interface KnowledgeSearchResponse {
   }>;
 }
 
+export interface ConfigVersion {
+  namespace?: string;
+  version: number;
+  summary: string;
+  active?: boolean;
+  created_at?: string | null;
+}
+
 export interface ModelProfile {
+  name?: string;
+  label?: string;
   type?: string;
   model?: string;
   base_url?: string;
   api_key_configured?: boolean;
+  is_default?: boolean;
+  temperature?: number;
+  timeout_s?: number;
   num_ctx?: number;
   num_predict?: number;
-  capabilities?: Record<string, unknown>;
+  keep_alive?: string;
+  capabilities?: string[] | Record<string, unknown>;
   [key: string]: unknown;
+}
+
+export interface ModelProfileInput {
+  name: string;
+  type: 'openai' | 'ollama' | 'stub';
+  label?: string;
+  model: string;
+  base_url: string;
+  api_key?: string | null;
+  temperature?: number;
+  timeout_s?: number;
+  num_ctx?: number;
+  num_predict?: number;
+  keep_alive?: string;
+}
+
+export interface ModelConnectionResult {
+  ok: boolean;
+  profile?: string;
+  provider?: string;
+  model?: string;
+  latency_ms: number;
+  detail: string;
+  model_found?: boolean | null;
+  available_models?: string[];
 }
 
 export interface RoleModel {
   provider: string;
   model: string;
   source?: string;
+  profile?: string;
   temperature?: number;
   num_ctx?: number;
-  capabilities?: Record<string, unknown>;
+  capabilities?: string[] | Record<string, unknown>;
+  configured?: boolean;
   [key: string]: unknown;
 }
 
 export interface ModelsResponse {
   default_profile: string;
-  profiles: Record<string, ModelProfile>;
+  default_ref?: string;
+  persisted?: boolean;
+  config_version?: number;
+  profiles: ModelProfile[];
   roles: Record<string, RoleModel>;
+  routing?: { default_ref: string; roles: Record<string, string> };
+  agent_role_labels?: Record<string, string>;
+  versions?: ConfigVersion[];
   agent_overrides?: Record<string, unknown>;
   override_format?: string;
+}
+
+export interface RuntimeProfile {
+  name: string;
+  kind: 'builtin' | 'command' | string;
+  description: string;
+  enabled: boolean;
+  command?: string[];
+  args?: string[];
+  timeout_s?: number;
+  env?: Record<string, string>;
+  env_keys?: string[];
+  working_dir?: string | null;
+  append_task_file?: boolean;
+}
+
+export interface RuntimeProfileInput {
+  name: string;
+  kind: 'builtin' | 'command';
+  description?: string;
+  enabled?: boolean;
+  command?: string[];
+  args?: string[];
+  timeout_s?: number;
+  env?: Record<string, string>;
+  working_dir?: string | null;
+  append_task_file?: boolean;
+}
+
+export interface RuntimeTestResult {
+  ok: boolean;
+  profile: string;
+  kind: string;
+  latency_ms: number;
+  detail: string;
+  probe?: string;
+  contract?: string;
+  details?: Record<string, unknown>;
+  record?: RuntimeTestRecord;
+}
+
+export interface RuntimeTestRecord {
+  id?: number;
+  profile: string;
+  kind?: string;
+  ok: boolean;
+  latency_ms: number;
+  message: string;
+  created_at?: string | null;
 }
 
 export interface RuntimeRole {
@@ -537,16 +647,60 @@ export interface RuntimeRole {
   working_dir_configured?: boolean;
   env_keys?: string[];
   contract?: string;
+  fallback_reason?: string | null;
   error?: string | null;
 }
 
 export interface RuntimesResponse {
   override_env: string;
   contract: string;
+  persisted?: boolean;
+  config_version?: number;
   roles: Record<string, RuntimeRole>;
+  profiles?: RuntimeProfile[];
+  bindings?: Record<string, string>;
+  fallback?: 'builtin' | 'fail' | string;
+  versions?: ConfigVersion[];
+  test_records?: RuntimeTestRecord[];
+  role_labels?: Record<string, string>;
   deterministic_components: string[];
   notes: string[];
   config_error?: string | null;
+}
+
+export interface SystemSettingsResponse {
+  allowed_target_hosts: string[];
+  env_default_hosts: string[];
+  persisted: boolean;
+  version: number;
+  versions: ConfigVersion[];
+  note?: string;
+}
+
+export interface McpConfigResponse {
+  server_name: string;
+  transport: string;
+  contract: string;
+  client_config: {
+    mcpServers: Record<string, { command: string; args: string[]; cwd: string }>;
+    clients?: Record<string, Record<string, unknown>>;
+  };
+}
+
+export interface McpDiagnosticsResponse {
+  ok: boolean;
+  transport: string;
+  server_name: string;
+  contract: string;
+  tool_count: number;
+  tools: Array<{ name: string; description: string; input_fields: string[] }>;
+  error?: string | null;
+  client_config: McpConfigResponse['client_config'];
+  python: string;
+  cwd: string;
+  safety: Record<string, boolean>;
+  checked_at: string;
+  finished_at?: string;
 }
 
 export interface ObservabilityInfo {
@@ -581,13 +735,28 @@ export interface SystemStatus {
     provider: string;
     model: string;
     configured: boolean;
-    ollama: { url: string; model: string; reachable: boolean; models: string[]; model_available: boolean; error?: string };
+    profile?: string;
+    source?: string;
+    required_ready?: boolean;
+    ollama: {
+      url: string;
+      model: string;
+      reachable: boolean | null;
+      models: string[];
+      model_available: boolean | null;
+      enabled?: boolean;
+      optional?: boolean;
+      detail?: string;
+      error?: string;
+    };
     fallback_note?: string;
   };
   embedding: { provider: string; dim: number; configured: boolean };
-  vector: { backend: string; qdrant_url?: string; collection?: string };
+  vector: { backend: string; qdrant_url?: string; collection?: string; enabled?: boolean };
   middleware: Array<{ name: string; url: string; reachable: boolean; detail?: string; enabled?: boolean }>;
-  targets: Array<{ key: string; name: string; base_url: string; reachable: boolean; detail?: string }>;
+  targets: Array<{ key: string; id?: string | null; name: string; base_url: string; authorized?: boolean; reachable: boolean; detail?: string }>;
+  targets_configured?: number;
+  builtin_examples?: unknown[];
   knowledge: { documents: number; chunks: number; embedded_chunks: number };
   guardrails: Record<string, unknown>;
   targets_catalog?: unknown[];

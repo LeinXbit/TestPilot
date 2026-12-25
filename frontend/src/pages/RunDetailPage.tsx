@@ -55,7 +55,7 @@ export function RunDetailPage() {
   const [tab, setTab] = useUrlParam('tab', 'overview');
   const [executionDetail, setExecutionDetail] = useState<Execution | null>(null);
 
-  useDocumentTitle(`Run ${shortId(runId)}`);
+  useDocumentTitle(`运行 ${shortId(runId)}`);
 
   const taskQuery = useQuery({
     queryKey: queryKeys.tasks.detail(runId),
@@ -122,11 +122,11 @@ export function RunDetailPage() {
   if (taskQuery.isError || !task) {
     return (
       <div className="page">
-        <PageHeader title="Test Run" description="无法读取该测试运行" />
-        <ErrorState title="测试运行加载失败" error={taskQuery.error ?? new Error('Task not found')} onRetry={() => taskQuery.refetch()} />
+        <PageHeader title="测试运行" description="无法读取该测试运行" />
+        <ErrorState title="测试运行加载失败" error={taskQuery.error ?? new Error('任务不存在')} onRetry={() => taskQuery.refetch()} />
         <div>
           <Button icon={<ArrowLeft size={14} />} onClick={() => navigate('/runs')}>
-            Back to Test Runs
+            返回测试运行
           </Button>
         </div>
       </div>
@@ -138,21 +138,21 @@ export function RunDetailPage() {
       return (
         <InlineNotice
           tone="warning"
-          title="Waiting for human approval"
+          title="等待人工审批"
           action={
             <Button size="sm" variant="primary" icon={<FileCheck2 size={13} />} onClick={() => navigate(`/cases?task=${task.id}`)}>
-              Review {waitingCases > 0 ? `${waitingCases} proposed cases` : 'cases'}
+              审阅 {waitingCases > 0 ? `${waitingCases} 条待审批用例` : '用例'}
             </Button>
           }
         >
-          用例设计与评审已完成，流程暂停在 Human Approval 门。前往 Requirements & Test Cases 审阅并批准后将自动继续执行。
+          用例设计与评审已完成，流程暂停在人工审批环节。前往「需求与测试用例」审阅并批准后将自动继续执行。
         </InlineNotice>
       );
     }
     if (task.status === 'running') {
       return (
-        <InlineNotice tone="info" title="Workflow running">
-          当前执行阶段：<strong>{task.current_node ? NODE_LABEL[task.current_node] ?? task.current_node : 'starting'}</strong>。页面每 1.5 秒自动刷新任务、工作流与结果，无需手动干预。
+        <InlineNotice tone="info" title="工作流运行中">
+          当前执行阶段：<strong>{task.current_node ? NODE_LABEL[task.current_node] ?? task.current_node : '启动中'}</strong>。页面每 1.5 秒自动刷新任务、工作流与结果，无需手动干预。
         </InlineNotice>
       );
     }
@@ -160,14 +160,14 @@ export function RunDetailPage() {
       return (
         <InlineNotice
           tone="danger"
-          title="Run failed"
+          title="运行失败"
           action={
             <Button size="sm" variant="secondary" icon={<RotateCw size={13} />} loading={runMutation.isPending} onClick={() => runMutation.mutate()}>
-              Retry from start
+              从头重试
             </Button>
           }
         >
-          {task.error || '任务执行失败，请在 Workflow 或 Trace & Logs 中定位失败节点。'}
+          {task.error || '任务执行失败，请在「工作流」或「Trace 与日志」中定位失败节点。'}
         </InlineNotice>
       );
     }
@@ -175,29 +175,29 @@ export function RunDetailPage() {
       return (
         <InlineNotice
           tone="success"
-          title="Run completed"
+          title="运行已完成"
           action={
             <div className="row" style={{ gap: 6 }}>
               <Button size="sm" variant="secondary" icon={<AlertTriangle size={13} />} onClick={() => navigate(`/defects?task=${task.id}&tab=defects`)}>
-                Defects ({defects.length || Number(stats.defects ?? 0)})
+                缺陷（{defects.length || Number(stats.defects ?? 0)}）
               </Button>
               <Button size="sm" variant="primary" icon={<Download size={13} />} onClick={() => navigate(`/defects?task=${task.id}&tab=report`)}>
-                Open report
+                打开报告
               </Button>
             </div>
           }
         >
-          全部阶段已完成：用例执行、缺陷归因与质量报告均已生成，可从 Defects & Reports 查看完整报告。
+          全部阶段已完成：用例执行、缺陷归因与质量报告均已生成，可前往「缺陷与报告」查看完整报告。
         </InlineNotice>
       );
     }
     return (
       <InlineNotice
         tone="neutral"
-        title="Run not started"
+        title="运行尚未启动"
         action={
           <Button size="sm" variant="primary" icon={<Play size={13} />} loading={runMutation.isPending} onClick={() => runMutation.mutate()}>
-            Start workflow
+            启动工作流
           </Button>
         }
       >
@@ -209,11 +209,11 @@ export function RunDetailPage() {
   return (
     <div className="page">
       <PageHeader
-        title="Test Run"
+        title="运行详情"
         description={
           <span className="row" style={{ gap: 6 }}>
             <Link to="/runs" onClick={(event) => { event.preventDefault(); navigate('/runs'); }}>
-              ← Test Runs
+              ← 测试运行
             </Link>
             <span className="dim">/</span>
             <span className="mono">{task.id}</span>
@@ -222,21 +222,21 @@ export function RunDetailPage() {
         actions={
           <>
             <Button variant="secondary" icon={<RefreshCw size={14} />} onClick={() => { taskQuery.refetch(); graphQuery.refetch(); resultsQuery.refetch(); }}>
-              Refresh
+              刷新
             </Button>
             {canRun(task.status) && (
               <Button variant="primary" icon={<Play size={14} />} loading={runMutation.isPending} onClick={() => runMutation.mutate()}>
-                {task.status === 'failed' ? 'Retry run' : 'Start run'}
+                {task.status === 'failed' ? '重试运行' : '启动运行'}
               </Button>
             )}
             {task.status === 'waiting_review' && (
               <Button variant="primary" icon={<FileCheck2 size={14} />} onClick={() => navigate(`/cases?task=${task.id}`)}>
-                Review cases
+                审阅用例
               </Button>
             )}
             {task.status === 'completed' && (
               <Button variant="secondary" icon={<FileText size={14} />} onClick={() => navigate(`/defects?task=${task.id}&tab=report`)}>
-                Report
+                查看报告
               </Button>
             )}
           </>
@@ -252,23 +252,23 @@ export function RunDetailPage() {
                 {TASK_STATUS_LABEL[task.status] ?? task.status}
               </StatusPill>
               <span className="mono-chip">{shortId(task.id, 12)}</span>
-              <span>target: {task.target_name || task.target_key}</span>
+              <span>测试目标：{task.target_name || task.target_key}</span>
               <span className="mono small">{task.target_base_url}</span>
-              <span>model: <span className="mono small">{task.model_name || 'default'}</span></span>
-              {task.auto_approve && <Badge tone="warning">auto-approved</Badge>}
+              <span>模型：<span className="mono small">{task.model_name || '默认'}</span></span>
+              {task.auto_approve && <Badge tone="warning">已自动批准</Badge>}
             </div>
             <div className="run-subline" style={{ marginTop: 4 }}>
-              <span>created {fmtTime(task.created_at)}</span>
-              {task.finished_at && <span>· finished {fmtTime(task.finished_at)}</span>}
-              {task.current_node && <span>· current node <span className="mono">{task.current_node}</span></span>}
+              <span>创建于 {fmtTime(task.created_at)}</span>
+              {task.finished_at && <span>· 完成于 {fmtTime(task.finished_at)}</span>}
+              {task.current_node && <span>· 当前节点 <span className="mono">{NODE_LABEL[task.current_node] ?? task.current_node}</span></span>}
             </div>
           </div>
           <div className="run-actions">
             <Button size="sm" variant="ghost" icon={<Workflow size={13} />} onClick={() => setTab('workflow')}>
-              Workflow
+              工作流
             </Button>
             <Button size="sm" variant="ghost" icon={<FileText size={13} />} onClick={() => setTab('requirement')}>
-              Requirement
+              需求文档
             </Button>
           </div>
         </div>
@@ -278,51 +278,51 @@ export function RunDetailPage() {
 
       <div className="stat-grid">
         <StatTile
-          label="Test cases"
+          label="测试用例"
           value={fmtNumber(Number(stats.cases_total ?? casesQuery.data?.cases.length ?? 0))}
-          hint={`${Number(stats.cases_approved ?? 0)} approved`}
+          hint={`${Number(stats.cases_approved ?? 0)} 条已批准`}
           tone="neutral"
           icon={<FileCheck2 size={15} />}
         />
         <StatTile
-          label="Executed"
+          label="已执行"
           value={fmtNumber(Number(stats.executed ?? executions.length))}
-          hint={`${executionCounts.passed ?? Number(stats.passed ?? 0)} passed · ${executionCounts.failed ?? Number(stats.failed ?? 0)} failed`}
+          hint={`${executionCounts.passed ?? Number(stats.passed ?? 0)} 通过 · ${executionCounts.failed ?? Number(stats.failed ?? 0)} 失败`}
           tone="info"
           icon={<Play size={15} />}
         />
         <StatTile
-          label="Pass rate"
+          label="通过率"
           value={stats.pass_rate !== undefined ? pct(Number(stats.pass_rate), 1) : '—'}
-          hint={`${Number(stats.error ?? 0)} execution errors`}
+          hint={`${Number(stats.error ?? 0)} 次执行异常`}
           tone={Number(stats.pass_rate ?? 0) >= 0.9 ? 'success' : stats.executed ? 'warning' : 'neutral'}
           icon={<CheckCircle2 size={15} />}
         />
         <StatTile
-          label="Requirement coverage"
+          label="需求覆盖率"
           value={stats.requirement_coverage !== undefined ? pct(Number(stats.requirement_coverage), 0) : '—'}
-          hint={`${Number(stats.requirements_covered ?? 0)}/${Number(stats.requirements_total ?? 0)} requirements`}
+          hint={`${Number(stats.requirements_covered ?? 0)}/${Number(stats.requirements_total ?? 0)} 条需求`}
           tone={Number(stats.requirement_coverage ?? 0) >= 0.9 ? 'success' : stats.requirements_total ? 'warning' : 'neutral'}
           icon={<ShieldCheck size={15} />}
         />
         <StatTile
-          label="Defects"
+          label="缺陷数"
           value={fmtNumber(defects.length || Number(stats.defects ?? 0))}
           hint={
             stats.defect_severity
               ? Object.entries(stats.defect_severity as Record<string, number>)
                   .filter(([, count]) => count > 0)
-                  .map(([sev, count]) => `${count} ${sev}`)
-                  .join(' · ') || 'no defects'
-              : 'not analyzed'
+                  .map(([sev, count]) => `${count} ${({ critical: '严重', high: '高危', medium: '中危', low: '低危' } as Record<string, string>)[sev] ?? sev}`)
+                  .join(' · ') || '无缺陷'
+              : '尚未分析'
           }
           tone={defects.length > 0 ? 'danger' : 'neutral'}
           icon={<AlertTriangle size={15} />}
         />
         <StatTile
-          label="Tokens"
+          label="Token 消耗"
           value={fmtNumber(task.token_in + task.token_out)}
-          hint={`in ${fmtNumber(task.token_in)} · out ${fmtNumber(task.token_out)}`}
+          hint={`输入 ${fmtNumber(task.token_in)} · 输出 ${fmtNumber(task.token_out)}`}
           tone="violet"
           icon={<Clock size={15} />}
         />
@@ -332,39 +332,39 @@ export function RunDetailPage() {
         value={tab}
         onChange={setTab}
         tabs={[
-          { value: 'overview', label: 'Overview' },
-          { value: 'workflow', label: 'Workflow', count: nodes.length || undefined },
-          { value: 'results', label: 'Results & Defects', count: executions.length || undefined },
-          { value: 'trace', label: 'Trace & Logs' },
-          { value: 'requirement', label: 'Requirement' },
+          { value: 'overview', label: '概览' },
+          { value: 'workflow', label: '工作流', count: nodes.length || undefined },
+          { value: 'results', label: '结果与缺陷', count: executions.length || undefined },
+          { value: 'trace', label: 'Trace 与日志' },
+          { value: 'requirement', label: '需求文档' },
         ]}
       />
 
       {tab === 'overview' && (
         <div className="split-2">
           <div className="stack">
-            <Panel title="Workflow progress" subtitle={`${doneNodes}/${nodes.length || 12} stages done`} actions={(
+            <Panel title="工作流进度" subtitle={`已完成 ${doneNodes}/${nodes.length || 12} 个阶段`} actions={(
               <Button size="sm" variant="ghost" icon={<Workflow size={13} />} onClick={() => setTab('workflow')}>
-                Open graph
+                查看执行图
               </Button>
             )}>
               <div className="stack" style={{ gap: 9 }}>
                 <ProgressBar value={progressValue} tone={task.status === 'failed' ? 'danger' : task.status === 'completed' ? 'success' : 'info'} height={7} />
                 <div className="mini-metrics">
                   <div className="mini-metric">
-                    <span>Done</span>
+                    <span>已完成</span>
                     <strong>{doneNodes}</strong>
                   </div>
                   <div className="mini-metric">
-                    <span>Active</span>
+                    <span>执行中</span>
                     <strong>{nodes.filter((node) => node.status === 'running').length}</strong>
                   </div>
                   <div className="mini-metric">
-                    <span>Waiting</span>
+                    <span>等待中</span>
                     <strong>{nodes.filter((node) => node.status === 'waiting').length}</strong>
                   </div>
                   <div className="mini-metric">
-                    <span>Errors</span>
+                    <span>异常</span>
                     <strong>{nodes.filter((node) => node.status === 'error').length}</strong>
                   </div>
                 </div>
@@ -383,15 +383,15 @@ export function RunDetailPage() {
                 )}
                 {graph?.review?.verdict && (
                   <div className="row" style={{ gap: 8 }}>
-                    <span className="small dim">Reviewer verdict</span>
-                    <Badge tone={graph.review.verdict === 'approve' ? 'success' : 'warning'}>{graph.review.verdict}</Badge>
-                    <span className="mono small">score {String(graph.review.score ?? '—')}</span>
+                    <span className="small dim">评审结论</span>
+                    <Badge tone={graph.review.verdict === 'approve' ? 'success' : 'warning'}>{graph.review.verdict === 'approve' ? '通过' : graph.review.verdict}</Badge>
+                    <span className="mono small">评分 {String(graph.review.score ?? '—')}</span>
                   </div>
                 )}
               </div>
             </Panel>
 
-            <Panel title="Recent events" subtitle="最新任务事件（按时间倒序）" flush>
+            <Panel title="最近事件" subtitle="最新任务事件（按时间倒序）" flush>
               {task.recent_events.length === 0 ? (
                 <EmptyState title="暂无事件" description="任务启动后事件将在此出现。" />
               ) : (
@@ -399,11 +399,11 @@ export function RunDetailPage() {
                   <table className="data-table compact">
                     <thead>
                       <tr>
-                        <th className="num">Seq</th>
-                        <th>Node</th>
-                        <th>Event</th>
-                        <th className="num">Duration</th>
-                        <th>Time</th>
+                        <th className="num">序号</th>
+                        <th>节点</th>
+                        <th>事件</th>
+                        <th className="num">耗时</th>
+                        <th>时间</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -424,46 +424,46 @@ export function RunDetailPage() {
           </div>
 
           <div className="stack">
-            <Panel title="Run metadata">
+            <Panel title="运行元数据">
               <dl className="kv-list">
                 <div className="kv-row">
-                  <dt>Run ID</dt>
+                  <dt>运行编号</dt>
                   <dd className="mono">{task.id}</dd>
                 </div>
                 <div className="kv-row">
-                  <dt>Target</dt>
+                  <dt>测试目标</dt>
                   <dd>
                     {task.target_name || task.target_key}
                     <div className="mono small dim">{task.target_base_url}</div>
                   </dd>
                 </div>
                 <div className="kv-row">
-                  <dt>Target adapter</dt>
+                  <dt>目标适配器</dt>
                   <dd className="mono small">{task.target_key}{task.target_id ? ` · ${shortId(task.target_id)}` : ''}</dd>
                 </div>
                 <div className="kv-row">
-                  <dt>Model</dt>
-                  <dd className="mono small">{task.model_name}{task.model_override ? ` (override: ${task.model_override})` : ''}</dd>
+                  <dt>模型</dt>
+                  <dd className="mono small">{task.model_name}{task.model_override ? `（覆盖：${task.model_override}）` : ''}</dd>
                 </div>
                 <div className="kv-row">
-                  <dt>Approval policy</dt>
-                  <dd className="small">{task.auto_approve ? 'Auto-approve (human gate skipped)' : 'Human approval required'}</dd>
+                  <dt>审批策略</dt>
+                  <dd className="small">{task.auto_approve ? '自动批准（跳过人工门）' : '需要人工审批'}</dd>
                 </div>
                 <div className="kv-row">
                   <dt>Trace</dt>
                   <dd>
                     <Badge tone={task.trace_provider === 'local' ? 'warning' : 'success'} mono>
-                      {task.trace_provider || 'unknown'}
+                      {task.trace_provider === 'local' ? '本地' : task.trace_provider || '未知'}
                     </Badge>{' '}
                     <span className="mono small dim">{task.trace_id ?? '—'}</span>
                   </dd>
                 </div>
                 <div className="kv-row">
-                  <dt>Report path</dt>
-                  <dd className="mono small">{task.report_path ? 'generated' : 'not generated'}</dd>
+                  <dt>报告状态</dt>
+                  <dd className="mono small">{task.report_path ? '已生成' : '未生成'}</dd>
                 </div>
                 <div className="kv-row">
-                  <dt>Created / updated</dt>
+                  <dt>创建 / 更新</dt>
                   <dd className="small">
                     {fmtCompactTime(task.created_at)} / {fmtCompactTime(task.updated_at)}
                   </dd>
@@ -471,26 +471,26 @@ export function RunDetailPage() {
               </dl>
             </Panel>
 
-            <Panel title="Deliverables">
+            <Panel title="交付物与快捷入口">
               <div className="quick-actions">
                 <Button size="sm" icon={<FileCheck2 size={13} />} onClick={() => navigate(`/cases?task=${task.id}`)}>
-                  Requirements & cases
+                  需求与测试用例
                 </Button>
                 <Button size="sm" icon={<Workflow size={13} />} onClick={() => setTab('workflow')}>
-                  Agent workflow
+                  Agent 工作流
                 </Button>
                 <Button size="sm" icon={<ShieldCheck size={13} />} onClick={() => setTab('trace')}>
-                  Trace & logs
+                  Trace 与日志
                 </Button>
                 {task.status === 'completed' && (
                   <>
                     <a className="btn btn-sm btn-secondary" href={api.tasks.reportUrl(task.id, 'md')} target="_blank" rel="noreferrer">
                       <Download size={13} />
-                      <span>Markdown report</span>
+                      <span>Markdown 报告</span>
                     </a>
                     <a className="btn btn-sm btn-secondary" href={api.tasks.reportUrl(task.id, 'html')} target="_blank" rel="noreferrer">
                       <Download size={13} />
-                      <span>HTML report</span>
+                      <span>HTML 报告</span>
                     </a>
                   </>
                 )}
@@ -498,7 +498,7 @@ export function RunDetailPage() {
             </Panel>
 
             {task.error && (
-              <InlineNotice tone="danger" title="Last error">
+              <InlineNotice tone="danger" title="最近一次错误">
                 {task.error}
               </InlineNotice>
             )}
@@ -518,22 +518,22 @@ export function RunDetailPage() {
         <>
           {resultsQuery.isError && <ErrorState title="执行结果加载失败" error={resultsQuery.error} onRetry={() => resultsQuery.refetch()} compact />}
           {task.status === 'waiting_review' && (
-            <InlineNotice tone="warning" title="Execution has not started">
+            <InlineNotice tone="warning" title="执行尚未开始">
               流程仍在等待人工审批，尚未向目标环境发送请求。
             </InlineNotice>
           )}
           {(task.status === 'created' || task.status === 'running') && executions.length === 0 && !resultsQuery.isError && (
-            <InlineNotice tone="info" title={task.status === 'running' ? 'Executing tests…' : 'Run not started'}>
+            <InlineNotice tone="info" title={task.status === 'running' ? '正在执行测试…' : '运行尚未启动'}>
               {task.status === 'running' ? 'API 执行结果将在用例执行完成后出现，页面会自动刷新。' : '启动工作流后才能产生执行结果。'}
             </InlineNotice>
           )}
           {defects.length > 0 && (
             <Panel
-              title={`Defects (${defects.length})`}
+              title={`缺陷（${defects.length}）`}
               subtitle="基于预期 / 实际响应与规则证据自动分类定级"
               actions={
                 <Button size="sm" variant="ghost" onClick={() => navigate(`/defects?task=${task.id}&tab=defects`)}>
-                  Open full report view
+                  打开完整报告视图
                 </Button>
               }
             >
@@ -548,19 +548,19 @@ export function RunDetailPage() {
           {executions.length > 0 && (
             <Panel
               flush
-              title={`Executions (${executions.length})`}
-              subtitle={`${executionCounts.passed ?? 0} passed · ${executionCounts.failed ?? 0} failed · ${executionCounts.error ?? 0} error`}
+              title={`执行记录（${executions.length}）`}
+              subtitle={`${executionCounts.passed ?? 0} 通过 · ${executionCounts.failed ?? 0} 失败 · ${executionCounts.error ?? 0} 异常`}
             >
               <div className="table-wrap">
                 <table className="data-table">
                   <thead>
                     <tr>
-                      <th>Case</th>
-                      <th>Status</th>
+                      <th>用例</th>
+                      <th>状态</th>
                       <th className="num">HTTP</th>
-                      <th className="num">Duration</th>
-                      <th>Request</th>
-                      <th>Assertion / response</th>
+                      <th className="num">耗时</th>
+                      <th>请求</th>
+                      <th>断言 / 响应</th>
                       <th />
                     </tr>
                   </thead>
@@ -591,7 +591,7 @@ export function RunDetailPage() {
                         </td>
                         <td className="actions">
                           <Button size="sm" variant="ghost" onClick={(event) => { event.stopPropagation(); setExecutionDetail(execution); }}>
-                            Inspect
+                            查看证据
                           </Button>
                         </td>
                       </tr>
@@ -612,8 +612,8 @@ export function RunDetailPage() {
 
       {tab === 'requirement' && (
         <Panel
-          title="Requirement document"
-          subtitle={`${task.requirement_text.length.toLocaleString()} characters · source ${task.document_id ? `document #${task.document_id}` : 'inline text'}`}
+          title="需求文档"
+          subtitle={`${task.requirement_text.length.toLocaleString()} characters · 来源 ${task.document_id ? `文档 #${task.document_id}` : '内联文本'}`}
         >
           <pre className="req-doc" style={{ maxHeight: 620 }}>
             {task.requirement_text || '（需求文本文档内容未内联）'}
@@ -624,23 +624,23 @@ export function RunDetailPage() {
       <Modal
         open={executionDetail !== null}
         onClose={() => setExecutionDetail(null)}
-        title={executionDetail ? `Execution · ${executionDetail.case_key}` : ''}
+        title={executionDetail ? `执行详情 · ${executionDetail.case_key}` : ''}
         subtitle={executionDetail ? `${executionDetail.status} · HTTP ${executionDetail.http_status ?? '—'} · ${fmtMs(executionDetail.duration_ms)}` : undefined}
         size="lg"
       >
         {executionDetail && (
           <div className="stack">
             {executionDetail.assertion_message && (
-              <InlineNotice tone={executionDetail.status === 'passed' ? 'success' : 'warning'} title="Assertion result">
+              <InlineNotice tone={executionDetail.status === 'passed' ? 'success' : 'warning'} title="断言结果">
                 {executionDetail.assertion_message}
               </InlineNotice>
             )}
             <div className="case-detail-section" style={{ marginBottom: 0 }}>
-              <h5>Request excerpt</h5>
+              <h5>请求摘要</h5>
               <JsonBlock value={executionDetail.request_excerpt ?? '—'} maxHeight={220} />
             </div>
             <div className="case-detail-section" style={{ marginBottom: 0 }}>
-              <h5>Response excerpt</h5>
+              <h5>响应摘要</h5>
               <JsonBlock value={executionDetail.response_excerpt ?? '—'} maxHeight={260} />
             </div>
           </div>
@@ -650,10 +650,10 @@ export function RunDetailPage() {
       {task.status === 'completed' && defects.length > 0 && (
         <div className="small dim">
           <AlertTriangle size={12} style={{ verticalAlign: -2, marginRight: 4 }} />
-          {defects.length} defects reported across {Array.from(new Set(defects.map((defect) => defect.category))).map((category) => DEFECT_CATEGORY_LABEL[category] ?? category).join(' / ')} · severity top: {defects[0] ? <Badge tone={SEVERITY_TONE[defects[0].severity] as Tone}>{defects[0].severity}</Badge> : null}
+          共 {defects.length} 个缺陷，涉及 {Array.from(new Set(defects.map((defect) => defect.category))).map((category) => DEFECT_CATEGORY_LABEL[category] ?? category).join(' / ')} · 最高级别：{defects[0] ? <Badge tone={SEVERITY_TONE[defects[0].severity] as Tone}>{({ critical: '严重', high: '高危', medium: '中危', low: '低危' } as Record<string, string>)[defects[0].severity] ?? defects[0].severity}</Badge> : null}
         </div>
       )}
-      {task.finished_at && <div className="small dim">finished at {fmtTime(task.finished_at)}</div>}
+      {task.finished_at && <div className="small dim">完成于 {fmtTime(task.finished_at)}</div>}
     </div>
   );
 }

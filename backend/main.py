@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from backend.api import documents, evaluations, system, targets, tasks
+from backend.api import control, documents, evaluations, system, targets, tasks
 from backend.config import PROJECT_ROOT, get_settings
 from backend.database.session import init_db
 from backend.observability import get_tracer, shutdown_tracers
@@ -54,7 +54,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="TestPilot API",
     version=get_settings().app_version,
-    description="Multi-Agent intelligent API testing and quality analysis platform (Ollama + Agentic RAG)",
+    description="API-first Testing Platform with Agentic RAG, pluggable Agent Runtime and MCP integration",
     lifespan=lifespan,
 )
 app.add_middleware(
@@ -68,6 +68,7 @@ app.include_router(documents.router)
 app.include_router(tasks.router)
 app.include_router(targets.router)
 app.include_router(system.router)
+app.include_router(control.router)
 app.include_router(evaluations.router)
 
 _DIST_DIR: Path = PROJECT_ROOT / "frontend" / "dist"
@@ -84,7 +85,7 @@ def root():
         "version": get_settings().app_version,
         "docs": "/docs",
         "health": "/health",
-        "ui": "frontend/dist is missing; restore the zero-build console files under frontend/dist/",
+        "ui": "/ui/" if _DIST_DIR.exists() else "frontend/dist is missing; run the frontend build before serving the console",
     }
 
 
@@ -93,13 +94,16 @@ def health() -> dict:
     settings = get_settings()
     tracer = get_tracer(settings)
     info = tracer.describe()
+    from backend.llm import ModelRegistry
+
+    active = ModelRegistry(settings).resolve("default").public()
     return {
         "status": "ok",
         "version": settings.app_version,
         "llm_mode": settings.llm_mode,
-        "llm_provider": settings.effective_llm_mode,
-        "model": settings.model_name,
-        "llm_configured": settings.llm_configured,
+        "llm_provider": active.get("provider") or settings.effective_llm_mode,
+        "model": active.get("model") or settings.model_name,
+        "llm_configured": bool(active.get("configured")),
         "ollama_base_url": settings.ollama_base_url,
         "embedding_provider": settings.embedding_provider,
         "embedding_configured": settings.embedding_configured,

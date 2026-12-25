@@ -40,7 +40,7 @@ class TaskListItem(BaseModel):
     title: str
     status: TaskStatus
     current_node: str | None = None
-    target_key: str = "mock_shop"
+    target_key: str = ""
     target_id: str | None = None
     target_name: str = ""
     model_name: str = ""
@@ -53,7 +53,7 @@ class TaskDetail(TaskListItem):
     model_config = ConfigDict(extra="ignore")
 
     requirement_text: str
-    target_key: str = "mock_shop"
+    target_key: str = ""
     target_id: str | None = None
     target_base_url: str
     model_name: str = ""

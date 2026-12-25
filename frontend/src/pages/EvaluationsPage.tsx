@@ -66,7 +66,7 @@ function nestedLabel(value: unknown, keys: string[] = ['name', 'id', 'label']): 
 }
 
 export function EvaluationsPage() {
-  useDocumentTitle('Evaluations');
+  useDocumentTitle('评估结果');
   const navigate = useNavigate();
   const [evalParam, setEvalParam] = useUrlParam('eval', '');
   const [rawOpen, setRawOpen] = useState(false);
@@ -123,24 +123,24 @@ export function EvaluationsPage() {
   const dataset = ((detail as Record<string, unknown> | undefined)?.dataset ?? {}) as Record<string, unknown>;
 
   const metricCards: Array<{ key: string; label: string }> = [
-    { key: 'pass_rate', label: 'Execution pass rate' },
-    { key: 'valid_case_rate', label: 'Valid case rate' },
-    { key: 'requirement_coverage', label: 'Requirement coverage' },
-    { key: 'defect_detection_rate', label: 'Defect detection' },
-    { key: 'false_positives', label: 'False positives' },
-    { key: 'dedup_rate', label: 'Dedup rate' },
-    { key: 'cases_total', label: 'Cases executed' },
-    { key: 'tokens_total', label: 'Total tokens' },
+    { key: 'pass_rate', label: '执行通过率' },
+    { key: 'valid_case_rate', label: '用例有效率' },
+    { key: 'requirement_coverage', label: '需求覆盖率' },
+    { key: 'defect_detection_rate', label: '缺陷检出率' },
+    { key: 'false_positives', label: '误报数' },
+    { key: 'dedup_rate', label: '去重率' },
+    { key: 'cases_total', label: '执行用例数' },
+    { key: 'tokens_total', label: 'Token 总量' },
   ];
 
   return (
     <div className="page">
       <PageHeader
-        title="Evaluations"
+        title="评估结果"
         description="Golden Dataset 回归评估：用固定数据集与阈值检查用例有效率、需求覆盖、缺陷检出率、误报与去重率，量化系统级质量。"
         actions={
           <Button variant="secondary" icon={<RefreshCw size={14} />} onClick={() => { listQuery.refetch(); datasetsQuery.refetch(); detailQuery.refetch(); }}>
-            Refresh
+            刷新
           </Button>
         }
       />
@@ -160,7 +160,7 @@ export function EvaluationsPage() {
 
       {evaluations.length > 0 && (
         <div className="split-catalog">
-          <Panel title="Saved evaluations" subtitle={`${evaluations.length} run${evaluations.length === 1 ? '' : 's'} · click to inspect`} flush>
+          <Panel title="已保存的评估" subtitle={`共 ${evaluations.length} 次运行 · 点击查看详情`} flush>
             <div className="stack" style={{ gap: 0 }}>
               {evaluations.map((item) => {
                 const selected = item.evaluation_id === selectedId;
@@ -185,7 +185,7 @@ export function EvaluationsPage() {
                   >
                     <div className="row-between" style={{ gap: 6 }}>
                       <span className="cell-main small">{item.label || item.evaluation_id}</span>
-                      <StatusPill tone={item.passed ? 'success' : 'danger'}>{item.passed ? 'PASSED' : 'FAILED'}</StatusPill>
+                      <StatusPill tone={item.passed ? 'success' : 'danger'}>{item.passed ? '通过' : '未通过'}</StatusPill>
                     </div>
                     <div className="row" style={{ gap: 5 }}>
                       <Badge tone="neutral" mono>{nestedLabel(item.dataset, ['id', 'name'])}</Badge>
@@ -195,9 +195,9 @@ export function EvaluationsPage() {
                       {nestedLabel(item.model, ['name', 'model', 'id'])}
                     </div>
                     <div className="row small" style={{ gap: 10 }}>
-                      <span className="dim">pass <span style={{ color: 'var(--text-1)' }}>{metricValue(itemMetrics.pass_rate ?? '—')}</span></span>
-                      <span className="dim">coverage <span style={{ color: 'var(--text-1)' }}>{metricValue(itemMetrics.requirement_coverage ?? '—')}</span></span>
-                      <span className="dim">detect <span style={{ color: 'var(--text-1)' }}>{metricValue(itemMetrics.defect_detection_rate ?? '—')}</span></span>
+                      <span className="dim">通过率 <span style={{ color: 'var(--text-1)' }}>{metricValue(itemMetrics.pass_rate ?? '—')}</span></span>
+                      <span className="dim">覆盖率 <span style={{ color: 'var(--text-1)' }}>{metricValue(itemMetrics.requirement_coverage ?? '—')}</span></span>
+                      <span className="dim">检出率 <span style={{ color: 'var(--text-1)' }}>{metricValue(itemMetrics.defect_detection_rate ?? '—')}</span></span>
                     </div>
                     <div className="cell-id">{fmtCompactTime(item.generated_at)}</div>
                   </button>
@@ -220,45 +220,45 @@ export function EvaluationsPage() {
                   }
                   actions={
                     <>
-                      <StatusPill tone={detail.passed ? 'success' : 'danger'}>{detail.passed ? 'PASSED' : 'FAILED'}</StatusPill>
+                      <StatusPill tone={detail.passed ? 'success' : 'danger'}>{detail.passed ? '通过' : '未通过'}</StatusPill>
                       <Button size="sm" variant="ghost" icon={<FileJson size={13} />} onClick={() => setRawOpen(true)}>
-                        Raw JSON
+                        原始 JSON
                       </Button>
                     </>
                   }
                 >
                   <div className="stack" style={{ gap: 10 }}>
                     {(detail.failed_checks?.length ?? 0) > 0 && (
-                      <InlineNotice tone="danger" title={`${detail.failed_checks?.length} threshold checks failed`}>
+                      <InlineNotice tone="danger" title={`${detail.failed_checks?.length} 项阈值检查未通过`}>
                         {detail.failed_checks?.join(', ')}
                       </InlineNotice>
                     )}
                     {detail.passed && (detail.failed_checks?.length ?? 0) === 0 && (
-                      <InlineNotice tone="success" title="All quality thresholds satisfied">
+                      <InlineNotice tone="success" title="全部质量阈值均已满足">
                         本次评估满足数据集定义的全部阈值，可作为黄金基线用于后续回归比较。
                       </InlineNotice>
                     )}
                     <dl className="kv-list">
                       <div className="kv-row">
-                        <dt>Dataset</dt>
+                        <dt>数据集</dt>
                         <dd>
                           <span className="mono">{String(dataset.id ?? detail.dataset ?? '—')}</span>{' '}
                           <span className="dim small">v{String(dataset.version ?? '—')}</span>
                         </dd>
                       </div>
                       <div className="kv-row">
-                        <dt>Model</dt>
+                        <dt>模型</dt>
                         <dd>
                           <span className="mono small">{String(model.name ?? detail.model ?? '—')}</span>{' '}
-                          <span className="dim small">profile {String(model.profile ?? '—')} · source {String(model.source ?? '—')}</span>
+                          <span className="dim small">Profile {String(model.profile ?? '—')} · 来源 {String(model.source ?? '—')}</span>
                         </dd>
                       </div>
                       <div className="kv-row">
-                        <dt>System version</dt>
+                        <dt>系统版本</dt>
                         <dd className="mono small">{String(detail.system_version ?? '—')}</dd>
                       </div>
                       <div className="kv-row">
-                        <dt>Thresholds</dt>
+                        <dt>阈值</dt>
                         <dd>
                           <div className="row" style={{ gap: 5 }}>
                             {Object.entries(thresholds).map(([key, value]) => (
@@ -291,16 +291,16 @@ export function EvaluationsPage() {
                 </div>
 
                 {aggregateChecks.length > 0 && (
-                  <Panel title="Aggregate threshold checks" subtitle="全部场景汇总后的质量门禁">
+                  <Panel title="汇总阈值检查" subtitle="全部场景汇总后的质量门禁">
                     <div className="table-wrap">
                       <table className="data-table compact">
                         <thead>
                           <tr>
-                            <th>Result</th>
-                            <th>Metric</th>
-                            <th>Threshold</th>
-                            <th className="num">Actual</th>
-                            <th>Rule</th>
+                            <th>结果</th>
+                            <th>指标</th>
+                            <th>阈值</th>
+                            <th className="num">实际值</th>
+                            <th>规则</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -309,11 +309,11 @@ export function EvaluationsPage() {
                               <td>
                                 {check.passed ? (
                                   <Badge tone="success">
-                                    <CheckCircle2 size={11} /> pass
+                                    <CheckCircle2 size={11} /> 通过
                                   </Badge>
                                 ) : (
                                   <Badge tone="danger">
-                                    <XCircle size={11} /> fail
+                                    <XCircle size={11} /> 未通过
                                   </Badge>
                                 )}
                               </td>
@@ -332,16 +332,16 @@ export function EvaluationsPage() {
                 )}
 
                 {scenarios.length > 0 && (
-                  <Panel title={`Scenarios (${scenarios.length})`} subtitle="Golden Dataset 的每个场景对应一次真实测试执行" flush>
+                  <Panel title={`场景（${scenarios.length}）`} subtitle="Golden Dataset 的每个场景对应一次真实测试执行" flush>
                     <div className="table-wrap">
                       <table className="data-table compact">
                         <thead>
                           <tr>
-                            <th>Scenario</th>
-                            <th>Mode</th>
-                            <th>Task status</th>
-                            <th>Task</th>
-                            <th>Checks</th>
+                            <th>场景</th>
+                            <th>模式</th>
+                            <th>任务状态</th>
+                            <th>任务</th>
+                            <th>检查</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -356,7 +356,7 @@ export function EvaluationsPage() {
                                   <div className="cell-id">{scenario.id}</div>
                                 </td>
                                 <td>
-                                  <Badge tone={scenario.bug_mode ? 'danger' : 'success'}>{scenario.bug_mode ? 'bug mode' : 'normal'}</Badge>
+                                  <Badge tone={scenario.bug_mode ? 'danger' : 'success'}>{scenario.bug_mode ? '缺陷模式' : '正常'}</Badge>
                                 </td>
                                 <td>
                                   <Badge tone={scenario.task_status === 'completed' ? 'success' : 'warning'}>{scenario.task_status ?? '—'}</Badge>
@@ -373,7 +373,7 @@ export function EvaluationsPage() {
                                 <td>
                                   {scopedChecks.length > 0 ? (
                                     <Badge tone={failed > 0 ? 'danger' : 'success'}>
-                                      {scopedChecks.length - failed}/{scopedChecks.length} pass
+                                      {scopedChecks.length - failed}/{scopedChecks.length} 通过
                                     </Badge>
                                   ) : (
                                     <span className="dim small">—</span>
@@ -394,13 +394,13 @@ export function EvaluationsPage() {
       )}
 
       <Panel
-        title="Golden datasets"
+        title="黄金数据集"
         subtitle="版本化需求快照、期望缺陷与评估阈值"
-        actions={<Badge tone="neutral" mono>{datasetsQuery.data?.total ?? 0} datasets</Badge>}
+        actions={<Badge tone="neutral" mono>{datasetsQuery.data?.total ?? 0} 个数据集</Badge>}
       >
         {datasetsQuery.isLoading && <LoadingState label="正在加载数据集…" cards={2} />}
         {datasetsQuery.isError && <ErrorState title="数据集加载失败" error={datasetsQuery.error} onRetry={() => datasetsQuery.refetch()} compact />}
-        {datasetsQuery.data?.items.length === 0 && <EmptyState icon={<Database size={20} />} title="没有可用的 Golden Dataset" />}
+        {datasetsQuery.data?.items.length === 0 && <EmptyState icon={<Database size={20} />} title="没有可用的黄金数据集" />}
         <div className="target-grid">
           {(datasetsQuery.data?.items ?? []).map((datasetItem) => (
             <div className="target-card" key={datasetItem.id}>
@@ -416,9 +416,9 @@ export function EvaluationsPage() {
               </div>
               <p className="target-desc">{datasetItem.description}</p>
               <div className="target-meta">
-                <span className="tag">{Array.isArray(datasetItem.scenarios) ? datasetItem.scenarios.length : Number(datasetItem.scenarios ?? 0)} scenarios</span>
-                <span className="tag">{datasetItem.expected_defects?.length ?? 0} expected defects</span>
-                {datasetItem.requirement_sha256 && <span className="tag">req sha {datasetItem.requirement_sha256.slice(0, 8)}</span>}
+                <span className="tag">{Array.isArray(datasetItem.scenarios) ? datasetItem.scenarios.length : Number(datasetItem.scenarios ?? 0)} 个场景</span>
+                <span className="tag">{datasetItem.expected_defects?.length ?? 0} 个期望缺陷</span>
+                {datasetItem.requirement_sha256 && <span className="tag">需求哈希 {datasetItem.requirement_sha256.slice(0, 8)}</span>}
               </div>
               {datasetItem.thresholds && Object.keys(datasetItem.thresholds).length > 0 && (
                 <div className="row" style={{ gap: 4 }}>
@@ -437,7 +437,7 @@ export function EvaluationsPage() {
         </div>
       </Panel>
 
-      <Modal open={rawOpen} onClose={() => setRawOpen(false)} title="Evaluation JSON" subtitle={selectedId} size="xl">
+      <Modal open={rawOpen} onClose={() => setRawOpen(false)} title="评估详情 JSON" subtitle={selectedId} size="xl">
         {detail ? <JsonBlock value={detail} maxHeight={620} /> : <div className="small dim">{describeError(detailQuery.error) || safeJson({})}</div>}
       </Modal>
     </div>

@@ -78,13 +78,46 @@ class ModelRegistry:
 
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
+        self._persisted: dict[str, Any] | None = None
+        self._persisted_version = 0
+        self._persisted_loaded = False
+
+    # ------------------------------------------------------------------ persistence
+    def persisted_config(self) -> tuple[dict[str, Any] | None, int]:
+        """Control-plane config only applies to the active application settings.
+
+        Explicit ``Settings(...)`` instances (unit tests, scripted checks) keep using
+        their own environment fields and never read the operator database.
+        """
+        if not self._persisted_loaded:
+            self._persisted_loaded = True
+            try:
+                from backend.services.platform_config import load_active_payload
+
+                if self.settings is get_settings():
+                    self._persisted, self._persisted_version = load_active_payload("models")
+            except Exception:  # noqa: BLE001 - DB may not be initialized in isolated utilities
+                self._persisted, self._persisted_version = None, 0
+            if not isinstance(self._persisted, dict) or not self._persisted.get("profiles"):
+                self._persisted, self._persisted_version = None, 0
+        return self._persisted, self._persisted_version
 
     # ------------------------------------------------------------------ profiles
     def profiles(self) -> dict[str, dict[str, Any]]:
         s = self.settings
-        profiles: dict[str, dict[str, Any]] = {
+        persisted, _ = self.persisted_config()
+        if persisted:
+            profiles: dict[str, dict[str, Any]] = {}
+            for name, raw in (persisted.get("profiles") or {}).items():
+                if isinstance(raw, dict):
+                    profiles[str(name)] = dict(raw)
+            if s.effective_llm_mode == "stub":
+                profiles["stub"] = {"type": "stub", "model": "stub"}
+            return profiles
+        profiles = {
             "local": {
                 "type": "ollama",
+                "label": "本地 Ollama",
                 "model": s.ollama_model,
                 "base_url": s.ollama_base_url,
                 "num_ctx": s.ollama_num_ctx,
@@ -95,6 +128,7 @@ class ModelRegistry:
             },
             "cloud": {
                 "type": "openai",
+                "label": "OpenAI-compatible API",
                 "model": s.llm_model,
                 "base_url": s.llm_base_url,
                 "api_key": s.llm_api_key,
@@ -118,15 +152,25 @@ class ModelRegistry:
             profiles["stub"] = {"type": "stub", "model": "stub"}
         return profiles
 
-    def default_profile_name(self) -> str:
+    def default_ref(self) -> str:
+        persisted, _ = self.persisted_config()
+        if persisted and persisted.get("default_ref"):
+            return str(persisted["default_ref"])
         mode = self.settings.effective_llm_mode
         if mode == "stub":
-            return "stub"
+            return "stub:stub"
         if mode == "ollama":
-            return "local"
-        return "cloud"
+            return f"local:{self.settings.ollama_model}"
+        return f"cloud:{self.settings.llm_model}"
+
+    def default_profile_name(self) -> str:
+        ref = self.default_ref()
+        return ref.split(":", 1)[0] if ":" in ref else ref
 
     def agent_overrides(self) -> dict[str, Any]:
+        persisted, _ = self.persisted_config()
+        if persisted and isinstance(persisted.get("roles"), dict):
+            return dict(persisted["roles"])
         return _parse_json_object(self.settings.llm_agent_models_json, "LLM_AGENT_MODELS_JSON")
 
     # ------------------------------------------------------------------ resolve
@@ -176,7 +220,7 @@ class ModelRegistry:
     def resolve(self, role: str | None = None, override: str | None = None) -> ResolvedModel:
         role_name = (role or "default").strip()
         if role_name == "default":
-            return self._apply_profile(role_name, self.default_profile_name(), "global")
+            return self._apply_profile(role_name, self.default_ref(), "global")
         if override and override.strip():
             return self._apply_profile(role_name, override.strip(), "task")
         agent_specs = self.agent_overrides()
@@ -185,9 +229,10 @@ class ModelRegistry:
         for key in (role_name, short):
             if key in agent_specs:
                 return self._apply_profile(role_name, agent_specs[key], "agent")
-        return self._apply_profile(role_name, self.default_profile_name(), "global")
+        return self._apply_profile(role_name, self.default_ref(), "global")
 
     def describe(self) -> dict[str, Any]:
+        persisted, version = self.persisted_config()
         profiles = self.profiles()
         public_profiles: dict[str, Any] = {}
         for name, spec in profiles.items():
@@ -203,6 +248,9 @@ class ModelRegistry:
                 roles[role] = {"role": role, "error": str(exc)}
         return {
             "default_profile": self.default_profile_name(),
+            "default_ref": self.default_ref(),
+            "persisted": bool(persisted),
+            "config_version": version,
             "profiles": public_profiles,
             "roles": roles,
             "agent_overrides": self.agent_overrides(),

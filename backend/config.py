@@ -43,11 +43,11 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "TestPilot"
-    app_version: str = "0.8.0"
+    app_version: str = "0.9.0"
 
-    # ollama = native local Ollama runtime (default); openai = OpenAI-compatible API;
-    # stub / offline = deterministic test double used only by unit tests.
-    llm_mode: Literal["ollama", "openai", "api", "stub", "offline"] = "ollama"
+    # openai = any OpenAI-compatible API (product default); ollama = optional local runtime;
+# api is accepted as an alias of openai; stub / offline are deterministic test doubles.
+    llm_mode: Literal["ollama", "openai", "api", "stub", "offline"] = "openai"
     ollama_base_url: str = "http://127.0.0.1:11434"
     ollama_model: str = "codellama-test:latest"
     ollama_num_ctx: int = 2048

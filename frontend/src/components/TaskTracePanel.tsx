@@ -138,14 +138,14 @@ export function TaskTracePanel({ taskId, graph }: { taskId: string; graph?: Task
       {traceInfo && (
         <>
           {traceInfo.degraded && (
-            <InlineNotice tone="warning" title="Observability degraded mode">
+            <InlineNotice tone="warning" title="可观测性已降级">
               Provider <span className="mono">{traceInfo.provider}</span> 处于降级模式（
-              <span className="mono">{traceInfo.degraded_reason ?? 'fallback'}</span>）。任务仍写入本地 JSONL trace，不影响测试流程；配置 Langfuse 后会自动切换为远端 Trace。
+              <span className="mono">{traceInfo.degraded_reason ?? 'fallback'}</span>）。任务仍写入本地 JSONL Trace，不影响测试流程；配置 Langfuse 后会自动切换为远端 Trace。
             </InlineNotice>
           )}
           <div className="metric-grid">
             <div className="metric-box">
-              <span>Trace provider</span>
+              <span>Trace Provider</span>
               <div className="row" style={{ gap: 6, marginTop: 4 }}>
                 <Badge tone={traceInfo.degraded ? 'warning' : 'success'} mono>
                   {traceInfo.effective_mode ?? traceInfo.provider}
@@ -154,21 +154,21 @@ export function TaskTracePanel({ taskId, graph }: { taskId: string; graph?: Task
               </div>
             </div>
             <div className="metric-box">
-              <span>Local trace events</span>
+              <span>本地 Trace 事件</span>
               <strong>{traceEvents.length}</strong>
             </div>
             <div className="metric-box">
-              <span>Task events</span>
+              <span>任务事件</span>
               <strong>{events.length}</strong>
             </div>
             <div className="metric-box">
-              <span>Trace tokens (in / out)</span>
+              <span>Trace Token（输入 / 输出）</span>
               <strong>
                 {fmtTokens(usageSummary.input || graphTokens.input)} / {fmtTokens(usageSummary.output || graphTokens.output)}
               </strong>
             </div>
             <div className="metric-box">
-              <span>Summed node time</span>
+              <span>节点耗时合计</span>
               <strong>{fmtMs(graphTokens.duration)}</strong>
             </div>
           </div>
@@ -177,11 +177,11 @@ export function TaskTracePanel({ taskId, graph }: { taskId: string; graph?: Task
               trace_id <span className="mono">{traceInfo.trace_id ?? '—'}</span>
             </span>
             <span>
-              local trace <span className="mono">{traceInfo.local_trace_available ? 'available' : 'unavailable'}</span>
+              本地 Trace <span className="mono">{traceInfo.local_trace_available ? '可用' : '不可用'}</span>
             </span>
             {traceInfo.trace_url && (
               <a href={traceInfo.trace_url} target="_blank" rel="noreferrer">
-                Open remote trace ↗
+                打开远端 Trace ↗
               </a>
             )}
           </div>
@@ -195,23 +195,23 @@ export function TaskTracePanel({ taskId, graph }: { taskId: string; graph?: Task
           setSearch('');
         }}
         tabs={[
-          { value: 'trace', label: 'Trace timeline', count: traceEvents.length },
-          { value: 'events', label: 'Task events log', count: events.length },
-          { value: 'agents', label: 'Per-agent cost', count: effectiveGraph?.nodes.length ?? 0 },
+          { value: 'trace', label: 'Trace 时间线', count: traceEvents.length },
+          { value: 'events', label: '任务事件日志', count: events.length },
+          { value: 'agents', label: 'Agent 成本统计', count: effectiveGraph?.nodes.length ?? 0 },
         ]}
       />
 
       {tab === 'trace' && (
         <Panel
           flush
-          title="Local trace timeline"
-          subtitle="JSONL span 记录（agent / generation / tool / task），用于观测延迟、模型参数与 token 消耗"
-          actions={<SearchInput value={search} onChange={setSearch} placeholder="搜索 span 名称 / metadata…" />}
+          title="本地 Trace 时间线"
+          subtitle="JSONL Span 记录（agent / generation / tool / task），用于观测延迟、模型参数与 Token 消耗"
+          actions={<SearchInput value={search} onChange={setSearch} placeholder="搜索 Span 名称 / 元数据…" />}
         >
           <div style={{ padding: '8px 12px', borderBottom: '1px solid var(--border)' }}>
             <div className="toolbar">
               <button type="button" className={`filter-chip${typeFilter === 'all' ? ' active' : ''}`} onClick={() => setTypeFilter('all')}>
-                All <span className="count">{traceEvents.length}</span>
+                全部 <span className="count">{traceEvents.length}</span>
               </button>
               {traceTypes.map((type) => (
                 <button key={type} type="button" className={`filter-chip${typeFilter === type ? ' active' : ''}`} onClick={() => setTypeFilter(type)}>
@@ -226,21 +226,21 @@ export function TaskTracePanel({ taskId, graph }: { taskId: string; graph?: Task
                 onClick={() => localQuery.refetch()}
                 disabled={!traceInfo?.local_trace_available}
               >
-                Reload trace
+                重新加载 Trace
               </Button>
             </div>
           </div>
-          {localQuery.isLoading && <div style={{ padding: 16 }} className="small dim">正在加载 local trace…</div>}
+          {localQuery.isLoading && <div style={{ padding: 16 }} className="small dim">正在加载本地 Trace…</div>}
           {!traceInfo?.local_trace_available && !localQuery.isLoading && (
             <EmptyState
               icon={<FileJson size={20} />}
-              title="没有可用的 local trace"
+              title="没有可用的本地 Trace"
               description={traceInfo?.degraded ? `远端 trace 已降级：${traceInfo.degraded_reason ?? 'fallback'}` : '该任务尚未产生 span 记录，请确认执行是否已启动。'}
             />
           )}
           {localQuery.isError && traceInfo?.local_trace_available && (
             <div style={{ padding: 12 }}>
-              <ErrorState title="Local trace 加载失败" error={localQuery.error} onRetry={() => localQuery.refetch()} compact />
+              <ErrorState title="本地 Trace 加载失败" error={localQuery.error} onRetry={() => localQuery.refetch()} compact />
             </div>
           )}
           {filteredTrace.length > 0 && (
@@ -249,13 +249,13 @@ export function TaskTracePanel({ taskId, graph }: { taskId: string; graph?: Task
                 <thead>
                   <tr>
                     <th>#</th>
-                    <th>Type</th>
-                    <th>Name</th>
-                    <th>Status</th>
-                    <th className="num">Duration</th>
-                    <th>Model</th>
-                    <th className="num">Tokens in / out</th>
-                    <th>Started</th>
+                    <th>类型</th>
+                    <th>名称</th>
+                    <th>状态</th>
+                    <th className="num">耗时</th>
+                    <th>模型</th>
+                    <th className="num">Token 输入 / 输出</th>
+                    <th>开始时间</th>
                     <th />
                   </tr>
                 </thead>
@@ -286,7 +286,7 @@ export function TaskTracePanel({ taskId, graph }: { taskId: string; graph?: Task
                         <td className="small dim">{fmtCompactTime(event.started_at as string | undefined)}</td>
                         <td className="actions">
                           <Button size="sm" variant="ghost" onClick={(event_) => { event_.stopPropagation(); setInspectTrace(event); }}>
-                            Inspect
+                            查看详情
                           </Button>
                         </td>
                       </tr>
@@ -297,10 +297,10 @@ export function TaskTracePanel({ taskId, graph }: { taskId: string; graph?: Task
             </div>
           )}
           {traceInfo?.local_trace_available && !localQuery.isLoading && !localQuery.isError && traceEvents.length === 0 && (
-            <EmptyState icon={<Activity size={20} />} title="Trace 文件为空" description="该任务尚未记录 span，可能仍在启动或本次运行未启用 trace。" />
+            <EmptyState icon={<Activity size={20} />} title="Trace 文件为空" description="该任务尚未记录 Span，可能仍在启动或本次运行未启用 Trace。" />
           )}
           {traceEvents.length > 0 && filteredTrace.length === 0 && (
-            <EmptyState title="没有匹配的 trace span" description="调整类型筛选或搜索关键字。" />
+            <EmptyState title="没有匹配的 Trace Span" description="调整类型筛选或搜索关键字。" />
           )}
         </Panel>
       )}
@@ -308,17 +308,17 @@ export function TaskTracePanel({ taskId, graph }: { taskId: string; graph?: Task
       {tab === 'events' && (
         <Panel
           flush
-          title="Task event log"
-          subtitle="状态机事件流：每个节点、工具调用、LLM 调用与 supervisor 决策都会落入事件日志"
+          title="任务事件日志"
+          subtitle="状态机事件流：每个节点、工具调用、LLM 调用与 Supervisor 决策都会落入事件日志"
           actions={
             <>
               <Select
                 value={nodeFilter}
                 onChange={setNodeFilter}
-                ariaLabel="Filter by node"
-                options={[{ value: 'all', label: 'All nodes' }, ...nodesInEvents.map((node) => ({ value: node, label: node }))]}
+                ariaLabel="按节点筛选"
+                options={[{ value: 'all', label: '全部节点' }, ...nodesInEvents.map((node) => ({ value: node, label: node }))]}
               />
-              <SearchInput value={search} onChange={setSearch} placeholder="搜索 event / payload…" />
+              <SearchInput value={search} onChange={setSearch} placeholder="搜索事件 / 载荷…" />
             </>
           }
         >
@@ -337,12 +337,12 @@ export function TaskTracePanel({ taskId, graph }: { taskId: string; graph?: Task
                 <table className="data-table compact">
                   <thead>
                     <tr>
-                      <th className="num">Seq</th>
-                      <th>Node</th>
-                      <th>Event</th>
-                      <th className="num">Duration</th>
-                      <th>Payload</th>
-                      <th>Time</th>
+                      <th className="num">序号</th>
+                      <th>节点</th>
+                      <th>事件</th>
+                      <th className="num">耗时</th>
+                      <th>载荷</th>
+                      <th>时间</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -367,21 +367,21 @@ export function TaskTracePanel({ taskId, graph }: { taskId: string; graph?: Task
       )}
 
       {tab === 'agents' && (
-        <Panel flush title="Per-agent cost & latency" subtitle="来自当前任务 graph 的节点级统计">
-          {!effectiveGraph && <div style={{ padding: 12 }} className="small dim">正在加载 graph 统计…</div>}
+        <Panel flush title="Agent 成本与延迟" subtitle="来自当前任务 graph 的节点级统计">
+          {!effectiveGraph && <div style={{ padding: 12 }} className="small dim">正在加载 Graph 统计…</div>}
           {effectiveGraph && (
             <div className="table-wrap">
               <table className="data-table compact">
                 <thead>
                   <tr>
-                    <th>Stage</th>
-                    <th>Status</th>
-                    <th className="num">Duration</th>
-                    <th className="num">LLM calls</th>
-                    <th className="num">Tool calls</th>
-                    <th className="num">Attempts</th>
-                    <th className="num">Tokens in</th>
-                    <th className="num">Tokens out</th>
+                    <th>阶段</th>
+                    <th>状态</th>
+                    <th className="num">耗时</th>
+                    <th className="num">LLM 调用</th>
+                    <th className="num">工具调用</th>
+                    <th className="num">尝试次数</th>
+                    <th className="num">Token 输入</th>
+                    <th className="num">Token 输出</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -411,24 +411,24 @@ export function TaskTracePanel({ taskId, graph }: { taskId: string; graph?: Task
         </Panel>
       )}
 
-      <Modal open={inspectTrace !== null} onClose={() => setInspectTrace(null)} title="Trace span" subtitle={inspectTrace ? `${traceType(inspectTrace)} · ${traceName(inspectTrace)}` : ''} size="lg">
+      <Modal open={inspectTrace !== null} onClose={() => setInspectTrace(null)} title="Trace Span" subtitle={inspectTrace ? `${traceType(inspectTrace)} · ${traceName(inspectTrace)}` : ''} size="lg">
         {inspectTrace && (
           <div className="stack">
             <div className="metric-grid">
               <div className="metric-box">
-                <span>Duration</span>
+                <span>耗时</span>
                 <strong>{fmtMs(durationOf(inspectTrace))}</strong>
               </div>
               <div className="metric-box">
-                <span>Status</span>
+                <span>状态</span>
                 <strong>{String(inspectTrace.status ?? inspectTrace.status_message ?? 'ok')}</strong>
               </div>
               <div className="metric-box">
-                <span>Tokens in</span>
+                <span>Token 输入</span>
                 <strong>{fmtNumber(traceTokens(inspectTrace).input)}</strong>
               </div>
               <div className="metric-box">
-                <span>Tokens out</span>
+                <span>Token 输出</span>
                 <strong>{fmtNumber(traceTokens(inspectTrace).output)}</strong>
               </div>
             </div>
@@ -437,7 +437,7 @@ export function TaskTracePanel({ taskId, graph }: { taskId: string; graph?: Task
         )}
       </Modal>
 
-      <Modal open={inspectEvent !== null} onClose={() => setInspectEvent(null)} title="Task event" subtitle={inspectEvent ? `#${inspectEvent.seq} · ${inspectEvent.node} · ${inspectEvent.event_type}` : ''} size="lg">
+      <Modal open={inspectEvent !== null} onClose={() => setInspectEvent(null)} title="任务事件" subtitle={inspectEvent ? `#${inspectEvent.seq} · ${inspectEvent.node} · ${inspectEvent.event_type}` : ''} size="lg">
         {inspectEvent && (
           <div className="stack">
             <div className="row small dim" style={{ gap: 12 }}>
@@ -445,10 +445,10 @@ export function TaskTracePanel({ taskId, graph }: { taskId: string; graph?: Task
                 <Clock size={12} style={{ verticalAlign: -2, marginRight: 4 }} />
                 {fmtCompactTime(inspectEvent.created_at)}
               </span>
-              <span>duration: {inspectEvent.duration_ms !== null && inspectEvent.duration_ms !== undefined ? fmtMs(inspectEvent.duration_ms) : '—'}</span>
+              <span>耗时：{inspectEvent.duration_ms !== null && inspectEvent.duration_ms !== undefined ? fmtMs(inspectEvent.duration_ms) : '—'}</span>
               <span>
                 <Wrench size={12} style={{ verticalAlign: -2, marginRight: 4 }} />
-                node: {inspectEvent.node}
+                节点：{inspectEvent.node}
               </span>
             </div>
             <JsonBlock value={inspectEvent.payload} maxHeight={460} />

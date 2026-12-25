@@ -56,10 +56,12 @@ class RuntimeBackedAgentClient:
         task_id: str | None = None,
         node: str | None = None,
         model_override: str | None = None,
+        fallback_runtime: AgentRuntime | None = None,
     ) -> None:
         self.role = role
         self.settings = settings
         self.runtime = runtime
+        self.fallback_runtime = fallback_runtime
         self.runtime_info = runtime_info
         self.task_id = task_id
         self.node = node or role
@@ -109,7 +111,65 @@ class RuntimeBackedAgentClient:
             metadata={"model_override": self.model_override, "runtime": self.runtime.name},
             schema_cls=schema_cls,
         )
-        external = str(getattr(self.runtime, "kind", "llm")) != "llm"
+        total_latency = 0.0
+        if str(getattr(self.runtime, "kind", "llm")) == "llm":
+            return self._run_builtin(task, node, total_latency=0.0)
+        try:
+            return self._run_external(task, schema_cls, node, prompt_name, num_predict, total_latency)
+        except (StructuredOutputError, LLMError) as exc:
+            if self.fallback_runtime is None:
+                raise
+            self._event(
+                node,
+                {
+                    "runtime": self.runtime.name,
+                    "runtime_kind": "command",
+                    "role": self.role,
+                    "ok": False,
+                    "fallback": "builtin",
+                    "reason": str(exc)[:500],
+                },
+            )
+            result = self._run_builtin(task, node, total_latency=total_latency)
+            result.raw = result.raw or ""
+            return result
+
+    def _run_builtin(self, task: AgentTask, node: str, *, total_latency: float) -> LLMResult:
+        runtime = self.fallback_runtime if str(getattr(self.runtime, "kind", "llm")) != "llm" else self.runtime
+        agent_ctx = AgentContext(
+            task_id=self.task_id,
+            role=self.role,
+            node=node,
+            attempt=1,
+            metadata={"schema_name": task.schema_name, "runtime": runtime.name},
+        )
+        started = time.perf_counter()
+        result = runtime.execute(task, agent_ctx)
+        elapsed = round((time.perf_counter() - started) * 1000, 1)
+        data = result.data
+        if not isinstance(data, task.schema_cls):
+            data = task.schema_cls.model_validate(data)
+        return LLMResult(
+            data=data,
+            attempts=result.attempts,
+            prompt_tokens=result.prompt_tokens,
+            completion_tokens=result.completion_tokens,
+            mode=result.mode,
+            model=result.model,
+            latency_ms=result.latency_ms or total_latency + elapsed,
+            raw=result.raw,
+        )
+
+    def _run_external(
+        self,
+        task: AgentTask,
+        schema_cls: type[T],
+        node: str,
+        prompt_name: str | None,
+        num_predict: int | None,
+        total_latency: float,
+    ) -> LLMResult:
+        external = True
         max_attempts = (max(1, int(self.settings.max_repair)) + 1) if external else 1
         total_latency = 0.0
         last_error = ""

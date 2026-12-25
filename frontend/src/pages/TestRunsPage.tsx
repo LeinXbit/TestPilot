@@ -24,7 +24,7 @@ import {
 } from '../components/ui';
 
 export function TestRunsPage() {
-  useDocumentTitle('Test Runs');
+  useDocumentTitle('测试运行');
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -78,15 +78,15 @@ export function TestRunsPage() {
   return (
     <div className="page">
       <PageHeader
-        title="Test Runs"
+        title="测试运行"
         description="所有测试项目的运行队列与阶段状态。支持从需求创建项目、启动 Agent 工作流、进入人工审批与查看执行结果。"
         actions={
           <>
             <Button variant="secondary" icon={<RefreshCw size={14} />} onClick={() => tasksQuery.refetch()}>
-              Refresh
+              刷新
             </Button>
             <Button variant="primary" icon={<Plus size={14} />} onClick={() => setNewRunOpen(true)}>
-              New test project
+              新建测试项目
             </Button>
           </>
         }
@@ -98,7 +98,7 @@ export function TestRunsPage() {
           title={`${waiting.length} 个运行正在等待人工审批`}
           action={
             <Button size="sm" variant="primary" icon={<FileCheck2 size={13} />} onClick={() => navigate(`/cases?task=${waiting[0].id}`)}>
-              Review cases
+              审阅用例
             </Button>
           }
         >
@@ -109,7 +109,7 @@ export function TestRunsPage() {
       <Panel flush>
         <div style={{ padding: '10px 12px', borderBottom: '1px solid var(--border)' }}>
           <div className="toolbar">
-            <SearchInput value={search} onChange={setSearch} placeholder="搜索标题 / ID / 目标 / 模型…" />
+            <SearchInput value={search} onChange={setSearch} placeholder="搜索标题 / 编号 / 目标 / 模型…" />
             {(['all', 'created', 'running', 'waiting_review', 'completed', 'failed'] as const).map((status) => (
               <button
                 key={status}
@@ -117,12 +117,12 @@ export function TestRunsPage() {
                 className={`filter-chip${statusFilter === status ? ' active' : ''}`}
                 onClick={() => setStatusFilter(status)}
               >
-                {status === 'all' ? 'All' : TASK_STATUS_LABEL[status]}
+                {status === 'all' ? '全部' : TASK_STATUS_LABEL[status]}
                 <span className="count">{counts[status] ?? 0}</span>
               </button>
             ))}
             <span className="spacer" />
-            <span className="small dim">auto-refresh when active</span>
+            <span className="small dim">运行中自动刷新</span>
           </div>
         </div>
 
@@ -139,7 +139,7 @@ export function TestRunsPage() {
             description="创建一个测试项目并接入需求文档；TestPilot 会编排需求分析、知识检索、用例设计、评审、执行与缺陷分析。"
             action={
               <Button variant="primary" icon={<Plus size={13} />} onClick={() => setNewRunOpen(true)}>
-                New test project
+                新建测试项目
               </Button>
             }
           />
@@ -150,15 +150,15 @@ export function TestRunsPage() {
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>Run / Project</th>
-                  <th>Target</th>
-                  <th>Status</th>
-                  <th>Current / Last stage</th>
-                  <th className="num">Cases</th>
-                  <th className="num">Executed</th>
-                  <th className="num">Pass rate</th>
-                  <th className="num">Defects</th>
-                  <th>Updated</th>
+                  <th>运行 / 项目</th>
+                  <th>测试目标</th>
+                  <th>状态</th>
+                  <th>当前 / 最近阶段</th>
+                  <th className="num">用例</th>
+                  <th className="num">已执行</th>
+                  <th className="num">通过率</th>
+                  <th className="num">缺陷</th>
+                  <th>更新时间</th>
                   <th />
                 </tr>
               </thead>
@@ -177,12 +177,12 @@ export function TestRunsPage() {
                         </div>
                         <div className="row" style={{ gap: 6, marginTop: 2 }}>
                           <span className="cell-id">{shortId(task.id, 12)}</span>
-                          <span className="cell-id">· {task.model_name || 'default model'}</span>
+                          <span className="cell-id">· {task.model_name || '默认模型'}</span>
                         </div>
                       </td>
                       <td>
                         <div className="small">{task.target_name || task.target_key}</div>
-                        <div className="cell-id">{task.target_id ? `configured` : 'builtin'}</div>
+                        <div className="cell-id">{task.target_id ? '已接入目标' : '示例适配器'}</div>
                       </td>
                       <td>
                         <StatusPill tone={TASK_STATUS_TONE[task.status] ?? 'neutral'} pulse={task.status === 'running'}>
@@ -217,7 +217,7 @@ export function TestRunsPage() {
                               loading={runningId === task.id && runMutation.isPending}
                               onClick={() => runMutation.mutate(task.id)}
                             >
-                              Run
+                              运行
                             </Button>
                           )}
                           {task.status === 'waiting_review' && (
@@ -227,7 +227,7 @@ export function TestRunsPage() {
                               icon={<FileCheck2 size={12} />}
                               onClick={() => navigate(`/cases?task=${task.id}`)}
                             >
-                              Review
+                              审批
                             </Button>
                           )}
                           <Button
@@ -236,7 +236,7 @@ export function TestRunsPage() {
                             icon={<Eye size={12} />}
                             onClick={() => navigate(`/runs/${task.id}`)}
                           >
-                            Open <ArrowRight size={11} />
+                            查看详情 <ArrowRight size={11} />
                           </Button>
                         </div>
                       </td>

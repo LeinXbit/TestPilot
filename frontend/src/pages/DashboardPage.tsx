@@ -50,7 +50,7 @@ function runStats(run: RecentRun) {
 }
 
 export function DashboardPage() {
-  useDocumentTitle('Dashboard');
+  useDocumentTitle('总览');
   const navigate = useNavigate();
   const [newRunOpen, setNewRunOpen] = useState(false);
 
@@ -104,15 +104,15 @@ export function DashboardPage() {
   return (
     <div className="page">
       <PageHeader
-        title="Operations Dashboard"
-        description="测试编排、质量门禁与执行结果的统一运营视图。数据直接来自 TestPilot 后端和当前本地工作区。"
+        title="运营总览"
+        description="测试编排、质量门禁与执行结果的统一运营视图。数据直接来自 TestPilot Core Service 与当前工作区。"
         actions={
           <>
             <Button variant="secondary" icon={<PlayCircle size={14} />} onClick={() => navigate('/runs')}>
-              All runs
+              全部运行
             </Button>
             <Button variant="primary" icon={<Plus size={14} />} onClick={() => setNewRunOpen(true)}>
-              New test project
+              新建测试项目
             </Button>
           </>
         }
@@ -123,46 +123,101 @@ export function DashboardPage() {
 
       {data && kpis && (
         <>
+          {(() => {
+            const steps = [
+              {
+                title: '配置模型 Provider',
+                detail: status.data?.llm.configured ? `已就绪：${status.data.llm.provider} / ${status.data.llm.model}` : '推荐云端 OpenAI-compatible API，也可选本地 Ollama',
+                done: Boolean(status.data?.llm.configured),
+                action: () => navigate('/runtimes'),
+                actionLabel: status.data?.llm.configured ? '查看模型' : '配置模型',
+              },
+              {
+                title: '接入测试目标',
+                detail: (status.data?.targets?.length ?? 0) > 0 ? `已接入 ${status.data!.targets.length} 个目标` : '接入 OpenAPI、Base URL 或手动 HTTP 端点',
+                done: (status.data?.targets?.length ?? 0) > 0,
+                action: () => navigate('/projects?tab=targets'),
+                actionLabel: '管理目标',
+              },
+              {
+                title: '创建测试项目',
+                detail: kpis.total_tasks > 0 ? `已有 ${kpis.total_tasks} 个项目` : '描述需求并显式选择测试目标',
+                done: kpis.total_tasks > 0,
+                action: () => setNewRunOpen(true),
+                actionLabel: '新建项目',
+              },
+              {
+                title: '审核并执行',
+                detail: kpis.completed_tasks > 0 ? `已有 ${kpis.completed_tasks} 个完成运行` : '生成用例后人工审批，再执行并查看报告',
+                done: kpis.completed_tasks > 0,
+                action: () => navigate('/runs'),
+                actionLabel: '查看运行',
+              },
+            ];
+            if (steps.every((step) => step.done)) return null;
+            return (
+              <Panel
+                title="开始使用"
+                subtitle="按真实工作流完成首次配置；已完成的步骤会自动打勾，不需要额外长向导"
+              >
+                <div className="onboarding-grid">
+                  {steps.map((step, index) => (
+                    <div className={`onboarding-step ${step.done ? 'done' : ''}`} key={step.title}>
+                      <div className="onboarding-step-head">
+                        <span className="onboarding-num">{step.done ? <CheckCircle2 size={14} /> : index + 1}</span>
+                        <strong>{step.title}</strong>
+                      </div>
+                      <p>{step.detail}</p>
+                      <Button size="sm" variant={step.done ? 'ghost' : 'secondary'} onClick={step.action}>
+                        {step.actionLabel} <ArrowRight size={11} />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              </Panel>
+            );
+          })()}
+
           <div className="stat-grid">
             <StatTile
-              label="Active runs"
+              label="活跃运行"
               value={activeRuns}
-              hint={`${kpis.running_tasks} running · ${kpis.waiting_review} waiting review`}
+              hint={`${kpis.running_tasks} 个运行中 · ${kpis.waiting_review} 个待审批`}
               tone={activeRuns > 0 ? 'info' : 'neutral'}
               icon={<Activity size={15} />}
             />
             <StatTile
-              label="Test runs"
+              label="测试运行"
               value={fmtNumber(kpis.total_tasks)}
-              hint={`${kpis.completed_tasks} completed · ${kpis.failed_tasks} failed`}
+              hint={`${kpis.completed_tasks} 完成 · ${kpis.failed_tasks} 失败`}
               tone="neutral"
               icon={<Layers size={15} />}
             />
             <StatTile
-              label="Pass rate"
+              label="用例通过率"
               value={pct(kpis.pass_rate, 1)}
-              hint={`${kpis.passed} passed / ${kpis.executed} executed`}
+              hint={`${kpis.passed} 通过 / ${kpis.executed} 已执行`}
               tone={kpis.pass_rate >= 0.9 ? 'success' : kpis.executed > 0 ? 'warning' : 'neutral'}
               icon={<CheckCircle2 size={15} />}
             />
             <StatTile
-              label="Requirement coverage"
+              label="需求覆盖率"
               value={pct(kpis.requirement_coverage, 0)}
-              hint={`${kpis.requirement_covered}/${kpis.requirement_total} requirements covered`}
+              hint={`已覆盖 ${kpis.requirement_covered}/${kpis.requirement_total} 条需求`}
               tone={kpis.requirement_coverage >= 0.9 ? 'success' : kpis.requirement_total > 0 ? 'warning' : 'neutral'}
               icon={<Target size={15} />}
             />
             <StatTile
-              label="Open defects"
+              label="待处理缺陷"
               value={fmtNumber(kpis.defects)}
-              hint={`${data.severity_distribution.critical} critical · ${data.severity_distribution.high} high`}
+              hint={`${data.severity_distribution.critical} 严重 · ${data.severity_distribution.high} 高`}
               tone={data.severity_distribution.critical > 0 ? 'danger' : kpis.defects > 0 ? 'warning' : 'neutral'}
               icon={<AlertTriangle size={15} />}
             />
             <StatTile
-              label="Avg duration"
+              label="平均耗时"
               value={fmtMs(kpis.avg_duration_ms)}
-              hint={`${fmtTokens(kpis.total_tokens)} tokens · ${kpis.total_cases} cases`}
+              hint={`${fmtTokens(kpis.total_tokens)} Token · ${kpis.total_cases} 条用例`}
               tone="violet"
               icon={<Clock size={15} />}
             />
@@ -170,21 +225,21 @@ export function DashboardPage() {
 
           <div className="grid grid-2">
             <Panel
-              title="Execution trend · last 7 days"
+              title="执行趋势 · 最近 7 天"
               subtitle="按天统计的执行结果与任务创建量"
               actions={
                 <div className="legend">
                   <span>
                     <span className="legend-dot bg-success" />
-                    Passed
+                    通过
                   </span>
                   <span>
                     <span className="legend-dot bg-danger" />
-                    Failed
+                    失败
                   </span>
                   <span>
                     <span className="legend-dot bg-warning" />
-                    Error
+                    异常
                   </span>
                 </div>
               }
@@ -208,44 +263,44 @@ export function DashboardPage() {
               </div>
               <div className="row-between" style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid var(--border)' }}>
                 <span className="small dim">今日：{data.trend[data.trend.length - 1]?.tasks ?? 0} 个任务，{data.trend[data.trend.length - 1]?.passed ?? 0} 通过</span>
-                <span className="small dim">Auto-refresh 15s</span>
+                <span className="small dim">每 15 秒自动刷新</span>
               </div>
             </Panel>
 
-            <Panel title="Quality posture" subtitle="用例执行结果与缺陷等级分布">
+            <Panel title="质量态势" subtitle="用例执行结果与缺陷等级分布">
               <div className="donut-wrap">
                 <div className="donut" style={donutStyle}>
                   <div className="donut-center">
                     <strong>{pct(kpis.pass_rate, 0)}</strong>
-                    <span>pass rate</span>
+                    <span>通过率</span>
                   </div>
                 </div>
                 <div className="donut-legend">
                   <div className="donut-legend-row">
                     <span>
                       <span className="legend-dot bg-success" />
-                      Passed
+                      通过
                     </span>
                     <strong>{data.status_distribution.passed}</strong>
                   </div>
                   <div className="donut-legend-row">
                     <span>
                       <span className="legend-dot bg-danger" />
-                      Failed
+                      失败
                     </span>
                     <strong>{data.status_distribution.failed}</strong>
                   </div>
                   <div className="donut-legend-row">
                     <span>
                       <span className="legend-dot bg-warning" />
-                      Error
+                      异常
                     </span>
                     <strong>{data.status_distribution.error}</strong>
                   </div>
                   <div className="donut-legend-row">
                     <span>
                       <span className="legend-dot bg-neutral" />
-                      Pending
+                      待执行
                     </span>
                     <strong>{data.status_distribution.pending}</strong>
                   </div>
@@ -253,13 +308,13 @@ export function DashboardPage() {
               </div>
               <div style={{ marginTop: 10, paddingTop: 9, borderTop: '1px solid var(--border)' }}>
                 <div className="row-between" style={{ marginBottom: 4 }}>
-                  <span className="small dim">Defect severity</span>
+                  <span className="small dim">缺陷等级</span>
                   <span className="small mono">{kpis.defects} total</span>
                 </div>
                 {(['critical', 'high', 'medium', 'low'] as const).map((severity) => (
                   <BarRow
                     key={severity}
-                    label={severity}
+                    label={({ critical: '严重', high: '高危', medium: '中危', low: '低危' } as Record<string, string>)[severity] ?? severity}
                     value={data.severity_distribution[severity]}
                     max={Math.max(1, kpis.defects)}
                     tone={SEVERITY_TONE[severity] as Tone}
@@ -271,12 +326,12 @@ export function DashboardPage() {
 
           <div className="split-2">
             <Panel
-              title="Recent test runs"
+              title="最近测试运行"
               subtitle="最近创建的项目与执行批次"
               flush
               actions={
                 <Button size="sm" variant="ghost" onClick={() => navigate('/runs')}>
-                  View all <ArrowRight size={12} />
+                  查看全部 <ArrowRight size={12} />
                 </Button>
               }
             >
@@ -286,7 +341,7 @@ export function DashboardPage() {
                   description="接入一个目标并提交需求文档，TestPilot 将自动完成需求分析、用例设计、审批与执行。"
                   action={
                     <Button variant="primary" icon={<Plus size={13} />} onClick={() => setNewRunOpen(true)}>
-                      New test project
+                      新建测试项目
                     </Button>
                   }
                 />
@@ -295,14 +350,14 @@ export function DashboardPage() {
                   <table className="data-table compact">
                     <thead>
                       <tr>
-                        <th>Project / Run</th>
-                        <th>Target</th>
-                        <th>Status</th>
-                        <th>Stage</th>
-                        <th className="num">Cases</th>
-                        <th className="num">Pass</th>
-                        <th className="num">Defects</th>
-                        <th>Created</th>
+                        <th>项目 / 批次</th>
+                        <th>测试目标</th>
+                        <th>状态</th>
+                        <th>阶段</th>
+                        <th className="num">用例</th>
+                        <th className="num">通过</th>
+                        <th className="num">缺陷</th>
+                        <th>创建时间</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -346,17 +401,17 @@ export function DashboardPage() {
 
             <div className="stack">
               <Panel
-                title="Runtime & environment"
+                title="运行时与环境"
                 subtitle="当前工作区生效的模型与依赖状态"
                 actions={
                   <Button size="sm" variant="ghost" onClick={() => navigate('/system')}>
-                    System <ArrowRight size={12} />
+                    系统设置 <ArrowRight size={12} />
                   </Button>
                 }
               >
                 <dl className="kv-list">
                   <div className="kv-row">
-                    <dt>LLM provider</dt>
+                    <dt>模型 Provider</dt>
                     <dd>
                       <Badge tone={data.runtime.llm_provider === 'stub' ? 'warning' : 'info'} mono>
                         {data.runtime.llm_provider}
@@ -365,7 +420,7 @@ export function DashboardPage() {
                     </dd>
                   </div>
                   <div className="kv-row">
-                    <dt>Embedding / vector</dt>
+                    <dt>嵌入 / 向量</dt>
                     <dd>
                       <span className="mono small">
                         {data.runtime.embedding_provider} · {data.runtime.embedding_dim}d · {data.runtime.vector_backend}
@@ -373,47 +428,48 @@ export function DashboardPage() {
                     </dd>
                   </div>
                   <div className="kv-row">
-                    <dt>Knowledge base</dt>
+                    <dt>知识库</dt>
                     <dd className="small">
-                      {data.runtime.knowledge_documents} docs · {data.runtime.knowledge_chunks} chunks
+                      {data.runtime.knowledge_documents} 篇文档 · {data.runtime.knowledge_chunks} 个分块
                     </dd>
                   </div>
                   <div className="kv-row">
-                    <dt>Target readiness</dt>
+                    <dt>测试目标可达性</dt>
                     <dd>
                       <div className="row" style={{ gap: 5 }}>
                         {(status.data?.targets ?? []).map((target) => (
                           <StatusPill key={target.key} tone={target.reachable ? 'success' : 'danger'}>
-                            {target.name} {target.reachable ? 'up' : 'down'}
+                            {target.name} {target.reachable ? '可达' : '不可达'}
                           </StatusPill>
                         ))}
-                        {!status.data && <span className="dim small">loading…</span>}
+                        {!status.data && <span className="dim small">加载中…</span>}
+                        {(status.data?.targets?.length ?? 0) === 0 && status.data && <span className="dim small">尚未接入测试目标</span>}
                       </div>
                     </dd>
                   </div>
                   <div className="kv-row">
-                    <dt>Repair budget</dt>
+                    <dt>修复预算</dt>
                     <dd className="mono small">max_repair = {data.runtime.max_repair}</dd>
                   </div>
                 </dl>
               </Panel>
 
-              <Panel title="Quick actions" subtitle="常用工作流入口">
+              <Panel title="常用入口" subtitle="常用工作流入口">
                 <div className="quick-actions">
                   <Button icon={<Plus size={13} />} variant="primary" size="sm" onClick={() => setNewRunOpen(true)}>
-                    New test project
+                    新建测试项目
                   </Button>
                   <Button icon={<Target size={13} />} size="sm" onClick={() => navigate('/projects')}>
-                    Projects & targets
+                    项目与目标
                   </Button>
                   <Button icon={<FileCheck2 size={13} />} size="sm" onClick={() => navigate('/cases')}>
-                    Review cases
+                    审核用例
                   </Button>
                   <Button icon={<ShieldCheck size={13} />} size="sm" onClick={() => navigate('/workflow')}>
-                    Agent workflow
+                    Agent 工作流
                   </Button>
                   <Button icon={<Gauge size={13} />} size="sm" onClick={() => navigate('/observability')}>
-                    Observability
+                    可观测性
                   </Button>
                 </div>
               </Panel>
@@ -421,12 +477,12 @@ export function DashboardPage() {
           </div>
 
           <Panel
-            title="Agent throughput"
+            title="Agent 吞吐统计"
             subtitle="按事件聚合的各 Agent 调用、Token 与延迟（全局）"
             flush
             actions={
               <Button size="sm" variant="ghost" onClick={() => navigate('/workflow')}>
-                Workflow catalog <ArrowRight size={12} />
+                工作流目录 <ArrowRight size={12} />
               </Button>
             }
           >
@@ -434,14 +490,14 @@ export function DashboardPage() {
               <table className="data-table compact">
                 <thead>
                   <tr>
-                    <th>Agent stage</th>
-                    <th className="num">LLM calls</th>
-                    <th className="num">Invocations</th>
-                    <th className="num">Failures</th>
-                    <th className="num">Tokens in</th>
-                    <th className="num">Tokens out</th>
-                    <th className="num">Latency</th>
-                    <th>Share</th>
+                    <th>Agent 阶段</th>
+                    <th className="num">模型调用</th>
+                    <th className="num">执行次数</th>
+                    <th className="num">失败</th>
+                    <th className="num">输入 Token</th>
+                    <th className="num">输出 Token</th>
+                    <th className="num">耗时</th>
+                    <th>占比</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -476,7 +532,7 @@ export function DashboardPage() {
         </>
       )}
 
-      {overview.isError && <div className="small dim">Error detail: {describeError(overview.error)}</div>}
+      {overview.isError && <div className="small dim">错误详情：{describeError(overview.error)}</div>}
       <NewRunModal open={newRunOpen} onClose={() => setNewRunOpen(false)} />
     </div>
   );

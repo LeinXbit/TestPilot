@@ -91,7 +91,7 @@ function TargetInspector({ report }: { report: InspectorReport }) {
     <div className="inspector-result">
       <div className="row-between">
         <div className="row" style={{ gap: 6 }}>
-          <StatusPill tone={report.ready ? 'success' : 'danger'}>{report.ready ? 'READY' : 'BLOCKED'}</StatusPill>
+          <StatusPill tone={report.ready ? 'success' : 'danger'}>{report.ready ? '就绪' : '有阻塞'}</StatusPill>
           <span className="small dim">{report.base_url}</span>
         </div>
         <span className="small dim">{fmtCompactTime(report.checked_at)}</span>
@@ -113,7 +113,7 @@ function TargetInspector({ report }: { report: InspectorReport }) {
       </div>
       {report.blocking_reasons.length > 0 && (
         <div className="small" style={{ color: 'var(--red)' }}>
-          Blocking: {report.blocking_reasons.join('；')}
+          屏蔽原因：{report.blocking_reasons.join('；')}
         </div>
       )}
     </div>
@@ -142,7 +142,7 @@ function BuiltinTargetCard({
           <div className="row" style={{ gap: 6 }}>
             <span className="target-name">{target.name}</span>
             <Badge tone="neutral" mono>
-              BUILTIN
+              可选示例
             </Badge>
             <Badge tone="info" mono>
               {target.key}
@@ -151,23 +151,23 @@ function BuiltinTargetCard({
           <div className="target-url">{target.default_base_url}</div>
         </div>
         {liveReachable !== undefined && (
-          <StatusPill tone={liveReachable ? 'success' : 'danger'}>{liveReachable ? 'reachable' : 'offline'}</StatusPill>
+          <StatusPill tone={liveReachable ? 'success' : 'danger'}>{liveReachable ? '可达' : '不可达'}</StatusPill>
         )}
       </div>
       <p className="target-desc">{target.description}</p>
       <div className="target-meta">
-        <span className="tag">{target.endpoints.length} endpoints</span>
+        <span className="tag">{target.endpoints.length} 个端点</span>
         <span className="tag">{target.auth_scheme}</span>
         <span className="tag">{target.auth_header}</span>
-        {(target.fixtures?.length ?? 0) > 0 && <span className="tag tone-info">{target.fixtures?.length} fixtures</span>}
+        {(target.fixtures?.length ?? 0) > 0 && <span className="tag tone-info">{target.fixtures?.length} 个夹具</span>}
       </div>
       {report && <TargetInspector report={report} />}
       <div className="target-foot">
         <Button size="sm" variant="secondary" icon={<Eye size={13} />} loading={inspecting} onClick={onInspect}>
-          Inspect environment
+          检查环境
         </Button>
         <Button size="sm" variant="primary" icon={<Plus size={13} />} onClick={onRun}>
-          New test project
+          新建测试项目
         </Button>
       </div>
     </div>
@@ -204,42 +204,42 @@ function ConfiguredTargetCard({
             <Badge tone="violet" mono>
               {target.adapter_type.toUpperCase()}
             </Badge>
-            <Badge tone={target.environment === 'production' ? 'danger' : 'neutral'}>{target.environment}</Badge>
+            <Badge tone={target.environment === 'production' ? 'danger' : 'neutral'}>{target.environment === 'production' ? '生产' : target.environment === 'staging' ? '预发' : target.environment === 'testing' ? '测试' : '开发'}</Badge>
           </div>
           <div className="target-url">{target.base_url}</div>
         </div>
-        <StatusPill tone={target.authorized ? 'success' : 'danger'}>{target.authorized ? 'AUTHORIZED' : 'DISABLED'}</StatusPill>
+        <StatusPill tone={target.authorized ? 'success' : 'muted'}>{target.authorized ? '已授权' : '未授权'}</StatusPill>
       </div>
       {target.description && <p className="target-desc">{target.description}</p>}
       <div className="target-meta">
-        <span className="tag">{target.endpoint_count ?? target.endpoints?.length ?? 0} endpoints</span>
-        <span className="tag">auth: {target.auth_type}</span>
-        <span className="tag">timeout {target.timeout_s}s</span>
-        <span className={`tag ${target.allow_write ? 'tone-warning' : ''}`}>{target.allow_write ? 'writes allowed' : 'read-only'}</span>
+        <span className="tag">{target.endpoint_count ?? target.endpoints?.length ?? 0} 个端点</span>
+        <span className="tag">认证：{target.auth_type}</span>
+        <span className="tag">超时 {target.timeout_s}s</span>
+        <span className={`tag ${target.allow_write ? 'tone-warning' : ''}`}>{target.allow_write ? '允许写操作' : '只读'}</span>
         {target.spec_url && (
           <span className="tag" title={target.spec_url}>
-            spec attached
+            已关联 OpenAPI
           </span>
         )}
       </div>
       {report && <TargetInspector report={report} />}
       <div className="target-foot">
-        <div className="row" style={{ gap: 4 }}>
+        <div className="row" style={{ gap: 4, flexWrap: 'wrap' }}>
           <Button size="sm" variant="secondary" icon={<Eye size={13} />} loading={inspecting} onClick={onInspect}>
-            Inspect
+            检查环境
           </Button>
           <Button size="sm" variant="ghost" icon={<ShieldCheck size={13} />} onClick={onToggleAuthorized} disabled={toggling}>
-            {target.authorized ? 'Revoke auth' : 'Authorize'}
+            {target.authorized ? '取消授权' : '授权使用'}
           </Button>
           <Button size="sm" variant="ghost" icon={<ShieldAlert size={13} />} onClick={onToggleWrite} disabled={toggling}>
-            {target.allow_write ? 'Disable writes' : 'Allow writes'}
+            {target.allow_write ? '禁用写操作' : '允许写操作'}
           </Button>
           <Button size="sm" variant="ghost" icon={<Trash2 size={13} />} onClick={onDelete}>
-            Delete
+            删除
           </Button>
         </div>
         <Button size="sm" variant="primary" icon={<Plus size={13} />} onClick={onRun} disabled={!target.authorized}>
-          New test project
+          新建测试项目
         </Button>
       </div>
     </div>
@@ -247,7 +247,7 @@ function ConfiguredTargetCard({
 }
 
 export function ProjectsTargetsPage() {
-  useDocumentTitle('Projects & Targets');
+  useDocumentTitle('项目与测试目标');
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -398,15 +398,15 @@ export function ProjectsTargetsPage() {
   return (
     <div className="page">
       <PageHeader
-        title="Projects & Targets"
-        description="TestPilot 项目是按任务隔离的测试工作区（需求、用例、执行、报告同源）；目标是可插拔的被测系统，可通过 OpenAPI 或手工 HTTP 目录接入。"
+        title="项目与测试目标"
+        description="项目是按任务隔离的测试工作区（需求、用例、执行、报告同源）；测试目标可插拔，支持 OpenAPI 导入或手工 HTTP 目录。内置适配器仅作可选示例，不会作为默认目标。"
         actions={
           <>
             <Button variant="secondary" icon={<Plus size={14} />} onClick={() => setCreateOpen(true)}>
-              Connect target
+              接入测试目标
             </Button>
             <Button variant="primary" icon={<Plus size={14} />} onClick={() => openRunFor(null)}>
-              New test project
+              新建测试项目
             </Button>
           </>
         }
@@ -416,10 +416,10 @@ export function ProjectsTargetsPage() {
         value={tab}
         onChange={setTab}
         tabs={[
-          { value: 'projects', label: 'Test Projects', count: tasksQuery.data?.total ?? tasks.length },
+          { value: 'projects', label: '测试项目', count: tasksQuery.data?.total ?? tasks.length },
           {
             value: 'targets',
-            label: 'Test Targets',
+            label: '测试目标',
             count: (targets?.builtin.length ?? 0) + (targets?.configured.length ?? 0),
           },
         ]}
@@ -429,13 +429,13 @@ export function ProjectsTargetsPage() {
         <>
           <Panel
             flush
-            title="Workspace projects"
+            title="工作区项目"
             subtitle="Web 与 MCP 共享同一项目存储与运行产物"
             actions={
               <>
                 <SearchInput value={search} onChange={setSearch} placeholder="搜索标题 / ID / 目标 / 模型…" />
                 <Button size="sm" variant="ghost" icon={<RefreshCw size={13} />} onClick={() => tasksQuery.refetch()}>
-                  Refresh
+                  刷新
                 </Button>
               </>
             }
@@ -450,7 +450,7 @@ export function ProjectsTargetsPage() {
                 action={
                   tasks.length === 0 ? (
                     <Button variant="primary" icon={<Plus size={13} />} onClick={() => openRunFor(null)}>
-                      New test project
+                      新建测试项目
                     </Button>
                   ) : undefined
                 }
@@ -461,17 +461,17 @@ export function ProjectsTargetsPage() {
                 <table className="data-table">
                   <thead>
                     <tr>
-                      <th>Project</th>
-                      <th>Target</th>
-                      <th>Model</th>
-                      <th>Status</th>
-                      <th>Current / Last stage</th>
-                      <th className="num">Cases</th>
-                      <th className="num">Coverage</th>
-                      <th className="num">Executed</th>
-                      <th className="num">Pass / fail</th>
-                      <th className="num">Defects</th>
-                      <th>Updated</th>
+                      <th>项目</th>
+                      <th>测试目标</th>
+                      <th>模型</th>
+                      <th>状态</th>
+                      <th>当前 / 最后阶段</th>
+                      <th className="num">用例</th>
+                      <th className="num">覆盖率</th>
+                      <th className="num">已执行</th>
+                      <th className="num">通过 / 失败</th>
+                      <th className="num">缺陷</th>
+                      <th>更新时间</th>
                       <th />
                     </tr>
                   </thead>
@@ -538,7 +538,7 @@ export function ProjectsTargetsPage() {
                                 navigate(task.status === 'waiting_review' ? `/cases?task=${task.id}` : `/runs/${task.id}`);
                               }}
                             >
-                              {task.status === 'waiting_review' ? 'Review' : 'Open'}
+                              {task.status === 'waiting_review' ? '审核用例' : '打开'}
                             </Button>
                           </td>
                         </tr>
@@ -559,46 +559,22 @@ export function ProjectsTargetsPage() {
           {targets && (
             <>
               <Panel
-                title="Builtin adapters"
-                subtitle="随 TestPilot 提供的目标适配器，包含接口目录、夹具与鉴权策略"
-                actions={
-                  <Button size="sm" variant="ghost" icon={<RefreshCw size={13} />} onClick={() => targetsQuery.refetch()}>
-                    Refresh
-                  </Button>
-                }
-              >
-                <div className="target-grid">
-                  {targets.builtin.map((target) => (
-                    <BuiltinTargetCard
-                      key={target.key}
-                      target={target}
-                      liveReachable={reachableByKey.get(target.key)}
-                      inspecting={inspectorKey === target.key}
-                      report={inspectorData[target.key]}
-                      onInspect={() => inspectMutation.mutate(target.key)}
-                      onRun={() => openRunFor({ key: target.key })}
-                    />
-                  ))}
-                </div>
-              </Panel>
-
-              <Panel
-                title="Configured targets"
-                subtitle="由用户接入的可插拔测试对象（OpenAPI 导入或手工接口目录），支持授权与写操作开关"
+                title="已接入的测试目标"
+                subtitle="由你显式接入的可插拔测试对象（OpenAPI 导入或手工接口目录）；支持授权、写操作开关与环境检查"
                 actions={
                   <Button size="sm" variant="primary" icon={<Plus size={13} />} onClick={() => setCreateOpen(true)}>
-                    Connect target
+                    接入测试目标
                   </Button>
                 }
               >
                 {targets.configured.length === 0 ? (
                   <EmptyState
                     icon={<Radio size={20} />}
-                    title="尚未接入自定义目标"
-                    description="接入一个 OpenAPI 文档或手工 HTTP 接口目录，即可像内置目标一样用于测试设计、执行与缺陷分析。"
+                    title="尚未接入自己的测试目标"
+                    description="接入一个 OpenAPI 文档或手工 HTTP 接口目录，即可用于测试设计、执行与缺陷分析。陌生环境下先从你的实际服务开始。"
                     action={
                       <Button variant="primary" icon={<Plus size={13} />} onClick={() => setCreateOpen(true)}>
-                        Connect target
+                        接入测试目标
                       </Button>
                     }
                   />
@@ -625,6 +601,30 @@ export function ProjectsTargetsPage() {
                   </div>
                 )}
               </Panel>
+
+              <Panel
+                title="可选示例适配器"
+                subtitle="随项目提供的演示与回归夹具，包含接口目录、夹具与鉴权策略；仅在显式选择后参与测试，不会作为默认目标"
+                actions={
+                  <Button size="sm" variant="ghost" icon={<RefreshCw size={13} />} onClick={() => targetsQuery.refetch()}>
+                    刷新
+                  </Button>
+                }
+              >
+                <div className="target-grid">
+                  {targets.builtin.map((target) => (
+                    <BuiltinTargetCard
+                      key={target.key}
+                      target={target}
+                      liveReachable={reachableByKey.get(target.key)}
+                      inspecting={inspectorKey === target.key}
+                      report={inspectorData[target.key]}
+                      onInspect={() => inspectMutation.mutate(target.key)}
+                      onRun={() => openRunFor({ key: target.key })}
+                    />
+                  ))}
+                </div>
+              </Panel>
             </>
           )}
         </>
@@ -633,7 +633,7 @@ export function ProjectsTargetsPage() {
       <Modal
         open={createOpen}
         onClose={createMutation.isPending ? () => undefined : () => setCreateOpen(false)}
-        title="Connect Test Target"
+        title="接入测试目标"
         subtitle="将外部服务接入为 TestPilot 可插拔测试对象"
         size="lg"
         footer={
@@ -642,7 +642,7 @@ export function ProjectsTargetsPage() {
               取消
             </Button>
             <Button variant="primary" loading={createMutation.isPending} onClick={submitTarget}>
-              Save target
+              保存目标
             </Button>
           </>
         }
@@ -651,7 +651,7 @@ export function ProjectsTargetsPage() {
           {formError && <InlineNotice tone="danger" title="无法接入目标">{formError}</InlineNotice>}
           <div className="field-grid">
             <Field label="目标名称" required className="full">
-              <input type="text" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} placeholder="例如：Acceptance Bookstore API" />
+              <input type="text" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} placeholder="例如：订单服务 API" />
             </Field>
             <Field label="适配器类型" required>
               <Select
@@ -668,10 +668,10 @@ export function ProjectsTargetsPage() {
                 value={form.environment}
                 onChange={(value) => setForm({ ...form, environment: value as TargetFormState['environment'] })}
                 options={[
-                  { value: 'development', label: 'development' },
-                  { value: 'testing', label: 'testing' },
-                  { value: 'staging', label: 'staging' },
-                  { value: 'production', label: 'production' },
+                  { value: 'development', label: '开发环境' },
+                  { value: 'testing', label: '测试环境' },
+                  { value: 'staging', label: '预发环境' },
+                  { value: 'production', label: '生产环境' },
                 ]}
               />
             </Field>
@@ -679,8 +679,8 @@ export function ProjectsTargetsPage() {
               <input type="url" value={form.base_url} onChange={(event) => setForm({ ...form, base_url: event.target.value })} placeholder="http://127.0.0.1:8010" />
             </Field>
             {form.adapter_type === 'openapi' ? (
-              <Field label="OpenAPI spec URL / 本地路径" required className="full" hint="Support JSON/YAML URL or server-side file path">
-                <input type="text" value={form.spec_url} onChange={(event) => setForm({ ...form, spec_url: event.target.value })} placeholder="http://127.0.0.1:8010/openapi.json" />
+              <Field label="OpenAPI 文档 URL / 服务端路径" required className="full" hint="支持 JSON / YAML 的 URL 或服务端本地文件路径">
+                <input type="text" value={form.spec_url} onChange={(event) => setForm({ ...form, spec_url: event.target.value })} placeholder="https://your-service.example/openapi.json" />
               </Field>
             ) : (
               <Field label="Endpoints JSON" required className="full" hint='数组元素形如 {"method":"GET","path":"/health","description":"...","auth":"none"}'>
@@ -692,10 +692,10 @@ export function ProjectsTargetsPage() {
                 value={form.auth_type}
                 onChange={(value) => setForm({ ...form, auth_type: value as TargetFormState['auth_type'] })}
                 options={[
-                  { value: 'none', label: 'None' },
-                  { value: 'bearer', label: 'Bearer token' },
-                  { value: 'api_key', label: 'API key header' },
-                  { value: 'basic', label: 'Basic auth' },
+                  { value: 'none', label: '无需认证' },
+                  { value: 'bearer', label: 'Bearer Token' },
+                  { value: 'api_key', label: 'API Key 请求头' },
+                  { value: 'basic', label: 'Basic 认证' },
                 ]}
               />
             </Field>
@@ -714,10 +714,10 @@ export function ProjectsTargetsPage() {
             )}
             {form.auth_type === 'basic' && (
               <>
-                <Field label="Username">
+                <Field label="用户名">
                   <input type="text" value={form.auth_username} onChange={(event) => setForm({ ...form, auth_username: event.target.value })} autoComplete="off" />
                 </Field>
-                <Field label="Password">
+                <Field label="密码">
                   <input type="password" value={form.auth_password} onChange={(event) => setForm({ ...form, auth_password: event.target.value })} autoComplete="new-password" />
                 </Field>
               </>
@@ -748,7 +748,7 @@ export function ProjectsTargetsPage() {
             确认删除 <strong>{deleteTarget?.name}</strong>？该目标将从可插拔目录中移除，历史项目不受影响。
           </>
         }
-        confirmLabel="Delete target"
+        confirmLabel="删除目标"
         loading={deleteMutation.isPending}
         onConfirm={() => deleteTarget && deleteMutation.mutate(deleteTarget.id)}
         onClose={() => setDeleteTarget(null)}
@@ -774,7 +774,7 @@ export function ProjectsTargetsPage() {
       {tasksQuery.data && (
         <div className="small dim">
           <CheckCircle2 size={12} style={{ verticalAlign: -2, marginRight: 4 }} />
-          {fmtNumber(tasksQuery.data.total)} projects in workspace · shared by Web and MCP clients
+          {fmtNumber(tasksQuery.data.total)} 个项目 · Web 与 MCP 共享同一工作区
         </div>
       )}
     </div>

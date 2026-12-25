@@ -49,9 +49,9 @@ export function WorkflowGraph({
                 )}
               </div>
               <div className="workflow-node-metrics">
-                {node.calls > 0 && <span>{node.calls} calls</span>}
+                {node.calls > 0 && <span>{node.calls} 次调用</span>}
                 {node.tokens_in + node.tokens_out > 0 && <span>{fmtNumber(node.tokens_in + node.tokens_out)} tok</span>}
-                {node.attempts > 1 && <span>{node.attempts} attempts</span>}
+                {node.attempts > 1 && <span>尝试 {node.attempts} 次</span>}
               </div>
               {col < 4 && <ChevronRight size={14} className="workflow-arrow" aria-hidden />}
             </button>
@@ -89,15 +89,15 @@ export function NodeInspector({ node }: { node: GraphNode | undefined }) {
 
       <div className="mini-metrics">
         <div className="mini-metric">
-          <span>Duration</span>
+          <span>耗时</span>
           <strong>{fmtMs(node.duration_ms)}</strong>
         </div>
         <div className="mini-metric">
-          <span>LLM calls</span>
+          <span>LLM 调用</span>
           <strong>{node.calls}</strong>
         </div>
         <div className="mini-metric">
-          <span>Attempts</span>
+          <span>尝试次数</span>
           <strong>{node.attempts}</strong>
         </div>
         <div className="mini-metric">
@@ -117,7 +117,7 @@ export function NodeInspector({ node }: { node: GraphNode | undefined }) {
 
       {node.summary && (
         <div className="case-detail-section" style={{ marginBottom: 0 }}>
-          <h5>Node summary</h5>
+          <h5>节点摘要</h5>
           <div className="json-block" style={{ whiteSpace: 'pre-wrap' }}>
             {node.summary}
           </div>
@@ -126,7 +126,7 @@ export function NodeInspector({ node }: { node: GraphNode | undefined }) {
 
       {decisions.length > 0 && (
         <div className="case-detail-section" style={{ marginBottom: 0 }}>
-          <h5>Supervisor decisions ({decisions.length})</h5>
+          <h5>Supervisor 决策（{decisions.length}）</h5>
           <JsonBlock value={decisions.map((item) => item.payload)} maxHeight={180} />
         </div>
       )}
@@ -140,7 +140,7 @@ export function NodeInspector({ node }: { node: GraphNode | undefined }) {
 
       {node.discovery && (
         <div className="case-detail-section" style={{ marginBottom: 0 }}>
-          <h5>Discovery</h5>
+          <h5>接口发现</h5>
           <JsonBlock value={node.discovery} maxHeight={200} />
         </div>
       )}
@@ -166,24 +166,24 @@ export function WorkflowBoard({ graph }: { graph: TaskGraph }) {
   return (
     <div className="stack">
       <Panel
-        title="Agent Orchestration Graph"
-        subtitle={`12 stages · ${doneCount} done · ${activeCount} active · ${graph.tasks.total_events} events`}
+        title="Agent 编排执行图"
+        subtitle={`12 个阶段 · ${doneCount} 已完成 · ${activeCount} 进行中 · ${graph.tasks.total_events} 个事件`}
         actions={
           <>
             {graph.review?.score !== undefined && graph.review.score !== null && (
               <Badge tone="info" mono>
-                review {String(graph.review.score)}
+                评审 {String(graph.review.score)}
               </Badge>
             )}
-            {graph.review?.verdict && <Badge tone={graph.review.verdict === 'approve' ? 'success' : 'warning'}>{graph.review.verdict}</Badge>}
+            {graph.review?.verdict && <Badge tone={graph.review.verdict === 'approve' ? 'success' : 'warning'}>{graph.review.verdict === 'approve' ? '通过' : '需修复'}</Badge>}
           </>
         }
       >
         <WorkflowGraph nodes={graph.nodes} selectedId={selectedId} onSelect={setSelectedId} />
         <div className="workflow-edges">
           <GitBranch size={13} />
-          <span>Feedback / policy edges</span>
-          {repairEdges.length === 0 && <span className="dim">none</span>}
+          <span>反馈 / 策略边</span>
+          {repairEdges.length === 0 && <span className="dim">无</span>}
           {repairEdges.map((edge) => (
             <span key={`${edge.from}-${edge.to}-${edge.type}`} className={`workflow-edge-chip${edge.type === 'repair' ? ' repair' : ''}`}>
               {edge.from} → {edge.to}
@@ -191,32 +191,32 @@ export function WorkflowBoard({ graph }: { graph: TaskGraph }) {
           ))}
           <span className="dim" style={{ marginLeft: 'auto' }}>
             <ShieldCheck size={12} style={{ verticalAlign: -2, marginRight: 3 }} />
-            deterministic guardrails + agent runtime boundary
+            确定性护栏 + Agent Runtime 边界
           </span>
         </div>
       </Panel>
 
       <div className="split-4">
-        <Panel title="Selected Stage" subtitle="点击上方任意节点查看契约、调用统计与中间产物">
+        <Panel title="选中阶段" subtitle="点击上方任意节点查看契约、调用统计与中间产物">
           <NodeInspector node={selected} />
         </Panel>
-        <Panel title="Run Signals" subtitle="当前任务的执行摘要">
+        <Panel title="运行信号" subtitle="当前任务的执行摘要">
           <div className="stack" style={{ gap: 8 }}>
             <div className="mini-metrics" style={{ gridTemplateColumns: 'repeat(2, 1fr)' }}>
               <div className="mini-metric">
-                <span>Total stages</span>
+                <span>总阶段数</span>
                 <strong>{graph.nodes.length}</strong>
               </div>
               <div className="mini-metric">
-                <span>Completed</span>
+                <span>已完成</span>
                 <strong>{doneCount}</strong>
               </div>
               <div className="mini-metric">
-                <span>LLM calls</span>
+                <span>LLM 调用</span>
                 <strong>{graph.nodes.reduce((sum, node) => sum + node.calls, 0)}</strong>
               </div>
               <div className="mini-metric">
-                <span>Tool calls</span>
+                <span>工具调用</span>
                 <strong>{graph.nodes.reduce((sum, node) => sum + node.tool_calls, 0)}</strong>
               </div>
             </div>
@@ -224,27 +224,27 @@ export function WorkflowBoard({ graph }: { graph: TaskGraph }) {
               <div className="kv-row">
                 <dt>
                   <Timer size={12} style={{ verticalAlign: -2, marginRight: 4 }} />
-                  Summed stage time
+                  阶段耗时合计
                 </dt>
                 <dd className="mono">{fmtMs(graph.nodes.reduce((sum, node) => sum + node.duration_ms, 0))}</dd>
               </div>
               <div className="kv-row">
                 <dt>
                   <Wrench size={12} style={{ verticalAlign: -2, marginRight: 4 }} />
-                  Tokens (in / out)
+                  Token（输入 / 输出）
                 </dt>
                 <dd className="mono">
                   {fmtNumber(graph.nodes.reduce((sum, node) => sum + node.tokens_in, 0))} / {fmtNumber(graph.nodes.reduce((sum, node) => sum + node.tokens_out, 0))}
                 </dd>
               </div>
               <div className="kv-row">
-                <dt>Review verdict</dt>
+                <dt>评审结论</dt>
                 <dd>
-                  {graph.review?.verdict ? `${graph.review.verdict} (${graph.review.score ?? '—'})` : <span className="dim">not available</span>}
+                  {graph.review?.verdict ? `${graph.review.verdict === 'approve' ? '通过' : '需修复'}（${graph.review.score ?? '—'}）` : <span className="dim">暂无评审</span>}
                 </dd>
               </div>
               <div className="kv-row">
-                <dt>Retry / repair edges</dt>
+                <dt>重试 / 修复边</dt>
                 <dd>{repairEdges.length}</dd>
               </div>
             </div>
