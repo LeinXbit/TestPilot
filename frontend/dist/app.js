@@ -105,6 +105,7 @@ const api = {
   deleteTarget: (id) => request(`/api/targets/${id}`, { method: 'DELETE' }),
   checkTarget: (key) => request(`/api/targets/${encodeURIComponent(key)}/check`, { method: 'POST', body: '{}' }),
   models: () => request('/api/system/models'),
+  runtimes: () => request('/api/system/runtimes'),
   agents: () => request('/api/agents'),
   knowledge: () => request('/api/knowledge'),
   searchKnowledge: (query, target_key) => request('/api/knowledge/search', { method: 'POST', body: JSON.stringify({ query, target_key }) }),
@@ -1532,9 +1533,10 @@ function openTargetModal() {
 
 /* ------------------------------------------------------------------ Models & Agents */
 async function loadModelsPage() {
-  const [layer, status] = await Promise.all([api.models(), refreshStatus()])
+  const [layer, status, runtimes] = await Promise.all([api.models(), refreshStatus(), api.runtimes().catch(() => ({}))])
   state.modelLayer = layer
   state.status = status
+  state.runtimes = runtimes
   renderModels()
 }
 
@@ -1544,17 +1546,20 @@ function renderModels() {
   const profiles = Object.entries(layer.profiles || {})
   const roleOrder = ['default', 'requirement', 'knowledge', 'test_design', 'review', 'defect']
   const roles = roleOrder.map((r) => [r, layer.roles?.[r]]).filter(([, v]) => v)
+  const runtimeInfo = state.runtimes || {}
+  const runtimeRoles = ['requirement', 'knowledge', 'test_design', 'review', 'defect'].map((r) => [r, runtimeInfo.roles?.[r]]).filter(([, v]) => v)
+  const runtimeOverrides = runtimeRoles.filter(([, r]) => r.configured).length
   const roleLabels = { default: 'Global default', requirement: 'Requirement Agent', knowledge: 'Knowledge / Agentic RAG', test_design: 'Test Design Agent', review: 'Review / Critic Agent', defect: 'Defect Analysis Agent' }
   root.innerHTML = `
     <div class="page-head">
-      <div><div class="eyebrow">MODEL PROVIDER LAYER</div><h1>Models &amp; Agents</h1><p>Agents depend on a provider-neutral contract. Route local Ollama and OpenAI-compatible cloud APIs globally, per agent, or per task.</p></div>
+      <div><div class="eyebrow">MODEL &amp; RUNTIME LAYER</div><h1>Models &amp; Agents</h1><p>Route provider-neutral models globally, per agent or per task — and optionally replace reasoning agents with a local CLI runtime while validation, execution and approval stay deterministic.</p></div>
       <div class="page-head-actions"><button class="btn btn-ghost" id="md-refresh">${ic('refresh', 14)} Refresh</button></div>
     </div>
     <div class="metric-strip">
       <div class="metric-mini"><span>DEFAULT PROFILE</span><strong class="mono">${esc(layer.default_profile || '—')}</strong></div>
       <div class="metric-mini"><span>PROVIDER PROFILES</span><strong class="mono">${profiles.length}</strong></div>
       <div class="metric-mini"><span>ROUTED ROLES</span><strong class="mono">${roles.length}</strong></div>
-      <div class="metric-mini"><span>OVERRIDE SYNTAX</span><strong class="mono">provider:model</strong></div>
+      <div class="metric-mini"><span>EXTERNAL RUNTIMES</span><strong class="mono">${runtimeOverrides} / ${runtimeRoles.length}</strong></div>
     </div>
     <div class="model-grid">
       ${profiles.map(([name, p]) => `<section class="panel model-card">
@@ -1585,6 +1590,24 @@ function renderModels() {
         </tr>`).join('')}</tbody>
       </table></div>
     </section>
+    <section class="panel">
+      <header class="panel-head"><div><h2 class="panel-title">Agent runtime matrix</h2><p class="panel-sub">Reasoning roles are replaceable · validator / executor / dedup / approval stay deterministic in-process</p></div><span class="tag">${esc(runtimeInfo.contract || 'testpilot.agent.v1')}</span></header>
+      <div class="table-scroll"><table class="dtable">
+        <thead><tr><th>AGENT ROLE</th><th>RUNTIME</th><th>EXECUTOR / MODEL</th><th>SOURCE</th><th>STATUS</th></tr></thead>
+        <tbody>${runtimeRoles.map(([role, r]) => {
+          const isCmd = r.type === 'command'
+          const exec = r.error ? r.error : isCmd ? `${r.executable || r.name} · timeout ${r.timeout_s ?? '—'}s · ${r.contract || ''}` : `${r.provider || '—'} · ${r.model || '—'}`
+          return `<tr>
+            <td><div class="cell-title">${esc(roleLabels[role] || role)}</div><div class="cell-sub mono">${esc(role)}</div></td>
+            <td>${badge(r.configured ? 'running' : 'ok', r.configured ? 'EXTERNAL COMMAND' : 'BUILT-IN LLM', r.configured ? 'blue' : 'green')}</td>
+            <td class="mono">${esc(exec)}</td>
+            <td><span class="tag">${esc(r.source || 'default')}</span></td>
+            <td>${r.error ? badge('failed', 'CONFIG ERROR', 'red') : badge('ok', 'READY', 'green')}</td>
+          </tr>`
+        }).join('')}</tbody>
+      </table></div>
+      ${runtimeInfo.config_error ? `<div class="panel-body"><div class="errorbar">${ic('alert', 15)}<span>${esc(runtimeInfo.config_error)}</span></div></div>` : ''}
+    </section>
     <div class="grid-2">
       <section class="panel">
         <header class="panel-head"><div><h2 class="panel-title">How routing is configured</h2><p class="panel-sub">Environment variables · no hard-coded keys</p></div></header>
@@ -1600,13 +1623,14 @@ function renderModels() {
         </div>
       </section>
       <section class="panel">
-        <header class="panel-head"><div><h2 class="panel-title">External coding agent runtimes</h2><p class="panel-sub">Architectural boundary · post-MVP</p></div>${badge('waiting_review', 'RESERVED', 'purple')}</header>
+        <header class="panel-head"><div><h2 class="panel-title">External agent runtimes</h2><p class="panel-sub">User-supplied local CLI agent · protocol ${esc(runtimeInfo.contract || 'testpilot.agent.v1')}</p></div>${badge(runtimeOverrides ? 'running' : 'ok', runtimeOverrides ? `${runtimeOverrides} OVERRIDDEN` : 'AVAILABLE', runtimeOverrides ? 'blue' : 'green')}</header>
         <div class="panel-body">
-          <p class="target-desc">Codex CLI, Claude Code and similar coding agents are <strong>execution runtimes</strong>, not LLM providers. TestPilot keeps them outside the model layer so the core workflow never depends on local CLI login state or shell permissions.</p>
+          <p class="target-desc">A user's own coding agent (Codex CLI, Claude Code or a custom wrapper) can replace any reasoning role. TestPilot passes an <code>AgentTask</code> envelope with role, prompt, context and JSON Schema, then validates the returned JSON with Pydantic and bounded repair retries. MCP user agents can also drive TestPilot directly through the local MCP server.</p>
           <div class="kv-list">
-            <div class="kv"><span>Planned contract</span><code>BaseAgentRuntime.detect / execute / status / terminate</code></div>
-            <div class="kv"><span>Isolation</span><code>process workdir · timeout · permission whitelist</code></div>
-            <div class="kv"><span>Current MVP</span><code>LLM providers + deterministic executor only</code></div>
+            <div class="kv"><span>Runtime contract</span><code>AgentTask / AgentContext / AgentResult</code></div>
+            <div class="kv"><span>Local configuration</span><code>AGENT_RUNTIMES_JSON={"test_design":{"type":"command","command":["my-agent-cli"],"timeout_s":180}}</code></div>
+            <div class="kv"><span>Isolation</span><code>no shell · bounded timeout · Pydantic boundary validation · MCP callers cannot set commands</code></div>
+            <div class="kv"><span>Deterministic core</span><code>${esc((runtimeInfo.deterministic_components || []).join(' · ') || 'validator · executor · dedup · approval')}</code></div>
           </div>
         </div>
       </section>
