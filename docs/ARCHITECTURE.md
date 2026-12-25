@@ -64,8 +64,8 @@ Frontend (React/Vite console, frontend/dist) ──► FastAPI routes (backend/a
 `TestTarget` rows in SQLite represent user-configured systems under test:
 
 - `adapter_type`: `openapi` (imports Swagger/OpenAPI JSON or YAML from file path or URL) or `http` (manually listed endpoints).
-- `base_url`, `spec_url`, `auth_type` (`none`/`bearer`/`basic`/`api_key`), `auth_config` (secrets stored locally and masked in API responses), static `headers`.
-- `environment` (`development`/`testing`/`staging`/`production`), `allow_write`, `authorized`.
+- `base_url`, `spec_url`, `auth_type` (`none`/`bearer`/`basic`/`api_key`), `auth_config` (encrypted at rest, decrypted only inside adapters, masked as `***` in API responses), static `headers` (sensitive headers masked, encrypted at rest).
+- `environment` (`development`/`testing`/`staging`/`production`), `allow_write`, `authorized` (default `false`; must be explicitly granted before use).
 - `endpoints_json`: normalized endpoint catalogue; for OpenAPI it is regenerated from the spec on create/update.
 
 At runtime a row is exposed under the adapter key `tgt:<target_id>` through `get_adapter(key)`. `Task.target_key` stores that key, so the workflow stays unaware that the target came from the database.
@@ -129,11 +129,11 @@ The five reasoning roles (`requirement`, `knowledge`, `test_design`, `review`, `
 
 ### 4.2 Core service facade and project artifacts
 
-`backend/core/service.py` centralizes the plugin workflow above the existing services/graph without changing workflow semantics:
+`backend/core/` is split by responsibility: `service.py` exposes the shared workflow/job orchestration facade, `views.py` holds input models and read-only projections, `contract.py` inspects API contracts, `requirements.py` runs persisted requirement-analysis jobs, `reporting.py` projects read-only reports, and `state.py` owns in-process coordination primitives. MCP and REST adapters call this package only:
 
 - A project is a task-backed test workspace (`project_id` == task id). Projects are always created with `auto_approve=false`; `ProjectCreateInput` forbids extra fields such as `auto_approve` and validates allowed hosts.
-- Reusable artifacts live atomically under `runs/{task_id}/`: `requirement_analysis.json` (cached RequirementAnalysis keyed by requirement text SHA256 and reused by `generate_test_cases`), `requirement_analysis_job.json` (async job state; orphaned workers after restart are reported failed), and `approval.json` (recorded human decision with source/note/timestamp). The LangGraph checkpoint remains the source of truth for execution approval.
-- Background workers are registered in-process; `get_project_status` merges task state, analysis job, approval and report readiness into a single `phase` plus `next_actions`, so MCP clients do not need to know internal graph node names.
+- Reusable artifacts live atomically under `runs/{task_id}/`: `requirement_analysis.json` (cached RequirementAnalysis keyed by requirement text SHA256 and reused by `generate_test_cases`), `requirement_analysis_job.json` (compatibility mirror; the durable `background_jobs` row is authoritative), and `approval.json` (recorded human decision with source/note/timestamp). The LangGraph checkpoint remains the source of truth for execution approval.
+- Long-running work is recorded in the `background_jobs` table (`kind`, `status`, `attempt`, `timeout_s`, `heartbeat_at`, `worker_pid`, `cancel_requested`, `result_json`, `error`). Workers heartbeat while active; cancellation is cooperative between graph nodes (the runner streams node updates and stops after the current node), timeout requests cancellation, and startup reconciliation marks leftover active jobs as `interrupted` while keeping them retryable from the last checkpoint. `get_project_status` merges task state, analysis job, approval and report readiness into a single `phase` plus `next_actions`.
 - Existing REST routes and the MCP server share the core task creator, workflow runner, services and database. Future adapters (HTTP MCP transport, IDE plugin, CLI) should call `backend/core` rather than reaching into graph internals.
 
 ## 5. Environment Inspector
@@ -188,6 +188,16 @@ Cost controls: API-first default with provider/role routing (use cheaper or loca
 - `test_targets`: configured targets (see `backend/database/models.py`).
 - `tasks.target_id`, `tasks.model_override`, `tasks.trace_id`, `tasks.trace_url`, `tasks.trace_backend`: target reference, per-run model override and observability correlation/backend.
 - `test_cases.review_json`: review agent output (existing forward migration in `backend/database/session.py`).
+- `background_jobs`: durable background job ledger with retries/attempts, timeouts, heartbeats, cancellation requests and terminal results.
+
+## 11. Security, secrets, and background job reliability
+
+- **Admin API authentication** (`backend/security/admin_auth.py`): every `/api/*` route except `/api/auth/session` and `/api/auth/login` requires authentication. Mutating requests require `Authorization: Bearer <ADMIN_API_TOKEN>`; `GET/HEAD` report downloads may also use the HttpOnly `testpilot_admin` cookie issued by login. Token resolution prefers `ADMIN_API_TOKEN`, otherwise a random token is generated in `ADMIN_TOKEN_FILE` (mode 0600). Loopback bootstrap (returning the token to a browser only when the client is loopback, the Host header is loopback, the file token is in use, and `ADMIN_ALLOW_LOCAL_BOOTSTRAP=true`) exists for local development; remote/shared deployments should set an explicit token. CORS is restricted to `CORS_ALLOW_ORIGINS` with wildcard entries ignored.
+- **At-rest secrets** (`backend/security/secrets.py`): model API keys, target credentials/headers, and command Runtime env values are encrypted with Fernet before being written to `PlatformConfig` or `TestTarget` rows. The key comes from `SECRET_ENCRYPTION_KEY` or an auto-generated `SECRET_KEY_FILE` (0600). Old plaintext rows are migrated idempotently at startup (`services/secret_migration.py`). Reading through control-plane APIs decrypts then masks secrets; config history stores ciphertext, and rollback decrypts for runtime use without re-encrypting. Deleting a Provider/Runtime Profile scrubs its secret fields from historical config payloads.
+- **Optimistic concurrency**: configuration save/rollback endpoints accept `expected_version`; stale writes fail with HTTP 409 (`ConfigConflictError`) instead of silently overwriting concurrent edits. Cross-process file locks serialize writes around SQLite.
+- **External command Runtime isolation** (`backend/agent_runtime/command.py`): argv execution without a shell, whitelisted inherited OS environment variables plus explicitly allowed `env_from` keys (sensitive names and `TESTPILOT_*` rejected), bounded stdout/stderr bytes, timeout plus process-tree termination, temporary task-file cleanup, and no inline test execution for unsaved command profiles.
+- **Durable jobs** (`backend/services/jobs.py`): `background_jobs` rows are created before workers start; `start_workflow_job`, `cancel_task`, `retry_task`, and `get_task_jobs` are shared by REST and MCP. Runner streaming checks cancellation between graph nodes; timeout requests cancellation; startup and status reads reconcile dead workers/stale heartbeats into `interrupted` so nothing stays stuck as `running`.
+- **Admin/frontend flow**: the console authenticates via `AuthGate` (loopback bootstrap or token entry), sends Bearer tokens on API calls, and exposes cancel confirmation plus retry/resume actions on the run detail page. E2E smoke prepares its own completed task through the public API when the database is clean.
 
 ## 10. Where to change what
 
@@ -201,5 +211,5 @@ Cost controls: API-first default with provider/role routing (use cheaper or loca
 | Add workflow stage | `backend/graph/nodes.py`, `workflow.py`, `state.py`, `services/analytics.py` catalog |
 | Add observability field/backend | `backend/observability/tracing.py` (+ call sites runner / node decorator / LLM client) |
 | Add golden dataset or metric | `backend/evaluation/datasets/*.json`, `backend/evaluation/metrics.py` |
-| Add UI screen | `frontend/dist/app.js` + `styles.css` (or replace with React against the same `/api`) |
+| Add UI screen | `frontend/src/pages/*` + `components/*` using the typed `frontend/src/api` facade; rebuild `frontend/dist`; keep business logic out of transport code |
 | Add report field | `backend/reporting/generator.py` + `services/analytics.py` |

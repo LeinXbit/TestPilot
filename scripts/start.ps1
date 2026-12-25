@@ -22,9 +22,8 @@ if ($Mock) {
     if ($gva) {
         Write-Host "检测到 gin-vue-admin :8888 已在运行"
     } else {
-        Write-Host "提示：未检测到 gin-vue-admin (:8888)。请先在 D:\gin-vue-admin 启动服务，"
-        Write-Host "      推荐使用 Redis 缓存配置（captcha 答案存于 docker Redis :6380）："
-        Write-Host "      docker compose up -d redis; .\scripts\start-gva.ps1"
+        Write-Host "提示：未检测到 gin-vue-admin (:8888)。如需使用该示例目标，请先在本机启动 gin-vue-admin 服务。"
+        Write-Host "      也可跳过此步，直接在控制台接入你自己的 OpenAPI / HTTP 测试目标。"
     }
 }
 
@@ -37,4 +36,4 @@ Write-Host "已启动："
 Write-Host "  TestPilot 控制台 : http://127.0.0.1:8000/ui/"
 Write-Host "  FastAPI 文档     : http://127.0.0.1:8000/docs"
 if ($Mock) { Write-Host "  Mock API 文档    : http://127.0.0.1:8001/docs" }
-Write-Host "真实 Ollama 模式默认使用 OLLAMA_BASE_URL/OLLAMA_MODEL；加 -Offline 可切换离线桩（仅自动化测试/演示）"
+Write-Host "管理接口默认需要认证：浏览器通过本机 loopback 会话自动完成引导；外部脚本请使用 ADMIN_API_TOKEN 或读取本机 data/admin_token。"

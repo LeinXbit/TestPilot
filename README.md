@@ -26,6 +26,9 @@
 | 完整 Agent 职责 | Supervisor、Requirement、Agentic RAG Knowledge、Test Design、Review/Critic、API Discovery、Deterministic Executor、Defect Analysis、Report |
 | 质量门 | TestCase Validator 硬校验、语义场景去重、需求覆盖与用例数量门、确定性失败预分类、有限修复重试 |
 | 可观测性 | 规范化 `auto / local / langfuse / off`；任务 = Trace、节点 = Span、模型或外部 Runtime = Generation；本地 JSONL 轨迹默认可用，Langfuse 缺失时优雅降级 |
+| 安全基线 | 所有 `/api/*` 控制面接口默认要求管理员认证（Bearer Token；本机浏览器通过 loopback bootstrap 自动换取会话）；CORS 收紧到配置来源；外部命令 Runtime 使用安全环境变量白名单、输出上限与进程树终止；未保存的命令 Runtime 禁止内联测试；目标默认未授权，鉴权信息与自定义请求头只写不读并脱敏 |
+| 密钥与配置保护 | 模型 API Key、目标凭据、Runtime 环境变量使用 Fernet 加密落库（启动时自动迁移旧明文）；历史版本同样以密文保存，删除 Provider / Runtime 后自动清理历史版本中的旧密钥；配置写入带 `expected_version` 乐观锁，冲突返回 409；密钥查询/回滚/历史版本均不回显明文 |
+| 可靠后台任务 | 需求分析、用例设计与测试执行均记录到 `background_jobs`（尝试次数、超时上限、心跳、worker PID）；支持取消、超时中止与检查点重试；服务重启或 worker 心跳超时后自动将中断任务标记为 `interrupted / failed` 并允许重试；运行详情页展示后台任务记录与取消确认 |
 | Golden Dataset | 版本化需求快照、预埋缺陷场景、有效率/覆盖率/检出率/误报/Token/耗时指标、阈值门禁与版本对比 |
 | 中文主题控制台 | React 18 + TypeScript + Vite；浅色/深色/跟随系统三态主题；中文界面；TanStack Query 服务端状态与 Hash 路由兼容 `/ui/` 静态挂载 |
 | 基础设施 | SQLite、本地 hash embedding（向量库可扩展）、Docker Compose 可选 Redis/Qdrant/MySQL；OpenAPI/HTTP 适配器运行时加载 |
@@ -62,10 +65,16 @@ LLM_API_KEY=sk-...
 
 也可以启动后在控制台 **模型与 Agent 运行时 → 模型 Provider** 中可视化新增、测试、设置默认模型与角色路由；控制台保存的配置拥有更高优先级，并带版本历史与回滚。密钥只放在环境变量或本地配置中，不会写入仓库或被 API 回显。
 
-可选中间件（Redis 用于验证码夹具等，Qdrant 用于向量检索）：
+配置保存后，密钥（模型 API Key、目标鉴权信息、Runtime 环境变量）会使用 Fernet 加密存储；设置 `SECRET_ENCRYPTION_KEY`（或让系统自动生成 `data/secret.key`）即可，旧明文会在启动时自动迁移。**管理接口认证**默认开启：远程或多人部署请设置强随机 `ADMIN_API_TOKEN`；本机开发可留空，此时系统在 `ADMIN_TOKEN_FILE`（默认 `data/admin_token`）生成随机 Token，只有本机回环地址的浏览器可以自动完成引导，外部脚本需读取该 Token 或使用 `Authorization: Bearer`。如需彻底关闭本机自动引导，设置 `ADMIN_ALLOW_LOCAL_BOOTSTRAP=false`。`CORS_ALLOW_ORIGINS` 仅允许列出的控制台来源。
+
+后台任务默认超时 30 分钟（`JOB_TIMEOUT_S=1800`）、心跳超时 5 分钟（`JOB_HEARTBEAT_TIMEOUT_S=300`）；服务重启后会把之前仍处于排队/运行中的任务恢复为中断状态，并在运行详情页允许重试。
+
+可选中间件（Redis 用于验证码夹具等，Qdrant 用于向量检索；MySQL 需先设置环境变量 `MYSQL_ROOT_PASSWORD`）：
 
 ```powershell
 docker compose up -d redis
+# 或启用 MySQL 中间件（不要提交真实密码）：
+# $env:MYSQL_ROOT_PASSWORD="<set-a-strong-password>"; docker compose --profile mysql up -d
 ```
 
 ### 3. 启动
@@ -76,7 +85,10 @@ docker compose up -d redis
 
 - 控制台：<http://127.0.0.1:8000/ui/>
 - OpenAPI：<http://127.0.0.1:8000/docs>
-- 健康检查：`GET /health`（只探测当前启用的 Provider 与已授权目标；未启用的 Ollama/中间件不会显示为核心故障）
+- 健康检查：`GET /health`（公开；返回 `auth_required`，只探测当前启用的 Provider 与已授权目标；未启用的 Ollama/中间件不会显示为核心故障）
+- 管理员会话：`GET /api/auth/session`、`POST /api/auth/login`；所有控制面写接口必须携带 `Authorization: Bearer <ADMIN_API_TOKEN>`（只读下载可使用登录后设置的 HttpOnly Cookie）
+
+服务默认仅监听 `127.0.0.1:8000`。不要将未配置 `ADMIN_API_TOKEN` 的实例直接暴露到公网；如需跨主机访问，请显式配置强 Token 与反向代理 HTTPS，并调整 `CORS_ALLOW_ORIGINS`。
 
 ### 4. 首次使用流程
 
@@ -116,6 +128,8 @@ npm --prefix frontend run test:e2e  # 控制台冒烟验收（需后端运行且
 | `GET /api/targets`、`POST /api/targets`、`GET/PUT/PATCH/DELETE /api/targets/{id}` | 显式测试目标管理（`default_target: null`，`explicit_target_required: true`）；OpenAPI/HTTP 导入与授权 |
 | `POST /api/targets/{target_key}/check` | Environment Inspector：授权、连通性、接口解析、认证、依赖与写范围检查 |
 | `POST /api/tasks` | 创建任务；必须显式提供 `target_id`、`target_key` 或 `base_url`（自定义地址需同时提供目标标识） |
+| `POST /api/tasks/{id}/cancel`、`POST /api/tasks/{id}/retry`、`GET /api/tasks/{id}/jobs` | 取消当前后台任务（用户确认或超时）、从检查点重试、查询持久化后台任务记录（含尝试次数/心跳/中断状态） |
+| `GET /api/auth/session`、`POST /api/auth/login` | 管理员认证会话：loopback 浏览器自动引导或显式登录；所有 `/api/*` 业务请求需 Bearer Token |
 | `GET /api/tasks/{id}/graph`、`/trace`、`/trace/local` | 节点状态与 Agent 编排图、Trace 摘要与本地 JSONL 事件 |
 | `GET /api/evaluations*` | Golden Dataset 评估列表、数据集、详情与版本对比 |
 
@@ -231,8 +245,11 @@ $env:PYTHONIOENCODING='utf-8'
 
 - 自动化测试使用临时 SQLite / 临时知识库与 `LLM_MODE=offline` 桩，不消耗真实模型时间，也不写入仓库知识库目录；测试桩只验证系统逻辑，不代表模型生成质量。
 - `tests/test_control_plane.py` 覆盖模型 Provider CRUD/密钥脱敏/连接测试/路由/回滚、Runtime Profile 协议握手与绑定回滚、知识库新增/检索/删除/重建索引、系统白名单版本回滚、显式目标校验、MCP 配置诊断与健康检查中性降级。
+- 新增安全与可靠性测试：`tests/test_security_baseline.py`（认证边界、CORS、内联命令限制、CLI 环境隔离、目标默认未授权与脱敏）、`tests/test_security_config.py`（密钥加密落库、历史版本清理、旧明文迁移、`expected_version` 并发冲突）、`tests/test_reliability_jobs.py`（持久化任务、取消/重试、超时心跳、重启恢复）。
+- 控制面与 MCP 请求需要管理员 Token；自动化测试通过 `ADMIN_API_TOKEN` 注入固定测试 Token。配置写接口支持 `expected_version`，版本过期返回 HTTP 409。
 - 其余测试覆盖模型路由、Agent Runtime 协议、Core Service 全链路、MCP stdio 端到端、可观测性降级、Golden Dataset 评估与测试目标适配。
-- 前端 `frontend/src/**/*.test.ts` 使用 Vitest 覆盖 API 错误归一化与格式化工具；`frontend/e2e/console-smoke.mjs` 通过真实浏览器覆盖全部路由、主题切换、检索、已完成任务视图、显式目标新建项目表单与移动端布局；`frontend/e2e/full-flow.mjs` 从 Web 完成「显式选择目标 → 创建 → 生成 → 审批 → 执行 → 报告」真实闭环（需真实模型与可选的 Mock Shop 夹具）。
+- 前端 `frontend/src/**/*.test.{ts,tsx}` 使用 Vitest 覆盖 API 错误归一化、格式化工具、目标卡片与 Agent Runtime 表单/脱敏逻辑；`frontend/e2e/console-smoke.mjs` 不依赖库中已有历史任务：没有 completed 任务时通过公共 API 自动创建一个隔离任务再验证只读视图；`frontend/e2e/full-flow.mjs` 从 Web 完成「显式选择目标 → 创建 → 生成 → 审批 → 执行 → 报告」真实闭环（需真实模型与可选的 Mock Shop 夹具）。
+- CI（`.github/workflows/ci.yml`）执行后端 pytest 与前端 typecheck / unit test / production build。
 
 ## 目录
 
@@ -241,8 +258,8 @@ backend/
   agent_runtime/  Runtime 契约、内置 LLM Runtime、命令 Runtime、持久化注册表与降级解析
   agents/         专业 Agent、Prompt 模板、LLM 客户端、校验器
   api/            tasks / targets / system / control / documents / evaluations 路由
-  core/           共享 Core Service 门面（项目、契约、需求任务、设计、审批、执行、报告）
-  database/       SQLAlchemy 模型与会话（含 forward-only SQLite 迁移）
+  core/           共享 Core Service 门面（项目、契约、需求任务、设计、审批、执行、报告）；views / contract / requirements / reporting / state 分模块
+  database/       SQLAlchemy 模型与会话（含 forward-only SQLite 迁移、background_jobs 持久化任务）
   evaluation/     Golden Dataset、确定性指标、阈值门禁、版本对比与评估 CLI
   executor/       HTTPX 执行器、占位符夹具、断言、suite builder
   graph/          LangGraph 状态、节点、工作流、runner
@@ -251,18 +268,20 @@ backend/
   rag/            知识库摄取、embedding、混合检索
   reporting/      Markdown/HTML 报告生成
   schemas/        Pydantic 契约
-  services/       tasks / targets / analytics / platform_config / runtime_config / knowledge_config / system_config / mcp_diagnostics
+  security/       管理接口认证中间件、敏感字段脱敏、Fernet 密钥加密
+  services/       tasks / targets / analytics / platform_config / runtime_config / knowledge_config / system_config / jobs / secret_migration / mcp_diagnostics
   targets/        TargetAdapter 契约 + OpenAPI/HTTP 与可选示例适配器
   mcp_server.py   本地 stdio MCP Server
 frontend/
   dist/           React/Vite 构建产物（FastAPI 在 /ui/ 提供）
-  src/            控制台源码：api 客户端与类型、components、pages、lib 主题与常量
+  src/            控制台源码：api 客户端与类型、components（含 TargetCards / runtime 表单组件）、pages、lib 主题与常量
   e2e/            Playwright 浏览器冒烟与完整闭环验收脚本
 knowledge_base/   内置领域知识（custom/ 为用户运行时上传目录，不纳入版本控制）
 sample_docs/      示例需求文档
 scripts/          start.ps1 等启动脚本
 docs/             ARCHITECTURE.md
-docker-compose.yml  Redis / Qdrant / MySQL 可选中间件
+.github/          CI 工作流（后端测试 + 前端类型检查/单测/构建）
+docker-compose.yml  Redis / Qdrant / MySQL 可选中间件（MySQL 密码必须由环境变量注入）
 ```
 
 ---

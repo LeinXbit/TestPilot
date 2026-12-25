@@ -108,7 +108,7 @@ class Settings(BaseSettings):
     gin_vue_admin_base_url: str = "http://127.0.0.1:8888"
     gin_vue_admin_username: str = "admin"
     gin_vue_admin_password: str = "123456"
-    gin_vue_admin_swagger_path: Path = Path(r"D:\gin-vue-admin\server\docs\swagger.json")
+    gin_vue_admin_swagger_path: Path = Path("./vendor/gin-vue-admin/server/docs/swagger.json")
     allowed_target_hosts: str = "127.0.0.1,localhost"
     mock_bug_mode: bool = False
 
