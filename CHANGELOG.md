@@ -1,5 +1,37 @@
 # Changelog
 
+## v0.7.0 — Agent Runtime layer & MCP plugin surface
+
+### Added
+
+- Replaceable per-role Agent Runtime layer (`backend/agent_runtime/`):
+  - runtime-neutral `AgentTask` / `AgentContext` / `AgentResult` contract (`testpilot.agent.v1`);
+  - built-in `LLMRuntime` wraps the existing Ollama / OpenAI-compatible / stub `LLMClient` and keeps three-level model routing intact;
+  - generic local `CommandRuntime` executes a user-supplied CLI agent from a temp JSON envelope without a shell, with bounded timeout and clean stdout/JSON error reporting; no vendor-specific CLI adapter is hard-coded;
+  - `RuntimeBackedAgentClient` validates every result with Pydantic, performs bounded repair retries with `context.previous_error`, emits `llm.<node>` Generation spans and `runtime_call` audit events;
+  - deterministic Validator, dedup, Executor, approval gate and report template remain in-process and cannot be replaced;
+  - `GET /api/system/runtimes` and a live per-role runtime matrix on the Models & Agents console page.
+- Shared Core Service facade (`backend/core/`):
+  - project creation with `auto_approve` forbidden and allowed-host validation;
+  - API contract inspection with fixture/auth/error/readiness summary;
+  - async requirement analysis job with cached `RequirementAnalysis` (SHA256-keyed) reused by the design workflow;
+  - async test-case generation paused at the human approval gate;
+  - explicit, persisted approval record (`approved_case_ids`, note, source, timestamp) that must match the LangGraph checkpoint before execution;
+  - async execution and consolidated report retrieval with `phase`, `stats` and `next_actions`; project artifacts are stored atomically under `runs/{task_id}/`.
+- Local stdio MCP server (`backend/mcp_server.py`) with 9 business-level tools: `create_test_project`, `analyze_api_contract`, `analyze_requirements`, `generate_test_cases`, `get_generated_cases`, `approve_test_cases`, `run_api_tests`, `get_project_status`, `get_test_report`.
+  - Long-running operations return immediately with `project_id` and are polled via `get_project_status`;
+  - MCP callers cannot pass local paths, shell commands, runtime config or `auto_approve`;
+  - approval is mandatory (`confirmed=true`) and execution refuses without recorded approval;
+  - projects created over MCP use the same SQLite workspace and appear in the Web console.
+- Tests: `tests/test_agent_runtime.py`, `tests/test_core_service.py`, `tests/test_mcp_server.py` (real stdio MCP client flow).
+
+### Changed
+
+- Requirement Agent reuses validated cached requirement analysis when available.
+- REST task creation shares the Core Service creator (`source=web` audit event).
+- Models & Agents console page replaces the reserved runtime placeholder with live runtime matrix and configuration guidance; console version is `v0.7.0`.
+- `mcp` Python SDK dependency added; version bumped to `0.7.0`.
+
 ## v0.6.0 — Golden Dataset evaluation & normalized observability
 
 ### Added

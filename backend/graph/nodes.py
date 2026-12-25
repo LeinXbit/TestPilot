@@ -12,7 +12,7 @@ from sqlalchemy import delete, select
 from backend.agents.defect_analysis import analyze_defect, deterministic_defect, merge_preliminary
 from backend.agents.failure_classifier import classify_failure, normalize_category
 from backend.agents.knowledge import grade_evidence, heuristic_grade, heuristic_queries, plan_retrieval
-from backend.agents.llm import LLMClient
+from backend.agent_runtime import get_agent_client
 from backend.agents.requirement import analyze_requirements
 from backend.agents.review import deterministic_review, review_cases
 from backend.agents.supervisor import SupervisorAgent
@@ -23,7 +23,6 @@ from backend.database.models import (
     DefectRecord,
     Execution,
     KbChunk,
-    Requirement,
     Task,
     TestCaseRecord,
 )
@@ -39,8 +38,12 @@ from backend.schemas.knowledge import KnowledgeGrade, KnowledgePlan
 from backend.schemas.requirement import RequirementAnalysis
 from backend.schemas.review import ReviewIssue, ReviewResult
 from backend.schemas.test_case import TestCase
+from backend.services.project_artifacts import (
+    load_cached_requirement_analysis,
+    save_requirement_analysis,
+)
 from backend.services.events import log_event, update_task
-from backend.services.tasks import list_requirements
+from backend.services.tasks import list_requirements, replace_requirements
 from backend.targets import get_adapter
 
 
@@ -240,28 +243,39 @@ def api_discovery_node(state: TestState) -> dict[str, Any]:
 def requirement_agent_node(state: TestState) -> dict[str, Any]:
     settings = get_settings()
     task_id = state["task_id"]
-    llm = LLMClient(settings, task_id=task_id, node="requirement", model_override=state.get("model_override"))
-    result = analyze_requirements(llm, state["requirement_text"])
+    requirement_text = state["requirement_text"]
+    # Reuse a validated requirement analysis produced by an earlier standalone
+    # analyze_requirements call (same requirement text) to avoid duplicate LLM work.
+    cached = load_cached_requirement_analysis(settings, task_id, requirement_text)
+    if cached:
+        try:
+            cached_analysis = RequirementAnalysis.model_validate(cached)
+        except Exception as exc:  # noqa: BLE001 - ignore corrupt cache and re-run the agent
+            log_event(task_id, "requirement_agent", "warning", {"fallback": "rerun", "cache_error": str(exc)[:300]})
+        else:
+            if cached_analysis.requirements:
+                replace_requirements(task_id, cached_analysis.model_dump())
+                log_event(
+                    task_id,
+                    "requirement_agent",
+                    "requirement_cache_hit",
+                    {"requirements": len(cached_analysis.requirements)},
+                )
+                return {"requirement_analysis": cached_analysis.model_dump(), "error": None}
+
+    llm = get_agent_client("requirement", settings, task_id=task_id, model_override=state.get("model_override"))
+    result = analyze_requirements(llm, requirement_text)
     analysis: RequirementAnalysis = result.data
     if not analysis.requirements:
         return {"error": "Requirement Agent 未能从需求文档中抽取到可测需求"}
 
-    with session_scope() as session:
-        session.execute(delete(Requirement).where(Requirement.task_id == task_id))
-        for req in analysis.requirements:
-            session.add(
-                Requirement(
-                    task_id=task_id,
-                    req_key=req.id,
-                    title=req.title,
-                    description=req.description,
-                    priority=req.priority,
-                    rules_json=[r.model_dump() for r in req.rules],
-                    acceptance_json=req.acceptance_criteria,
-                    ambiguities_json=req.ambiguities,
-                )
-            )
-    return {"requirement_analysis": analysis.model_dump(), "error": None}
+    payload = analysis.model_dump()
+    replace_requirements(task_id, payload)
+    try:
+        save_requirement_analysis(settings, task_id, requirement_text, payload)
+    except OSError:
+        pass
+    return {"requirement_analysis": payload, "error": None}
 
 
 @traced("knowledge_agent")
@@ -272,7 +286,7 @@ def knowledge_agent_node(state: TestState) -> dict[str, Any]:
     target_key = state.get("target_key") or "mock_shop"
     analysis = RequirementAnalysis.model_validate(state["requirement_analysis"])
     requirements = _requirements_list(analysis.model_dump())
-    llm = LLMClient(settings, task_id=task_id, node="knowledge", model_override=state.get("model_override"))
+    llm = get_agent_client("knowledge", settings, task_id=task_id, model_override=state.get("model_override"))
     max_rounds = max(1, settings.knowledge_max_rounds)
 
     try:
@@ -400,7 +414,7 @@ def test_design_agent_node(state: TestState) -> dict[str, Any]:
             for req in analysis.requirements
             if req.id in set(subset)
         ]
-    llm = LLMClient(settings, task_id=task_id, node="test_design", model_override=state.get("model_override"))
+    llm = get_agent_client("test_design", settings, task_id=task_id, model_override=state.get("model_override"))
     outcome: DesignOutcome = design_test_cases(
         llm,
         analysis.model_dump(),
@@ -558,7 +572,7 @@ def review_agent_node(state: TestState) -> dict[str, Any]:
     required_min_cases = _required_min_cases(analysis, settings)
     coverage = _coverage(analysis, cases, required_min_cases)
     deterministic = deterministic_review(requirements, coverage, required_min_cases, validation_report)
-    llm = LLMClient(settings, task_id=task_id, node="review", model_override=state.get("model_override"))
+    llm = get_agent_client("review", settings, task_id=task_id, model_override=state.get("model_override"))
     llm_review: ReviewResult | None = None
     try:
         result = review_cases(
@@ -825,7 +839,7 @@ def defect_analysis_node(state: TestState) -> dict[str, Any]:
 
         # 2) Defect Analysis Agent explains the failure; deterministic category/evidence stays authoritative.
         try:
-            llm = LLMClient(settings, task_id=task_id, node="defect", model_override=state.get("model_override"))
+            llm = get_agent_client("defect", settings, task_id=task_id, model_override=state.get("model_override"))
             result = analyze_defect(llm, case, execution, requirements, chunks, preliminary=preliminary, endpoint=endpoint)
             defect = merge_preliminary(result.data.model_copy(update={"case_key": case_key}), preliminary)
         except Exception as exc:  # noqa: BLE001

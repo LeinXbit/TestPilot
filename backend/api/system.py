@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from backend.agent_runtime import describe_runtimes
 from backend.config import get_settings
 from backend.llm import describe_models
 from backend.observability import get_tracer
@@ -37,6 +38,12 @@ def system_status_endpoint() -> dict:
 def system_models_endpoint() -> dict:
     """Provider-neutral model layer: profiles, capabilities and per-agent resolution."""
     return describe_models(get_settings())
+
+
+@router.get("/system/runtimes")
+def system_runtimes_endpoint() -> dict:
+    """Per-role agent runtime resolution (built-in LLM or local command runtime)."""
+    return describe_runtimes(get_settings())
 
 
 @router.get("/system/observability")

@@ -43,7 +43,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "TestPilot"
-    app_version: str = "0.6.0"
+    app_version: str = "0.7.0"
 
     # ollama = native local Ollama runtime (default); openai = OpenAI-compatible API;
     # stub / offline = deterministic test double used only by unit tests.
@@ -61,6 +61,11 @@ class Settings(BaseSettings):
     # Provider-neutral model layer (see backend/llm): optional JSON profiles + per-agent routing.
     llm_providers_json: str = ""
     llm_agent_models_json: str = ""
+
+    # Replaceable per-role agent runtimes (see backend/agent_runtime). Local-only config, e.g.
+    # AGENT_RUNTIMES_JSON={"test_design":{"type":"command","command":["my-agent-cli"],"timeout_s":180}}
+    # Only reasoning roles can be replaced; validator/executor/approval stay deterministic.
+    agent_runtimes_json: str = ""
 
     # Local hashing embedding enables hybrid retrieval without any external dependency.
     # Set EMBEDDING_PROVIDER=openai to use an OpenAI-compatible embedding endpoint.

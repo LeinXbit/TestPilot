@@ -102,13 +102,16 @@ def load_requirement_text(dataset: dict[str, Any], *, verify_hash: bool = True) 
     if not req_path.exists():
         raise DatasetError(f"requirement snapshot missing: {rel}")
     raw = req_path.read_bytes()
-    digest = hashlib.sha256(raw).hexdigest()
+    # Hash canonical LF-normalized text so the snapshot stays reproducible across
+    # LF/CRLF checkouts (Windows autocrlf) without weakening integrity checks.
+    text = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
     expected = str(dataset.get("requirement_sha256") or "")
     if verify_hash and expected and digest != expected:
         raise DatasetError(
             f"requirement snapshot hash mismatch: expected {expected[:12]}..., got {digest[:12]}..."
         )
-    return raw.decode("utf-8"), digest
+    return text, digest
 
 
 def get_scenario(dataset: dict[str, Any], scenario_id: str) -> dict[str, Any]:

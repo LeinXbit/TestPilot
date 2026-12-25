@@ -1,6 +1,6 @@
 [project]
 name = "testpilot"
-version = "0.6.0"
+version = "0.7.0"
 description = "TestPilot - Multi-Agent intelligent API testing and quality analysis platform"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -20,6 +20,7 @@ dependencies = [
     "pypdf>=4.0",
     "numpy>=1.26",
     "streamlit>=1.38",
+    "mcp>=1.2,<2",
 ]
 
 [project.optional-dependencies]
