@@ -10,7 +10,7 @@ User's MCP-capable agent (Codex CLI / Claude Code / custom client)
     ▼
 MCP Server (backend/mcp_server.py, 9 business tools) ──┐
                                                        ▼
-Frontend (frontend/dist, static ES modules) ──► FastAPI routes (backend/api)
+Frontend (React/Vite console, frontend/dist) ──► FastAPI routes (backend/api)
     │ REST + polling                                    │
     └──────────────────────► Application core (backend/core + backend/services)
                                                        │
@@ -26,15 +26,21 @@ Frontend (frontend/dist, static ES modules) ──► FastAPI routes (backend/ap
                                                                  ├── Agentic RAG (backend/rag)
                                                                  └── Prompt templates (backend/agents/prompts)
                                 ├── Target Adapter contract (backend/targets)
-                                │       ├── builtin: gin_vue_admin, mock_shop
+                                │       ├── optional fixtures: gin_vue_admin, mock_shop
                                 │       └── configurable: OpenAPI / manual HTTP adapter (TestTarget rows)
+                                ├── Writable control plane (versioned + rollback)
+                                │       ├── Model Provider profiles / role routing (backend/llm/management.py)
+                                │       ├── Agent Runtime profiles / bindings / fallback (backend/services/runtime_config.py)
+                                │       ├── Knowledge Base management (backend/services/knowledge_config.py)
+                                │       └── MCP config & diagnostics + system allowlist
                                 ├── Deterministic Executor (backend/executor)
                                 └── Report Generator (backend/reporting)
 ```
 
 - Agents never import a vendor SDK, an HTTP client for the system under test, or a target-specific class.
 - `backend/api` and `backend/mcp_server.py` are thin transport adapters; business behavior lives in `backend/core`, `backend/services` and `backend/graph`.
-- The frontend depends only on `/api/*` JSON contracts. It can be replaced by React/Vite without touching the backend or Agent core.
+- The frontend depends only on `/api/*` JSON contracts; Web and MCP share the same business services, database and artifacts.
+- Control-plane settings (providers, runtimes, allowlist) are versioned in `platform_configs`; evidence (runs, traces, approvals, reports, evaluations) stays read-only and immutable for audit.
 - MCP callers cannot pass shell commands, filesystem paths or runtime configuration; the plugin surface exposes only business-level operations.
 
 ## 2. Test Target pluggability
@@ -66,8 +72,9 @@ At runtime a row is exposed under the adapter key `tgt:<target_id>` through `get
 
 ### Safety boundaries
 
+- No implicit default target: tasks must provide `target_id`, `target_key` or an explicit `base_url` (custom URLs also need a target identifier). Built-in fixtures (`mock_shop`, `gin_vue_admin`) are optional examples only.
 - `authorized` must be true before a task can target a configured system.
-- The executor host allowlist accepts either `ALLOWED_TARGET_HOSTS` or the exact host of an authorized `TestTarget`.
+- Local console administrators may connect any valid http/https target. External MCP `base_url` overrides use the versioned host allowlist (`PUT /api/system/settings`) or an authorized configured target host.
 - `production` + `allow_write=true` is blocked by the Environment Inspector.
 - Write operations on read-only targets are marked `safe_mutating=true` in the normalized catalogue so the design agent avoids destructive cases.
 
@@ -84,17 +91,17 @@ Future adapters explicitly reserved: Docker Compose environment lifecycle, Postm
 
 `backend/llm/__init__.py` defines `ModelRegistry` and `ResolvedModel`. Every `LLMClient` receives a role (`requirement`, `knowledge`, `test_design`, `review`, `defect`) and resolves its model through three levels:
 
-1. **Task override** — `TaskCreate.model_override`, e.g. `local:qwen2.5:3b` or `cloud:gpt-4o-mini`.
-2. **Agent override** — `LLM_AGENT_MODELS_JSON`, e.g. `{"test_design":"cloud:gpt-4o-mini","defect":"local"}`.
-3. **Global default** — `LLM_MODE=ollama` (profile `local`) or `LLM_MODE=api` (profile `cloud`).
+1. **Task override** — `TaskCreate.model_override`, e.g. `cloud:deepseek-chat` or `local:qwen2.5:3b`.
+2. **Agent override / control-plane role routing** — persisted `models.roles` (console writable) overrides `LLM_AGENT_MODELS_JSON`, e.g. `{"test_design":"cloud:deepseek-chat","defect":"local"}`.
+3. **Global default** — persisted `models.default_ref`, otherwise `LLM_MODE=openai` (profile `cloud`, API-first default) or optional `LLM_MODE=ollama` (profile `local`).
 
-Additional provider profiles can be declared with `LLM_PROVIDERS_JSON`; secrets use environment variable references (`api_key_env`) or local settings and are always masked by `/api/system/models`.
+`backend/llm/management.py` provides CRUD, saved/inline connection tests, routing validation and version rollback on top of the versioned `platform_configs` store. Provider profiles and routes can be managed from the console **模型与 Agent 运行时** page; secrets are write-only and masked by `/api/system/models`.
 
 | Provider type | Transport | Typical use |
 | --- | --- | --- |
-| `ollama` | Native `/api/generate` with JSON mode + `keep_alive` | Local low-cost default |
-| `openai` | OpenAI-compatible `/chat/completions` | Cloud API / local OpenAI-compatible server |
-| `stub` | Deterministic test double | Unit tests only |
+| `openai` | OpenAI-compatible `/chat/completions` + `/models` | Default: cloud API / any OpenAI-compatible endpoint |
+| `ollama` | Native `/api/generate` with JSON mode + `keep_alive`, `/api/tags` probe | Optional local provider |
+| `stub` | Deterministic test double | Automated tests only |
 
 Capabilities (`structured_output`, `json_mode`, `tool_calling`, `streaming`, `local`, `low_cost`, `cloud`) are exposed for routing decisions and UI display. Small local models keep bounded context, compact prompts, JSON repair and Pydantic validation; they are not assumed to be equivalent to large cloud models.
 
@@ -104,10 +111,11 @@ The five reasoning roles (`requirement`, `knowledge`, `test_design`, `review`, `
 
 - `AgentTask` / `AgentContext` / `AgentResult` (`base.py`): serializable task envelope (`testpilot.agent.v1`) with role, node, task id, prompt name, system prompt, context, schema name + JSON Schema; attempt and previous validation error live in `AgentContext`.
 - `LLMRuntime`: default built-in runtime. Wraps the existing `LLMClient`, so Ollama / OpenAI-compatible / per-agent model routing and model-layer observability remain unchanged.
-- `CommandRuntime`: generic local CLI runtime. Configured **locally only** through `AGENT_RUNTIMES_JSON`; it writes the envelope to a temp `task.json`, starts the configured argv without a shell, enforces a bounded timeout, and expects a single JSON object on stdout. No vendor-specific adapter is hard-coded.
+- `CommandRuntime`: generic local CLI runtime. Configured through the local control plane (versioned runtime profiles + bindings, with rollback) or the legacy `AGENT_RUNTIMES_JSON` environment variable; it writes the envelope to a temp `task.json`, starts the configured argv without a shell, enforces a bounded timeout, and expects a single JSON object on stdout. No vendor-specific adapter is hard-coded.
 - `RuntimeBackedAgentClient` (`facade.py`): boundary adapter used by graph nodes. It builds `AgentTask`, selects the role runtime, validates every result with Pydantic and performs bounded repair retries for external runtimes using `context.previous_error`. External calls emit the same `llm.<node>` Generation spans and `runtime_call` events as built-in calls.
-- Deterministic components are **not** replaceable: TestCase Validator, dedup, executor, approval gate and report template stay in-process. External runtime failures degrade according to the existing node fallback policy, but can never bypass validation, authorization or approval.
-- Discovery/status: `GET /api/system/runtimes` (also shown in the Models & Agents console matrix) reports per-role runtime type, executor/model, source and configuration errors without exposing env values. An invalid `AGENT_RUNTIMES_JSON` fails explicitly when a role is resolved instead of silently changing behavior.
+- Resolved runtime selection for versioned control-plane profiles: when a bound profile is missing/disabled, `fallback=builtin` resolves to the built-in LLM runtime (with `fallback_reason`), while `fallback=fail` raises an explicit configuration error. When an external command fails at execution time (timeout, non-zero exit, protocol/validation failure), `RuntimeBackedAgentClient` emits a fallback event and retries once with the built-in LLM runtime when `fallback=builtin`; `fail` surfaces the error. Legacy `AGENT_RUNTIMES_JSON` keeps its original fail-fast semantics. External commands cannot be created or overridden by MCP business parameters.
+- Deterministic components are **not** replaceable: TestCase Validator, dedup, executor, approval gate and report template stay in-process. Fallback can never bypass validation, authorization or approval.
+- Discovery/status: `GET /api/system/runtimes` reports profiles (env masked), bindings, fallback policy, effective per-role runtime, test records and versions. `POST /api/system/runtimes/profiles/{name}/test` probes built-in model connectivity or performs a `protocol_test` handshake with an external command and persists the result in `runtime_test_records`.
 
 ### 4.1 MCP server boundary
 
@@ -153,7 +161,7 @@ Connect target (OpenAPI / HTTP / preset)
   → Report download / task history
 ```
 
-Cost controls: local Ollama default, per-agent routing (use cloud only where quality matters), per-task override, chunked prompts, bounded retries, deterministic executor (no LLM tokens during HTTP execution), SQLite + local hash embedding with optional Docker Redis/Qdrant.
+Cost controls: API-first default with provider/role routing (use cheaper or local models only where quality permits), per-task override, chunked prompts, bounded retries, deterministic executor (no LLM tokens during HTTP execution), SQLite + local hash embedding with optional Docker Redis/Qdrant.
 
 ## 7. Observability boundary (normalized modes + graceful degradation)
 

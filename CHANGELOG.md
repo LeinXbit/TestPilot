@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.9.0 — 可写控制面、显式目标与中文多主题控制台
+
+### Added
+
+- 版本化配置存储 `platform_configs`：模型 Provider、Agent Runtime 与系统设置每次保存生成新版本；回滚复制历史 payload 生成新版本，保留审计轨迹。
+- 可写 Model Provider 控制面：新增/修改/删除 Profile、密钥只写不读并脱敏、保存态与内联连接测试（OpenAI `/models`、Ollama `/api/tags`）、默认模型与五个推理角色的路由校验及版本回滚。
+- 可写 Agent Runtime 控制面：Profile CRUD、启用/停用、角色绑定、fallback=`builtin|fail`、协议握手测试（`protocol_test`）与持久化测试记录；执行期外部命令失败时按策略回退内置 LLM；内置 Runtime 不可删除或篡改类型。
+- Knowledge Base 可写管理：新增自定义 Markdown 文档、删除自定义文档、强制重建索引；内置示例只读；文档列表不再暴露绝对路径。
+- MCP 配置与诊断：动态生成 Claude Desktop (`mcpServers`) 与 Codex 通用 (`mcp_servers`) stdio 配置片段；诊断端点实时拉起 MCP Server 列出真实工具、输入字段与安全边界。
+- 系统设置与健康检查：外部 MCP 访问主机白名单版本化可回滚；本地控制台可接入任意合法自有目标；健康检查只探测当前启用 Provider 与已授权目标，未启用的 Ollama/中间件保持中性可选。
+- 显式测试目标：`POST /api/tasks` 必须显式提供 `target_id`、`target_key` 或 `base_url`；`GET /api/targets` 返回 `default_target: null`；Mock Shop 与 gin-vue-admin 仅作为可选示例/回归夹具。
+- 控制台产品能力：模型与 Agent 运行时（三个标签页完整可写控制台）、知识库管理、MCP 集成诊断与共享任务空间、系统设置白名单、首次使用四步引导、新建项目显式目标选择与缺配置引导。
+- 中文优先与主题：新增浅色 / 深色 / 跟随系统三态主题（默认跟随系统），语义化设计 token，页面与组件文案中文化并保留必要专业英文。
+- 测试与文档：新增 `tests/test_control_plane.py`，覆盖控制面 CRUD、连接/协议测试、回滚、执行失败回退、知识库、白名单、显式目标、MCP 诊断与健康检查；E2E 脚本同步中文界面与显式目标流程。
+
+### Changed
+
+- 默认 `LLM_MODE` 改为 `openai`（API-first），Ollama 为可选 Provider；离线桩仅用于自动化测试。
+- 版本同步至 `0.9.0`（`APP_VERSION`、`pyproject.toml`、`.env.example`、`frontend/package.json`）；README 与 `docs/ARCHITECTURE.md` 同步为实际能力。
+- `knowledge_base/custom/` 作为运行时上传目录不纳入版本控制。
+
 ## v0.8.0 — React Testing Platform console
 
 ### Added
