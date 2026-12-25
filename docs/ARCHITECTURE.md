@@ -5,31 +5,37 @@ This document defines the boundaries that keep the MVP from turning into a monol
 ## 1. Dependency direction
 
 ```text
-Frontend (frontend/dist, static ES modules)
-    │ REST + polling
+User's MCP-capable agent (Codex CLI / Claude Code / custom client)
+    │ MCP (stdio)
     ▼
-FastAPI routes (backend/api)
-    │
-    ▼
-Application services (backend/services) ──► SQLite / event log / analytics
-    │
-    ▼
-Workflow (backend/graph) ──► Agents (backend/agents)
-    │                              │
-    │                              ├── Model Provider Layer (backend/llm)
-    │                              ├── Agentic RAG (backend/rag)
-    │                              └── Prompt templates (backend/agents/prompts)
-    │
-    ├── Target Adapter contract (backend/targets)
-    │       ├── builtin: gin_vue_admin, mock_shop
-    │       └── configurable: OpenAPI adapter, manual HTTP adapter (TestTarget rows)
-    ├── Deterministic Executor (backend/executor)
-    └── Report Generator (backend/reporting)
+MCP Server (backend/mcp_server.py, 9 business tools) ──┐
+                                                       ▼
+Frontend (frontend/dist, static ES modules) ──► FastAPI routes (backend/api)
+    │ REST + polling                                    │
+    └──────────────────────► Application core (backend/core + backend/services)
+                                                       │
+                                                       ▼
+                                SQLite / event log / analytics / project artifacts
+                                                       │
+                                                       ▼
+                                Workflow (backend/graph) ──► Agents (backend/agents)
+                                                                 │
+                                                                 ├── Agent Runtime layer (backend/agent_runtime)
+                                                                 │       ├── builtin LLM (backend/llm)
+                                                                 │       └── user-supplied local CLI command runtime
+                                                                 ├── Agentic RAG (backend/rag)
+                                                                 └── Prompt templates (backend/agents/prompts)
+                                ├── Target Adapter contract (backend/targets)
+                                │       ├── builtin: gin_vue_admin, mock_shop
+                                │       └── configurable: OpenAPI / manual HTTP adapter (TestTarget rows)
+                                ├── Deterministic Executor (backend/executor)
+                                └── Report Generator (backend/reporting)
 ```
 
 - Agents never import a vendor SDK, an HTTP client for the system under test, or a target-specific class.
-- `backend/api` is a thin transport layer; business behavior lives in `backend/services` and `backend/graph`.
+- `backend/api` and `backend/mcp_server.py` are thin transport adapters; business behavior lives in `backend/core`, `backend/services` and `backend/graph`.
 - The frontend depends only on `/api/*` JSON contracts. It can be replaced by React/Vite without touching the backend or Agent core.
+- MCP callers cannot pass shell commands, filesystem paths or runtime configuration; the plugin surface exposes only business-level operations.
 
 ## 2. Test Target pluggability
 
@@ -92,9 +98,35 @@ Additional provider profiles can be declared with `LLM_PROVIDERS_JSON`; secrets 
 
 Capabilities (`structured_output`, `json_mode`, `tool_calling`, `streaming`, `local`, `low_cost`, `cloud`) are exposed for routing decisions and UI display. Small local models keep bounded context, compact prompts, JSON repair and Pydantic validation; they are not assumed to be equivalent to large cloud models.
 
-## 4. Agent Runtime boundary (post-MVP)
+## 4. Agent Runtime layer (replaceable per-role execution)
 
-Codex CLI, Claude Code, Gemini CLI and MCP servers are **execution runtimes**, not model providers. They will live behind a separate `BaseAgentRuntime` contract (`detect`, `execute`, `status`, `terminate`) with process isolation, working directory limits, timeouts and approval gates. They are intentionally not part of the model provider layer or the MVP workflow.
+The five reasoning roles (`requirement`, `knowledge`, `test_design`, `review`, `defect`) run behind a runtime-neutral contract in `backend/agent_runtime/`:
+
+- `AgentTask` / `AgentContext` / `AgentResult` (`base.py`): serializable task envelope (`testpilot.agent.v1`) with role, node, task id, prompt name, system prompt, context, schema name + JSON Schema; attempt and previous validation error live in `AgentContext`.
+- `LLMRuntime`: default built-in runtime. Wraps the existing `LLMClient`, so Ollama / OpenAI-compatible / per-agent model routing and model-layer observability remain unchanged.
+- `CommandRuntime`: generic local CLI runtime. Configured **locally only** through `AGENT_RUNTIMES_JSON`; it writes the envelope to a temp `task.json`, starts the configured argv without a shell, enforces a bounded timeout, and expects a single JSON object on stdout. No vendor-specific adapter is hard-coded.
+- `RuntimeBackedAgentClient` (`facade.py`): boundary adapter used by graph nodes. It builds `AgentTask`, selects the role runtime, validates every result with Pydantic and performs bounded repair retries for external runtimes using `context.previous_error`. External calls emit the same `llm.<node>` Generation spans and `runtime_call` events as built-in calls.
+- Deterministic components are **not** replaceable: TestCase Validator, dedup, executor, approval gate and report template stay in-process. External runtime failures degrade according to the existing node fallback policy, but can never bypass validation, authorization or approval.
+- Discovery/status: `GET /api/system/runtimes` (also shown in the Models & Agents console matrix) reports per-role runtime type, executor/model, source and configuration errors without exposing env values. An invalid `AGENT_RUNTIMES_JSON` fails explicitly when a role is resolved instead of silently changing behavior.
+
+### 4.1 MCP server boundary
+
+`backend/mcp_server.py` is a local stdio MCP server intended to be imported by a user's own coding agent. Its tools call `backend/core/service.py` only; it does not touch the database, filesystem or subprocess directly:
+
+- Tool surface (9): `create_test_project`, `analyze_api_contract`, `analyze_requirements`, `generate_test_cases`, `get_generated_cases`, `approve_test_cases`, `run_api_tests`, `get_project_status`, `get_test_report`.
+- Long-running tools (`analyze_requirements`, `generate_test_cases`, `run_api_tests`) start bounded background workers and return immediately; clients poll `get_project_status` for `phase`, stats and `next_actions`.
+- Approval is mandatory: `approve_test_cases` requires `confirmed=true`; generated cases pause at `waiting_review`; execution refuses without a persisted approval record and a matching LangGraph checkpoint (`approved_case_ids`). There is no `auto_approve` argument on MCP tools.
+- Input safety: `requirement_text` is inline text only; targets are limited to built-in adapters or authorized configured targets/allowed hosts; `base_url` overrides are host-allowlisted; external callers cannot provide commands, runtime env or local paths.
+- Product positioning: the Web console stays an optional independent entrypoint; the MCP server is a plugin-style entry for users who prefer to work inside their own agent without learning TestPilot's UI. Both share the same task workspace and artifacts, so a project created over MCP appears in the console.
+
+### 4.2 Core service facade and project artifacts
+
+`backend/core/service.py` centralizes the plugin workflow above the existing services/graph without changing workflow semantics:
+
+- A project is a task-backed test workspace (`project_id` == task id). Projects are always created with `auto_approve=false`; `ProjectCreateInput` forbids extra fields such as `auto_approve` and validates allowed hosts.
+- Reusable artifacts live atomically under `runs/{task_id}/`: `requirement_analysis.json` (cached RequirementAnalysis keyed by requirement text SHA256 and reused by `generate_test_cases`), `requirement_analysis_job.json` (async job state; orphaned workers after restart are reported failed), and `approval.json` (recorded human decision with source/note/timestamp). The LangGraph checkpoint remains the source of truth for execution approval.
+- Background workers are registered in-process; `get_project_status` merges task state, analysis job, approval and report readiness into a single `phase` plus `next_actions`, so MCP clients do not need to know internal graph node names.
+- Existing REST routes and the MCP server share the core task creator, workflow runner, services and database. Future adapters (HTTP MCP transport, IDE plugin, CLI) should call `backend/core` rather than reaching into graph internals.
 
 ## 5. Environment Inspector
 
@@ -155,6 +187,8 @@ Cost controls: local Ollama default, per-agent routing (use cloud only where qua
 | --- | --- |
 | Add API target type | `backend/targets`, `backend/services/targets.py`, `backend/schemas/target.py` |
 | Add model provider | `backend/llm/__init__.py`, `backend/agents/llm.py` transport methods |
+| Add agent runtime type | `backend/agent_runtime/` implementing `AgentRuntime`; register in `registry.py`; keep MCP unable to configure it |
+| Add MCP tool | `backend/mcp_server.py` + `backend/core/service.py`; no graph/database access in the tool wrapper |
 | Change prompt / agent logic | `backend/agents/<agent>.py` + prompt template |
 | Add workflow stage | `backend/graph/nodes.py`, `workflow.py`, `state.py`, `services/analytics.py` catalog |
 | Add observability field/backend | `backend/observability/tracing.py` (+ call sites runner / node decorator / LLM client) |

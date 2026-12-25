@@ -230,7 +230,7 @@ function shell() {
         </nav>
         <div class="sidebar-spacer"></div>
         <div class="runtime-card" id="runtime-card">${runtimeCard()}</div>
-        <div class="sidebar-foot mono">v0.6.0 · CONTROL PLANE</div>
+        <div class="sidebar-foot mono">v0.7.0 · CONTROL PLANE</div>
       </aside>
       <div class="main">
         <header class="topbar">
