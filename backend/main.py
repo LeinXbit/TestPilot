@@ -15,6 +15,7 @@ from backend.database.session import init_db
 from backend.observability import get_tracer, shutdown_tracers
 from backend.rag.ingest import ensure_kb_indexed
 from backend.security.admin_auth import AdminAuthMiddleware
+from backend.services.jobs import reconcile_interrupted_jobs
 from backend.services.platform_config import ConfigConflictError
 from backend.services.secret_migration import encrypt_legacy_secrets
 
@@ -33,6 +34,16 @@ async def lifespan(app: FastAPI):
             logger.info("encrypted legacy secret material: %s", migrated)
     except Exception as exc:  # noqa: BLE001 - never block startup on migration failure
         logger.warning("legacy secret encryption migration failed: %s", exc)
+    try:
+        recovered_jobs = reconcile_interrupted_jobs(settings)
+        if recovered_jobs:
+            logger.warning(
+                "recovered %d interrupted background job(s): %s",
+                len(recovered_jobs),
+                ", ".join(f"{j.get('kind')}:{str(j.get('id'))[:8]}" for j in recovered_jobs[:10]),
+            )
+    except Exception as exc:  # noqa: BLE001 - recovery is best effort
+        logger.warning("background job recovery failed: %s", exc)
     try:
         stats = ensure_kb_indexed(settings)
         logger.info("knowledge base ready: %s", stats)

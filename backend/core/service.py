@@ -10,15 +10,12 @@ from __future__ import annotations
 
 import logging
 import threading
-import time
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
-
-from backend.agent_runtime import get_agent_client
-from backend.agents.requirement import analyze_requirements as run_requirement_agent
 from backend.config import Settings, get_settings
+from backend.core import state
+from backend.core.contract import analyze_contract
 from backend.core.errors import (
     ApprovalRequired,
     ConfirmationRequired,
@@ -27,166 +24,57 @@ from backend.core.errors import (
     InvalidOperation,
     ProjectNotFound,
 )
+from backend.core.reporting import get_test_report
+from backend.core.requirements import analyze_requirements, analysis_job_view, analysis_running
+from backend.core.views import (
+    ProjectCreateInput,
+    analysis_response,
+    approval_view,
+    compact_task,
+    next_actions,
+    phase,
+    require_project,
+)
+from backend.database.models import utcnow
 from backend.database.session import init_db
 from backend.graph.runner import approve_task, run_task
 from backend.graph.workflow import build_graph
 from backend.rag.ingest import ensure_kb_indexed
-from backend.schemas.requirement import RequirementAnalysis
 from backend.schemas.task import TaskCreate
 from backend.services import tasks as task_service
 from backend.services.events import log_event, update_task
-from backend.services.project_artifacts import (
-    load_analysis_job,
-    load_approval,
-    load_cached_requirement_analysis,
-    requirement_analysis_info,
-    save_analysis_job,
-    save_approval,
-    save_requirement_analysis,
-    utc_iso,
+from backend.services.jobs import (
+    create_job,
+    finish_job,
+    latest_active_job,
+    latest_job,
+    list_jobs,
+    monitor_job,
+    reconcile_job_if_stale,
+    request_cancel,
 )
-from backend.services.targets import inspect_target, is_host_allowed
-from backend.targets import get_adapter
+from backend.services.project_artifacts import (
+    load_approval,
+    requirement_analysis_info,
+    save_approval,
+)
+from backend.services.targets import is_host_allowed
 
 logger = logging.getLogger(__name__)
 
-# In-process workers; their liveness lets status calls detect orphaned "running" jobs
-# after a server restart without adding a separate job queue for the local MVP.
-_LOCK = threading.RLock()
-_ANALYSIS_THREADS: dict[str, threading.Thread] = {}
-_DESIGN_THREADS: dict[str, threading.Thread] = {}
-_RUN_THREADS: dict[str, threading.Thread] = {}
-
-
-class ProjectCreateInput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    name: str = Field(min_length=1, max_length=200, description="Short project/test-plan name")
-    requirement_text: str = Field(min_length=1, max_length=200_000, description="Requirement document content inline (not a local file path)")
-    target_key: str | None = Field(default=None, max_length=120, description="mock_shop, gin_vue_admin or configured tgt:<id>")
-    target_id: str | None = Field(default=None, max_length=64, description="Authorized configured target id")
-    base_url: str | None = Field(default=None, max_length=500, description="Base URL override on an allowed host")
-    model_override: str | None = Field(default=None, max_length=160, description="Optional built-in LLM override, e.g. cloud:deepseek-chat")
-
-
-# ------------------------------------------------------------------ helpers
-def _require_project(project_id: str, settings: Settings) -> dict[str, Any]:
-    if not project_id or not str(project_id).strip():
-        raise CoreValidationError("project_id is required")
-    task = task_service.get_task(str(project_id).strip())
-    if task is None:
-        raise ProjectNotFound(f"project {project_id} not found")
-    return task
-
-
-def _analysis_job_view(project_id: str, settings: Settings) -> dict[str, Any] | None:
-    job = load_analysis_job(settings, project_id)
-    if not job:
-        return None
-    if job.get("status") == "running":
-        thread = _ANALYSIS_THREADS.get(project_id)
-        if thread is None or not thread.is_alive():
-            job = dict(job)
-            job.update(
-                status="failed",
-                finished_at=utc_iso(),
-                error="requirement analysis worker is no longer running (process restarted or crashed)",
-            )
-            save_analysis_job(settings, project_id, job)
-    return job
-
-
-def _analysis_running(project_id: str, settings: Settings) -> bool:
-    job = _analysis_job_view(project_id, settings)
-    return bool(job and job.get("status") == "running")
-
-
-def _compact_task(task: dict[str, Any]) -> dict[str, Any]:
-    keys = (
-        "id",
-        "title",
-        "status",
-        "current_node",
-        "target_key",
-        "target_id",
-        "target_name",
-        "target_base_url",
-        "model_name",
-        "model_override",
-        "error",
-        "report_path",
-        "token_in",
-        "token_out",
-        "trace_id",
-        "trace_provider",
-        "created_at",
-        "updated_at",
-        "finished_at",
-    )
-    return {key: task.get(key) for key in keys}
-
-
-def _approval_view(approval: dict[str, Any] | None) -> dict[str, Any]:
-    if not approval:
-        return {"recorded": False, "approved_count": 0, "approved_case_ids": [], "rejected_case_ids": []}
-    return {
-        "recorded": True,
-        "approved_count": len(approval.get("approved_case_ids") or []),
-        "approved_case_ids": approval.get("approved_case_ids") or [],
-        "rejected_case_ids": approval.get("rejected_case_ids") or [],
-        "source": approval.get("source"),
-        "note": approval.get("note") or "",
-        "approved_at": approval.get("approved_at"),
-    }
-
-
-def _phase(task: dict[str, Any], analysis_job: dict[str, Any] | None, analysis_info: dict[str, Any] | None, approval: dict[str, Any] | None) -> str:
-    status = str(task.get("status") or "created")
-    if status == "created":
-        if analysis_job and analysis_job.get("status") == "running":
-            return "analyzing_requirements"
-        if analysis_job and analysis_job.get("status") == "failed" and not analysis_info:
-            return "requirement_analysis_failed"
-        if analysis_info:
-            return "requirements_ready"
-        return "draft"
-    if status == "waiting_review":
-        if approval and approval.get("approved_case_ids"):
-            return "approved_awaiting_run"
-        return "awaiting_approval"
-    return status
-
-
-def _next_actions(phase: str, task: dict[str, Any]) -> list[str]:
-    if phase == "draft":
-        return [
-            "Call analyze_requirements(project_id) to extract requirements first, or call generate_test_cases(project_id) to run the full design workflow.",
-            "Optional: call analyze_api_contract(project_id=...) to inspect target operations and readiness.",
-        ]
-    if phase == "analyzing_requirements":
-        return ["Poll get_project_status(project_id) until requirement_analysis.job.status is completed or failed."]
-    if phase == "requirement_analysis_failed":
-        return ["Inspect requirement_analysis.job.error and retry analyze_requirements(project_id, refresh=true)."]
-    if phase == "requirements_ready":
-        return ["Call generate_test_cases(project_id)."]
-    if phase == "running":
-        return ["Poll get_project_status(project_id) until phase becomes awaiting_approval, completed or failed."]
-    if phase == "awaiting_approval":
-        return [
-            "Call get_generated_cases(project_id), show the cases to the user and explain coverage/review findings.",
-            "Only after explicit user approval call approve_test_cases(project_id, confirmed=true, case_keys=[...]) or approve_all=true.",
-        ]
-    if phase == "approved_awaiting_run":
-        return ["Call run_api_tests(project_id)."]
-    if phase == "completed":
-        return ["Call get_test_report(project_id) to retrieve execution results, defects and the report."]
-    if phase == "failed":
-        return [
-            f"Inspect task error: {str(task.get('error') or 'unknown error')[:300]}",
-            "Fix requirement/target/environment and create a new project, or retry generate_test_cases(project_id) if design failed transiently.",
-        ]
-    return []
-
+# Backwards-compatible aliases so internal workers/tests keep one shared registry.
+_LOCK = state.LOCK
+_ANALYSIS_THREADS = state.ANALYSIS_THREADS
+_DESIGN_THREADS = state.DESIGN_THREADS
+_RUN_THREADS = state.RUN_THREADS
+_require_project = require_project
+_analysis_job_view = analysis_job_view
+_analysis_running = analysis_running
+_compact_task = compact_task
+_approval_view = approval_view
+_phase = phase
+_next_actions = next_actions
+_analysis_response = analysis_response
 
 # -------------------------------------------------------------- project CRUD
 def create_task(payload: TaskCreate, settings: Settings | None = None, *, source: str = "core") -> dict[str, Any]:
@@ -272,243 +160,44 @@ def get_project_status(project_id: str, settings: Settings | None = None) -> dic
 
 
 # ---------------------------------------------------------- contract analysis
-def analyze_contract(
-    project_id: str | None = None,
-    target_key: str | None = None,
-    *,
-    include_readiness: bool = True,
-    settings: Settings | None = None,
-) -> dict[str, Any]:
-    settings = settings or get_settings()
-    task: dict[str, Any] | None = None
-    base_url = ""
-    if project_id:
-        task = _require_project(project_id, settings)
-        target_key = str(task.get("target_key") or "")
-        base_url = str(task.get("target_base_url") or "")
-    elif not target_key:
-        raise CoreValidationError("provide project_id or target_key")
-    key = str(target_key)
-    try:
-        adapter = get_adapter(key, settings)
-        profile = adapter.profile(settings)
-    except ValueError as exc:
-        raise CoreValidationError(str(exc)) from exc
-    except Exception as exc:  # noqa: BLE001
-        raise CoreError(f"failed to analyze API contract for {key}: {exc}") from exc
-
-    raw_endpoints = list(profile.get("endpoints") or [])
-    operations = [
-        {
-            "method": str(ep.get("method") or "GET").upper(),
-            "path": str(ep.get("path") or ""),
-            "description": str(ep.get("description") or "")[:240],
-            "auth": str(ep.get("auth") or "none"),
-            "safe_mutating": bool(ep.get("safe_mutating")),
-            "request_body": ep.get("request_body"),
-            "success": str(ep.get("success") or "")[:240],
-            "errors": list(ep.get("errors") or [])[:6],
-        }
-        for ep in raw_endpoints[:200]
-    ]
-    response: dict[str, Any] = {
-        "status": "ok",
-        "project_id": project_id,
-        "target_key": key,
-        "name": profile.get("name") or key,
-        "description": str(profile.get("description") or "")[:500],
-        "base_url": base_url or profile.get("default_base_url") or adapter.default_base_url,
-        "auth": {"scheme": profile.get("auth_scheme"), "header": profile.get("auth_header")},
-        "operation_count": len(raw_endpoints),
-        "operations": operations,
-        "fixtures": [
-            {"placeholder": f.get("placeholder"), "meaning": f.get("meaning")}
-            for f in (profile.get("fixtures") or [])[:80]
-        ],
-        "error_codes": list(profile.get("error_codes") or [])[:80],
-        "discovery": profile.get("discovery") or {},
-    }
-    if include_readiness:
-        try:
-            readiness = inspect_target(key, settings)
-            response["readiness"] = {
-                "ready": readiness.get("ready"),
-                "blocking_reasons": readiness.get("blocking_reasons") or [],
-                "checks": [
-                    {"id": c.get("id"), "status": c.get("status"), "detail": str(c.get("detail") or "")[:240], "blocking": c.get("blocking")}
-                    for c in (readiness.get("checks") or [])
-                ],
-            }
-        except Exception as exc:  # noqa: BLE001
-            response["readiness"] = {"ready": False, "blocking_reasons": [f"readiness check failed: {exc}"], "checks": []}
-    return response
-
-
 # ------------------------------------------------------- requirement analysis
-def _analysis_response(project_id: str, job: dict[str, Any], settings: Settings, *, cached: bool = False) -> dict[str, Any]:
-    status = str(job.get("status") or "unknown")
-    payload: dict[str, Any] = {
-        "status": status,
-        "project_id": project_id,
-        "operation": "analyze_requirements",
-        "cached": cached,
-        "started_at": job.get("started_at"),
-        "finished_at": job.get("finished_at"),
-        "error": job.get("error"),
-        "requirements_count": job.get("requirements_count"),
-        "runtime": job.get("runtime"),
-        "model": job.get("model"),
-    }
-    if status == "completed":
-        payload["requirements"] = task_service.list_requirements(project_id)
-        payload["summary"] = job.get("summary") or ""
-        payload["next_actions"] = ["Call generate_test_cases(project_id)."]
-    elif status == "running":
-        payload["next_actions"] = ["Poll get_project_status(project_id) until requirement_analysis.job.status is completed or failed."]
-    else:
-        payload["next_actions"] = ["Inspect error, fix the requirement text or runtime configuration, then call analyze_requirements(project_id, refresh=true)."]
-    return payload
-
-
-def _run_requirement_analysis_worker(project_id: str, settings: Settings) -> None:
-    started = time.perf_counter()
-    llm = None
+# ----------------------------------------------------------- test case design
+def _design_worker(job_id: str, project_id: str, settings: Settings) -> None:
     try:
-        settings.ensure_dirs()
-        init_db()
-        task = _require_project(project_id, settings)
-        llm = get_agent_client("requirement", settings, task_id=project_id, model_override=task.get("model_override"))
-        result = run_requirement_agent(llm, task["requirement_text"])
-        analysis: RequirementAnalysis = result.data
-        if not analysis.requirements:
-            raise RuntimeError("Requirement Agent 未能从需求文档中抽取到可测需求")
-        payload = analysis.model_dump()
-        save_requirement_analysis(settings, project_id, task["requirement_text"], payload)
-        task_service.replace_requirements(project_id, payload)
-        runtime_info = llm.describe() if hasattr(llm, "describe") else {}
-        job = load_analysis_job(settings, project_id) or {}
-        job.update(
-            status="completed",
-            finished_at=utc_iso(),
-            error=None,
-            requirements_count=len(analysis.requirements),
-            summary=analysis.summary[:500],
-            runtime=runtime_info.get("type") or runtime_info.get("kind") or "",
-            model=result.model,
-            mode=result.mode,
-            duration_ms=round((time.perf_counter() - started) * 1000, 1),
-        )
-        save_analysis_job(settings, project_id, job)
-        try:
-            log_event(
-                project_id,
-                "mcp",
-                "analysis_completed",
-                {"requirements": len(analysis.requirements), "runtime": job.get("runtime"), "model": result.model},
-                round((time.perf_counter() - started) * 1000, 1),
-            )
-        except Exception:  # noqa: BLE001
-            pass
-    except Exception as exc:  # noqa: BLE001
-        job = load_analysis_job(settings, project_id) or {}
-        job.update(
-            status="failed",
-            finished_at=utc_iso(),
-            error=f"{type(exc).__name__}: {exc}"[:1200],
-            duration_ms=round((time.perf_counter() - started) * 1000, 1),
-        )
-        save_analysis_job(settings, project_id, job)
-        try:
-            log_event(project_id, "mcp", "analysis_failed", {"error": str(exc)[:600]})
-        except Exception:  # noqa: BLE001
-            pass
-    finally:
-        if llm is not None and hasattr(llm, "close"):
+        with monitor_job(job_id) as monitor:
+            if monitor.cancel_reason():
+                reason = monitor.cancel_reason()
+                status = "failed" if reason == "timeout" else "cancelled"
+                message = "任务已超时" if reason == "timeout" else "任务已取消"
+                update_task(project_id, status=status, error=message, finished_at=utcnow())
+                finish_job(job_id, status, error=message)
+                log_event(project_id, "system", "cancelled", {"job_id": job_id, "reason": reason})
+                return
+            result = run_task(project_id, resume=False, settings=settings, job_id=job_id)
+            task_status = str(result.get("status") or "failed")
+            error = str(result.get("error") or "")
+            if task_status == "cancelled":
+                finish_job(job_id, "cancelled", error=error or "任务已取消", result={"task_status": task_status})
+            elif task_status == "failed":
+                finish_job(job_id, "failed", error=error or "workflow failed", result={"task_status": task_status})
+            else:
+                finish_job(job_id, "completed", result={"task_status": task_status, "task_id": project_id})
             try:
-                llm.close()
+                log_event(
+                    project_id,
+                    "mcp",
+                    "generation_finished",
+                    {"status": task_status, "error": error[:500], "job_id": job_id},
+                )
             except Exception:  # noqa: BLE001
                 pass
-        _ANALYSIS_THREADS.pop(project_id, None)
-
-
-def analyze_requirements(project_id: str, *, refresh: bool = False, settings: Settings | None = None) -> dict[str, Any]:
-    settings = settings or get_settings()
-    settings.ensure_dirs()
-    init_db()
-    with _LOCK:
-        task = _require_project(project_id, settings)
-        status = str(task.get("status") or "created")
-        requirement_text = str(task.get("requirement_text") or "")
-        if not requirement_text.strip():
-            raise CoreValidationError("project requirement_text is empty")
-        if status in {"waiting_review", "completed"}:
-            raise InvalidOperation(
-                f"project is already {status}; requirement analysis cannot be changed after test design. Create a new project for different requirements."
-            )
-        if status == "running":
-            raise InvalidOperation("project workflow is running; wait until it finishes before running standalone requirement analysis")
-        existing = load_cached_requirement_analysis(settings, project_id, requirement_text)
-        job = _analysis_job_view(project_id, settings)
-        if job and job.get("status") == "running":
-            return _analysis_response(project_id, job, settings)
-        if existing and not refresh:
-            requirements = task_service.list_requirements(project_id)
-            if not requirements:
-                requirements = task_service.replace_requirements(project_id, existing)
-            cached_job = {
-                "status": "completed",
-                "cached": True,
-                "finished_at": (job or {}).get("finished_at"),
-                "started_at": (job or {}).get("started_at"),
-                "requirements_count": len(requirements),
-                "summary": str(existing.get("summary") or "")[:500],
-                "runtime": (job or {}).get("runtime"),
-                "model": (job or {}).get("model"),
-            }
-            return _analysis_response(project_id, cached_job, settings, cached=True)
-        job = {
-            "status": "running",
-            "started_at": utc_iso(),
-            "finished_at": None,
-            "error": None,
-            "requirements_count": None,
-            "runtime": None,
-            "model": None,
-        }
-        save_analysis_job(settings, project_id, job)
-        try:
-            log_event(project_id, "mcp", "analysis_requested", {"refresh": bool(refresh), "source": "mcp"})
-        except Exception:  # noqa: BLE001
-            pass
-        thread = threading.Thread(
-            target=_run_requirement_analysis_worker,
-            args=(project_id, settings),
-            daemon=True,
-            name=f"testpilot-analysis-{project_id[:8]}",
-        )
-        _ANALYSIS_THREADS[project_id] = thread
-        thread.start()
-        return _analysis_response(project_id, job, settings)
-
-
-# ----------------------------------------------------------- test case design
-def _design_worker(project_id: str, settings: Settings) -> None:
-    try:
-        result = run_task(project_id, resume=False, settings=settings)
-        try:
-            log_event(
-                project_id,
-                "mcp",
-                "generation_finished",
-                {"status": result.get("status"), "error": str(result.get("error") or "")[:500]},
-            )
-        except Exception:  # noqa: BLE001
-            pass
     except Exception as exc:  # noqa: BLE001
+        message = f"{type(exc).__name__}: {exc}"[:2000]
         try:
-            update_task(project_id, status="failed", error=f"{type(exc).__name__}: {exc}"[:2000])
+            update_task(project_id, status="failed", error=message, finished_at=utcnow())
         except Exception:  # noqa: BLE001
             pass
+        finish_job(job_id, "failed", error=message)
     finally:
         _DESIGN_THREADS.pop(project_id, None)
 
@@ -543,13 +232,14 @@ def generate_test_cases(project_id: str, settings: Settings | None = None) -> di
         except Exception:  # noqa: BLE001 - knowledge indexing failure should not block generation
             logger.debug("KB indexing warning", exc_info=True)
         update_task(project_id, status="running", error=None, current_node="load_context", finished_at=None)
+        job_record = create_job(project_id, "design", payload={"source": "mcp"}, settings=settings)
         try:
-            log_event(project_id, "mcp", "generation_requested", {"source": "mcp"})
+            log_event(project_id, "mcp", "generation_requested", {"source": "mcp", "job_id": job_record["id"]})
         except Exception:  # noqa: BLE001
             pass
         thread = threading.Thread(
             target=_design_worker,
-            args=(project_id, settings),
+            args=(job_record["id"], project_id, settings),
             daemon=True,
             name=f"testpilot-design-{project_id[:8]}",
         )
@@ -559,6 +249,7 @@ def generate_test_cases(project_id: str, settings: Settings | None = None) -> di
             "status": "running",
             "project_id": project_id,
             "operation": "generate_test_cases",
+            "job_id": job_record["id"],
             "message": "design workflow started; it will pause at the human approval gate",
             "next_actions": [
                 "Poll get_project_status(project_id) until phase=awaiting_approval (or failed).",
@@ -707,23 +398,42 @@ def approve_cases(
 
 
 # -------------------------------------------------------------------- execution
-def _run_worker(project_id: str, settings: Settings) -> None:
+def _run_worker(job_id: str, project_id: str, settings: Settings) -> None:
     try:
-        result = run_task(project_id, resume=True, settings=settings)
-        try:
-            log_event(
-                project_id,
-                "mcp",
-                "execution_finished",
-                {"status": result.get("status"), "error": str(result.get("error") or "")[:500]},
-            )
-        except Exception:  # noqa: BLE001
-            pass
+        with monitor_job(job_id) as monitor:
+            reason = monitor.cancel_reason()
+            if reason:
+                status = "failed" if reason == "timeout" else "cancelled"
+                message = "任务已超时" if reason == "timeout" else "任务已取消"
+                update_task(project_id, status=status, error=message, finished_at=utcnow())
+                finish_job(job_id, status, error=message)
+                log_event(project_id, "system", "cancelled", {"job_id": job_id, "reason": reason})
+                return
+            result = run_task(project_id, resume=True, settings=settings, job_id=job_id)
+            task_status = str(result.get("status") or "failed")
+            error = str(result.get("error") or "")
+            if task_status == "cancelled":
+                finish_job(job_id, "cancelled", error=error or "任务已取消", result={"task_status": task_status})
+            elif task_status == "failed":
+                finish_job(job_id, "failed", error=error or "execution failed", result={"task_status": task_status})
+            else:
+                finish_job(job_id, "completed", result={"task_status": task_status, "task_id": project_id})
+            try:
+                log_event(
+                    project_id,
+                    "mcp",
+                    "execution_finished",
+                    {"status": task_status, "error": error[:500], "job_id": job_id},
+                )
+            except Exception:  # noqa: BLE001
+                pass
     except Exception as exc:  # noqa: BLE001
+        message = f"{type(exc).__name__}: {exc}"[:2000]
         try:
-            update_task(project_id, status="failed", error=f"{type(exc).__name__}: {exc}"[:2000])
+            update_task(project_id, status="failed", error=message, finished_at=utcnow())
         except Exception:  # noqa: BLE001
             pass
+        finish_job(job_id, "failed", error=message)
     finally:
         _RUN_THREADS.pop(project_id, None)
 
@@ -772,13 +482,19 @@ def run_api_tests(project_id: str, settings: Settings | None = None) -> dict[str
                 "workflow checkpoint has no approved cases; re-run approve_test_cases(confirmed=true) after human confirmation."
             )
         update_task(project_id, status="running", error=None, current_node="execute_tests", finished_at=None)
+        job_record = create_job(
+            project_id,
+            "execution",
+            payload={"approved_count": len(approval.get("approved_case_ids") or []), "source": "mcp"},
+            settings=settings,
+        )
         try:
-            log_event(project_id, "mcp", "run_requested", {"approved_count": len(approval.get("approved_case_ids") or [])})
+            log_event(project_id, "mcp", "run_requested", {"approved_count": len(approval.get("approved_case_ids") or []), "job_id": job_record["id"]})
         except Exception:  # noqa: BLE001
             pass
         thread = threading.Thread(
             target=_run_worker,
-            args=(project_id, settings),
+            args=(job_record["id"], project_id, settings),
             daemon=True,
             name=f"testpilot-run-{project_id[:8]}",
         )
@@ -788,65 +504,145 @@ def run_api_tests(project_id: str, settings: Settings | None = None) -> dict[str
             "status": "running",
             "project_id": project_id,
             "operation": "run_api_tests",
+            "job_id": job_record["id"],
             "message": "execution started for approved cases",
             "next_actions": ["Poll get_project_status(project_id) until completed or failed, then call get_test_report(project_id)."],
         }
 
 
-# ----------------------------------------------------------------------- report
-def get_test_report(project_id: str, *, include_html: bool = False, settings: Settings | None = None) -> dict[str, Any]:
+# ----------------------------------------------------- persistent job controls
+def start_workflow_job(
+    project_id: str,
+    *,
+    resume: bool = False,
+    settings: Settings | None = None,
+    source: str = "web",
+) -> dict[str, Any]:
+    """Start (or resume) the LangGraph workflow as a persisted background job."""
     settings = settings or get_settings()
+    settings.ensure_dirs()
+    init_db()
+    with _LOCK:
+        task = _require_project(project_id, settings)
+        active = latest_active_job(project_id)
+        if active is not None:
+            active = reconcile_job_if_stale(active, settings)
+            if active.get("status") in {"queued", "running"}:
+                return {
+                    "status": "running",
+                    "project_id": project_id,
+                    "job_id": active["id"],
+                    "message": "workflow is already running",
+                }
+        if latest_job(project_id, "requirement_analysis") and _analysis_running(project_id, settings):
+            raise InvalidOperation("requirement analysis is still running; wait before starting the workflow")
+        kind = "execution" if resume else "design"
+        update_task(
+            project_id,
+            status="running",
+            error=None,
+            current_node="execute_tests" if resume else "load_context",
+            finished_at=None,
+        )
+        job = create_job(project_id, kind, payload={"resume": bool(resume), "source": source}, settings=settings)
+        log_event(project_id, source, "run_requested" if resume else "generation_requested", {"job_id": job["id"], "resume": bool(resume)})
+        worker = _run_worker if resume else _design_worker
+        thread = threading.Thread(
+            target=worker,
+            args=(job["id"], project_id, settings),
+            daemon=True,
+            name=f"testpilot-{'run' if resume else 'design'}-{project_id[:8]}",
+        )
+        if resume:
+            _RUN_THREADS[project_id] = thread
+        else:
+            _DESIGN_THREADS[project_id] = thread
+        thread.start()
+        return {
+            "status": "running",
+            "project_id": project_id,
+            "job_id": job["id"],
+            "message": "workflow resumed" if resume else "design workflow started",
+        }
+
+
+def cancel_task(project_id: str, *, reason: str = "user", settings: Settings | None = None) -> dict[str, Any]:
+    """Request cancellation of the active background job (or mark an idle task cancelled)."""
+    settings = settings or get_settings()
+    init_db()
     task = _require_project(project_id, settings)
-    analysis_job = _analysis_job_view(project_id, settings)
-    analysis_info = requirement_analysis_info(settings, project_id)
-    approval = load_approval(settings, project_id)
-    phase = _phase(task, analysis_job, analysis_info, approval)
-    results = task_service.list_results(project_id)
-    report_path = task.get("report_path")
-    md_path = Path(report_path) if report_path else None
-    report_ready = bool(md_path and md_path.exists())
-    markdown = ""
-    html = None
-    if report_ready and md_path is not None:
-        try:
-            markdown = md_path.read_text(encoding="utf-8")
-        except OSError:
-            markdown = ""
-        if include_html:
-            html_path = md_path.with_suffix(".html")
-            if html_path.exists():
-                try:
-                    html = html_path.read_text(encoding="utf-8")
-                except OSError:
-                    html = None
-    local_trace_path = Path(settings.runs_dir) / project_id / "trace.jsonl"
-    report: dict[str, Any] = {
-        "status": "ok",
-        "project_id": project_id,
-        "phase": phase,
-        "task_status": task.get("status"),
-        "report_ready": report_ready,
-        "summary": task.get("stats") or {},
-        "error": task.get("error"),
-        "executions": results.get("executions") or [],
-        "defects": results.get("defects") or [],
-        "report": {"markdown": markdown, "html": html},
-        "approval": _approval_view(approval),
-        "trace": {
-            "trace_id": task.get("trace_id"),
-            "provider": task.get("trace_provider"),
-            "local_trace_available": local_trace_path.exists(),
-            "local_trace_url": f"/api/tasks/{project_id}/trace/local" if local_trace_path.exists() else None,
-        },
-        "next_actions": [],
-    }
-    if report_ready:
-        report["next_actions"] = ["Report complete. Share the defect summary and evidence with the user; no further MCP call is required."]
-    else:
-        report["next_actions"] = _next_actions(phase, task) or ["Poll get_project_status(project_id) until completed or failed."]
-    return report
+    active = latest_active_job(project_id)
+    if active is not None:
+        active = reconcile_job_if_stale(active, settings)
+        if active.get("status") in {"queued", "running"}:
+            job = request_cancel(job_id=active["id"], reason=reason)
+            assert job is not None
+            if job.get("status") == "cancelled":
+                task_status = "failed" if reason == "timeout" else "cancelled"
+                message = "任务执行超时" if reason == "timeout" else "任务已取消"
+                if job.get("kind") in {"design", "execution"}:
+                    update_task(project_id, status=task_status, error=message, finished_at=utcnow())
+                log_event(project_id, "api", "cancelled", {"job_id": job["id"], "reason": reason})
+                return {"status": task_status, "project_id": project_id, "job": job}
+            log_event(project_id, "api", "cancel_requested", {"job_id": job["id"], "reason": reason})
+            return {"status": "cancelling", "project_id": project_id, "job": job}
+    status = str(task.get("status") or "")
+    if status == "cancelled":
+        return {"status": "cancelled", "project_id": project_id, "job": None}
+    if status in {"created", "waiting_review"}:
+        update_task(project_id, status="cancelled", error="任务已取消", finished_at=utcnow())
+        log_event(project_id, "api", "cancelled", {"reason": reason})
+        return {"status": "cancelled", "project_id": project_id, "job": None}
+    raise InvalidOperation(f"project status is {status}; nothing active to cancel")
 
 
+def retry_task(project_id: str, *, settings: Settings | None = None) -> dict[str, Any]:
+    """Resume from checkpoint when execution already started, otherwise restart design."""
+    settings = settings or get_settings()
+    init_db()
+    with _LOCK:
+        task = _require_project(project_id, settings)
+        active = latest_active_job(project_id)
+        if active is not None:
+            active = reconcile_job_if_stale(active, settings)
+            if active.get("status") in {"queued", "running"}:
+                return {"status": "running", "project_id": project_id, "job_id": active["id"], "message": "workflow is already running"}
+        status = str(task.get("status") or "")
+        if status not in {"failed", "cancelled"}:
+            raise InvalidOperation(f"project status is {status}; only failed or cancelled projects can be retried")
+        # Recover checkpoint state; analysis jobs can be retried via analyze_requirements first.
+        if latest_job(project_id, "requirement_analysis") and _analysis_running(project_id, settings):
+            raise InvalidOperation("requirement analysis is still running")
+        graph = build_graph(settings)
+        snapshot = graph.get_state({"configurable": {"thread_id": project_id}})
+        values = getattr(snapshot, "values", None) or {}
+        next_nodes = set(getattr(snapshot, "next", None) or ())
+        approved = list(values.get("approved_case_ids") or []) if isinstance(values, dict) else []
+        if approved and next_nodes and "human_review" not in next_nodes:
+            return start_workflow_job(project_id, resume=True, settings=settings, source="retry")
+        if "human_review" in next_nodes and values.get("test_cases"):
+            approval = load_approval(settings, project_id)
+            if approval and approval.get("approved_case_ids"):
+                return start_workflow_job(project_id, resume=True, settings=settings, source="retry")
+            update_task(project_id, status="waiting_review", current_node="human_review", error=None, finished_at=None)
+            log_event(project_id, "api", "retry", {"resumed_at": "human_review"})
+            return {"status": "waiting_review", "project_id": project_id}
+        return start_workflow_job(project_id, resume=False, settings=settings, source="retry")
+
+
+def get_task_jobs(project_id: str, *, settings: Settings | None = None, limit: int = 30) -> dict[str, Any]:
+    settings = settings or get_settings()
+    _require_project(project_id, settings)
+    jobs: list[dict[str, Any]] = []
+    for job in list_jobs(project_id, limit=limit):
+        if job.get("status") in {"queued", "running"}:
+            job = reconcile_job_if_stale(job, settings)
+        jobs.append(job)
+    active = next((j for j in jobs if j.get("status") in {"queued", "running"}), None)
+    return {"project_id": project_id, "active_job": active, "jobs": jobs}
+
+
+# ----------------------------------------------------------------------- report
 __all__ = [
     "ProjectCreateInput",
     "CoreError",

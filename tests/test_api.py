@@ -1,9 +1,21 @@
 from __future__ import annotations
+import time
 from tests.support import ADMIN_HEADERS
 
 from fastapi.testclient import TestClient
 
 from backend.config import PROJECT_ROOT
+
+
+def _wait_task_status(client, task_id: str, expected: set[str], timeout: float = 60.0) -> dict:
+    deadline = time.time() + timeout
+    detail = client.get(f"/api/tasks/{task_id}").json()
+    while time.time() < deadline:
+        detail = client.get(f"/api/tasks/{task_id}").json()
+        if detail.get("status") in expected:
+            return detail
+        time.sleep(0.1)
+    raise AssertionError(f"task {task_id} did not reach {expected}; last={detail}")
 
 
 def test_full_api_flow(isolated_env, mock_server, monkeypatch):
@@ -41,8 +53,9 @@ def test_full_api_flow(isolated_env, mock_server, monkeypatch):
 
         run = client.post(f"/api/tasks/{task_id}/run")
         assert run.status_code == 202, run.text
+        assert run.json().get("job_id")
 
-        detail = client.get(f"/api/tasks/{task_id}").json()
+        detail = _wait_task_status(client, task_id, {"waiting_review", "failed"})
         assert detail["status"] == "waiting_review", detail
         assert detail["stats"]["cases_total"] == 11
 
@@ -60,9 +73,10 @@ def test_full_api_flow(isolated_env, mock_server, monkeypatch):
 
         approve = client.post(f"/api/tasks/{task_id}/approve", json={"approved_case_ids": approved_ids})
         assert approve.status_code == 202, approve.text
+        assert approve.json().get("job_id")
         assert len(approve.json()["approved_case_ids"]) == 9
 
-        detail = client.get(f"/api/tasks/{task_id}").json()
+        detail = _wait_task_status(client, task_id, {"completed", "failed"})
         assert detail["status"] == "completed", detail
         assert detail["stats"]["executed"] == 9
         assert detail["stats"]["passed"] == 9
@@ -128,7 +142,7 @@ def test_bug_mode_api_flow_reports_defects(isolated_env, mock_server, monkeypatc
         )
         task_id = created.json()["id"]
         assert client.post(f"/api/tasks/{task_id}/run").status_code == 202
-        detail = client.get(f"/api/tasks/{task_id}").json()
+        detail = _wait_task_status(client, task_id, {"completed", "failed"})
         assert detail["status"] == "completed", detail
         assert detail["stats"]["failed"] == 2
         results = client.get(f"/api/tasks/{task_id}/results").json()

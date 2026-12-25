@@ -12,6 +12,7 @@ from backend.database.session import session_scope
 from backend.graph.workflow import build_graph
 from backend.observability import tracing
 from backend.services.events import log_event, update_task
+from backend.services.jobs import cancel_reason, is_cancel_requested
 
 logger = logging.getLogger(__name__)
 
@@ -20,8 +21,19 @@ def thread_config(task_id: str) -> dict[str, Any]:
     return {"configurable": {"thread_id": task_id}}
 
 
-def run_task(task_id: str, resume: bool = False, settings: Settings | None = None) -> dict[str, Any]:
-    """Run workflow from scratch, or resume from the human_review checkpoint."""
+def run_task(
+    task_id: str,
+    resume: bool = False,
+    settings: Settings | None = None,
+    *,
+    job_id: str | None = None,
+) -> dict[str, Any]:
+    """Run workflow from scratch, or resume from a checkpoint.
+
+    When ``job_id`` is supplied, the graph is consumed as a stream so cancellation
+    or timeout is observed between nodes.  The checkpoint keeps progress made so
+    far, allowing a later retry to resume cleanly.
+    """
     settings = settings or get_settings()
     settings.ensure_dirs()
 
@@ -29,8 +41,8 @@ def run_task(task_id: str, resume: bool = False, settings: Settings | None = Non
         task = session.get(Task, task_id)
         if task is None:
             raise ValueError(f"task {task_id} not found")
-        if resume and task.status not in {"waiting_review", "running"}:
-            raise ValueError(f"task {task_id} is not waiting for review (status={task.status})")
+        if resume and task.status not in {"waiting_review", "running", "failed", "cancelled"}:
+            raise ValueError(f"task {task_id} is not resumable (status={task.status})")
         initial: dict[str, Any] = {
             "task_id": task.id,
             "title": task.title,
@@ -91,12 +103,43 @@ def run_task(task_id: str, resume: bool = False, settings: Settings | None = Non
             input=trace_input,
             metadata={"task_id": task_id, "title": task.title[:160], "resume": bool(resume)},
         ) as task_trace:
-            if resume:
-                result = graph.invoke(None, config)
+            cancelled = False
+            if job_id and is_cancel_requested(job_id):
+                cancelled = True
+            elif job_id:
+                graph_input: Any = None if resume else initial
+                for _chunk in graph.stream(graph_input, config, stream_mode="updates"):
+                    if is_cancel_requested(job_id):
+                        cancelled = True
+                        break
             else:
-                result = graph.invoke(initial, config)
+                graph.invoke(None if resume else initial, config)
             snapshot = graph.get_state(config)
+            if cancelled:
+                reason = cancel_reason(job_id or "") or "user"
+                if reason == "timeout":
+                    task_status = "failed"
+                    message = "任务执行超时，后台 worker 已停止；可从检查点重试"
+                else:
+                    task_status = "cancelled"
+                    message = "任务已取消"
+                update_task(task_id, status=task_status, error=message, finished_at=utcnow())
+                log_event(task_id, "runner", "cancelled", {"status": task_status, "reason": reason})
+                task_trace.update(
+                    level="WARNING",
+                    status_message=message,
+                    output={"status": task_status, "reason": reason, "trace_id": trace_id},
+                )
+                return {
+                    "status": task_status,
+                    "task_id": task_id,
+                    "error": message,
+                    "reason": reason,
+                    "cancelled": True,
+                }
             next_nodes = set(snapshot.next or ())
+            state_values = getattr(snapshot, "values", None) or {}
+            result: dict[str, Any] = dict(state_values) if isinstance(state_values, dict) else {}
 
             if "human_review" in next_nodes:
                 update_task(task_id, status="waiting_review", current_node="human_review", error=None)
@@ -115,6 +158,11 @@ def run_task(task_id: str, resume: bool = False, settings: Settings | None = Non
                 )
                 return {"status": "failed", "task_id": task_id, "error": str(error)}
 
+            if next_nodes:
+                # Cancellation/interruption occurred mid-graph: keep checkpoint resumable.
+                update_task(task_id, status="failed", error="任务执行中断，可从检查点重试", finished_at=utcnow())
+                log_event(task_id, "runner", "status", {"status": "failed", "next_nodes": sorted(next_nodes)})
+                return {"status": "failed", "task_id": task_id, "error": "任务执行中断，可从检查点重试"}
             with session_scope() as session:
                 task = session.get(Task, task_id)
                 report_path = task.report_path if task else None

@@ -34,7 +34,8 @@ services:
     container_name: testpilot-mysql
     profiles: ["mysql"]
     environment:
-      MYSQL_ROOT_PASSWORD: GJH123gjh+
+      # Never commit real credentials: export MYSQL_ROOT_PASSWORD before `docker compose --profile mysql up`.
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD must be set in your environment}
       MYSQL_DATABASE: gva
     ports:
       - "3307:3306"

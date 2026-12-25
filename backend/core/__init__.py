@@ -12,13 +12,17 @@ from backend.core.service import (
     analyze_contract,
     analyze_requirements,
     approve_cases,
+    cancel_task,
     create_project,
     create_task,
     generate_test_cases,
     get_generated_cases,
     get_project_status,
+    get_task_jobs,
     get_test_report,
+    retry_task,
     run_api_tests,
+    start_workflow_job,
 )
 
 __all__ = [
@@ -31,6 +35,10 @@ __all__ = [
     "ConfirmationRequired",
     "create_task",
     "create_project",
+    "cancel_task",
+    "retry_task",
+    "start_workflow_job",
+    "get_task_jobs",
     "get_project_status",
     "analyze_contract",
     "analyze_requirements",

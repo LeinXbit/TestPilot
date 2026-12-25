@@ -5,14 +5,19 @@ import json
 import time
 from pathlib import Path
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import HTMLResponse, PlainTextResponse, StreamingResponse
 
 from backend.config import get_settings
-from backend.core import CoreError, create_task as core_create_task
-from backend.database.models import Task
-from backend.database.session import session_scope
-from backend.graph.runner import approve_task, run_task
+from backend.core import (
+    CoreError,
+    cancel_task as core_cancel_task,
+    create_task as core_create_task,
+    get_task_jobs,
+    retry_task as core_retry_task,
+    start_workflow_job,
+)
+from backend.graph.runner import approve_task
 from backend.observability import get_tracer, trace_id_for_task
 from backend.schemas.task import ApproveRequest, TaskCreate
 from backend.services.analytics import get_task_graph
@@ -60,14 +65,47 @@ def get_task_endpoint(task_id: str) -> dict:
 
 
 @router.post("/{task_id}/run", status_code=202)
-def run_task_endpoint(task_id: str, background_tasks: BackgroundTasks) -> dict:
+def run_task_endpoint(task_id: str) -> dict:
     task = _ensure_task_exists(task_id)
-    if task["status"] not in {"created", "failed"}:
+    if task["status"] not in {"created", "failed", "cancelled"}:
         raise HTTPException(status_code=409, detail=f"task status is {task['status']}, cannot start")
-    update_task(task_id, status="running", error=None, current_node="load_context", finished_at=None)
-    log_event(task_id, "api", "run_requested", {})
-    background_tasks.add_task(run_task, task_id)
-    return {"task_id": task_id, "status": "running"}
+    try:
+        result = start_workflow_job(task_id, resume=False, source="web")
+    except CoreError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return {"task_id": task_id, "status": "running", "job_id": result.get("job_id")}
+
+
+@router.post("/{task_id}/cancel", status_code=200)
+def cancel_task_endpoint(task_id: str) -> dict:
+    _ensure_task_exists(task_id)
+    try:
+        result = core_cancel_task(task_id, reason="user")
+    except CoreError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    task = get_task(task_id)
+    return {
+        "task_id": task_id,
+        "status": result.get("status"),
+        "task_status": task.get("status") if task else None,
+        "job": result.get("job"),
+    }
+
+
+@router.post("/{task_id}/retry", status_code=202)
+def retry_task_endpoint(task_id: str) -> dict:
+    _ensure_task_exists(task_id)
+    try:
+        result = core_retry_task(task_id)
+    except CoreError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return {"task_id": task_id, **result}
+
+
+@router.get("/{task_id}/jobs")
+def task_jobs_endpoint(task_id: str, limit: int = Query(default=30, ge=1, le=100)) -> dict:
+    _ensure_task_exists(task_id)
+    return get_task_jobs(task_id, limit=limit)
 
 
 @router.get("/{task_id}/events")
@@ -91,7 +129,7 @@ async def stream_events_endpoint(task_id: str, after_seq: int = Query(default=0,
             task = get_task(task_id)
             status = task["status"] if task else "missing"
             yield f"event: task_status\ndata: {json.dumps({'id': task_id, 'status': status, 'current_node': task.get('current_node') if task else None}, ensure_ascii=False)}\n\n"
-            if status in {"completed", "failed"}:
+            if status in {"completed", "failed", "cancelled"}:
                 break
             if time.time() - started > max_seconds:
                 break
@@ -188,7 +226,7 @@ def list_cases_endpoint(task_id: str) -> dict:
 
 
 @router.post("/{task_id}/approve", status_code=202)
-def approve_task_endpoint(task_id: str, payload: ApproveRequest, background_tasks: BackgroundTasks) -> dict:
+def approve_task_endpoint(task_id: str, payload: ApproveRequest) -> dict:
     task = _ensure_task_exists(task_id)
     if task["status"] != "waiting_review":
         raise HTTPException(status_code=409, detail=f"task status is {task['status']}, not waiting for review")
@@ -202,10 +240,12 @@ def approve_task_endpoint(task_id: str, payload: ApproveRequest, background_task
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    update_task(task_id, status="running", error=None)
     log_event(task_id, "api", "approved", {"approved_case_ids": approved})
-    background_tasks.add_task(run_task, task_id, True)
-    return {"task_id": task_id, "status": "running", "approved_case_ids": approved}
+    try:
+        started = start_workflow_job(task_id, resume=True, source="api")
+    except CoreError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return {"task_id": task_id, "status": "running", "approved_case_ids": approved, "job_id": started.get("job_id")}
 
 
 @router.get("/{task_id}/results")
