@@ -171,6 +171,26 @@ def _allowed_statuses(contract: dict[str, Any]) -> set[int]:
     return statuses
 
 
+def _documented_success_fields(contract: dict[str, Any]) -> tuple[set[str], set[str]]:
+    """Return (object root fields, array item fields) documented by the endpoint contract."""
+    schema = contract.get("response_schema") if isinstance(contract.get("response_schema"), dict) else {}
+    object_fields = {str(name) for name in (schema.get("fields") or []) if isinstance(name, str) and name}
+    item_fields = {str(name) for name in (schema.get("item_fields") or []) if isinstance(name, str) and name}
+    # Preset adapters often document success responses as ``200 {order_id, status: PAID}``.
+    success = str(contract.get("success") or "")
+    for group in re.findall(r"\{([^{}]*)\}", success):
+        for segment in group.split(","):
+            match = re.match(r"\s*([A-Za-z_][A-Za-z0-9_-]*)", segment)
+            if not match:
+                continue
+            name = match.group(1)
+            if schema.get("type") == "array":
+                item_fields.add(name)
+            else:
+                object_fields.add(name)
+    return object_fields, item_fields
+
+
 def _auth_required(contract: dict[str, Any], auth_header: str) -> bool:
     auth = str(contract.get("auth") or "").lower().strip()
     if auth:
@@ -659,6 +679,29 @@ def _validate_contract_semantics(
                 reasons.append(
                     f"response schema is a JSON array; assertion {apath} uses object-root syntax — "
                     "use $[0].field / $[].field, or $ with type=array / min_length / max_length"
+                )
+
+    # ``exists`` assertions on success responses must refer to a documented field.
+    # Fabricated aliases (e.g. $.id when the contract documents $.order_id) would
+    # otherwise execute as false target defects.
+    success_fields, item_fields = _documented_success_fields(contract)
+    if expected_status < 400 and (success_fields or item_fields):
+        for assertion in dumped["expected"].get("json_assertions") or []:
+            if str(assertion.get("op") or "") != "exists":
+                continue
+            apath = str(assertion.get("path") or "").strip()
+            root_match = re.fullmatch(r"\$\.([A-Za-z_][A-Za-z0-9_-]*)", apath)
+            item_match = re.fullmatch(r"\$\[[^\]]*\]\.([A-Za-z_][A-Za-z0-9_-]*)", apath)
+            if root_match and success_fields and response_schema.get("type") != "array":
+                if root_match.group(1) not in success_fields:
+                    reasons.append(
+                        f"assertion {apath} exists is not a documented success response field "
+                        f"({', '.join(sorted(success_fields))})"
+                    )
+            elif item_match and item_fields and item_match.group(1) not in item_fields:
+                reasons.append(
+                    f"assertion {apath} exists is not a documented array item field "
+                    f"({', '.join(sorted(item_fields))})"
                 )
 
     # Fixture discipline: tokens/order ids/credentials must come from fixture placeholders.

@@ -198,3 +198,42 @@ def test_generic_openapi_missing_array_item_field_is_target_bug():
     classified = classify_failure(case, execution, endpoint=endpoint, requirements=[{"req_key": "REQ-1", "title": "list", "description": "books"}])
     assert classified["category"] == "target_bug"
     assert classified["evidence"]["classification_basis"]
+
+
+def test_validator_rejects_undocumented_success_field_exists_assertion():
+    endpoints = parse_openapi_endpoints(_openapi_doc(), allow_write=True)
+    allowed = {("GET", "/books"), ("POST", "/books")}
+    bad = _case(
+        case_key="TC-025",
+        request={"method": "POST", "path": "/books", "headers": {}, "json": {"title": "Clean Code"}},
+        expected={"status_code": 201, "json_assertions": [{"path": "$.title", "op": "exists"}]},
+    )
+    valid, rejected = validate_cases([bad], set(), allowed_operations=allowed, endpoints=endpoints)
+    assert not valid
+    assert any("not a documented success response field" in reason for reason in rejected[0]["reasons"])
+
+
+def test_exists_failure_classification_uses_documented_success_fields():
+    endpoints = parse_openapi_endpoints(_openapi_doc(), allow_write=True)
+    post_endpoint = next(e for e in endpoints if e["method"] == "POST")
+    base_case = {
+        "case_key": "TC-026",
+        "requirement_ids": ["REQ-1"],
+        "request": {"method": "POST", "path": "/books", "headers": {}, "json": {"title": "Clean Code"}},
+        "expected": {"status_code": 201, "json_assertions": [{"path": "$.title", "op": "exists", "value": None}]},
+    }
+    execution = {
+        "case_key": "TC-026",
+        "status": "failed",
+        "http_status": 201,
+        "assertion_message": "assertion failed: $.title expected to exist",
+        "request_excerpt": {"method": "POST", "path": "/books", "headers": {}, "json": {"title": "Clean Code"}},
+        "response_excerpt": '{"id": "b1"}',
+    }
+    unknown_field = classify_failure(base_case, execution, endpoint=post_endpoint)
+    assert unknown_field["category"] == "test_case_issue"
+
+    documented_case = {**base_case, "expected": {"status_code": 201, "json_assertions": [{"path": "$.id", "op": "exists", "value": None}]}}
+    documented_execution = {**execution, "assertion_message": "assertion failed: $.id expected to exist", "response_excerpt": "{}"}
+    documented_field = classify_failure(documented_case, documented_execution, endpoint=post_endpoint)
+    assert documented_field["category"] == "target_bug"
