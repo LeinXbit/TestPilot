@@ -9,6 +9,7 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
 from fastapi.responses import HTMLResponse, PlainTextResponse, StreamingResponse
 
 from backend.config import get_settings
+from backend.core import CoreError, create_task as core_create_task
 from backend.database.models import Task
 from backend.database.session import session_scope
 from backend.graph.runner import approve_task, run_task
@@ -17,7 +18,6 @@ from backend.schemas.task import ApproveRequest, TaskCreate
 from backend.services.analytics import get_task_graph
 from backend.services.events import log_event, update_task
 from backend.services.tasks import (
-    create_task,
     get_task,
     list_cases,
     list_events,
@@ -38,7 +38,9 @@ def _ensure_task_exists(task_id: str) -> dict:
 @router.post("", status_code=201)
 def create_task_endpoint(payload: TaskCreate) -> dict:
     try:
-        return create_task(payload)
+        return core_create_task(payload, source="web")
+    except CoreError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

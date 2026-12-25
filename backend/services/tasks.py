@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from backend.config import Settings, get_settings
@@ -209,6 +209,35 @@ def list_events(task_id: str, after_seq: int = 0) -> list[dict[str, Any]]:
             select(TaskEvent).where(TaskEvent.task_id == task_id, TaskEvent.seq > after_seq).order_by(TaskEvent.seq)
         ).all()
         return [serialize_event(e) for e in events]
+
+
+def latest_event(task_id: str, event_type: str, *, node: str | None = None) -> dict[str, Any] | None:
+    with session_scope() as session:
+        stmt = select(TaskEvent).where(TaskEvent.task_id == task_id, TaskEvent.event_type == event_type)
+        if node:
+            stmt = stmt.where(TaskEvent.node == node)
+        event = session.scalars(stmt.order_by(TaskEvent.seq.desc()).limit(1)).first()
+        return serialize_event(event) if event else None
+
+
+def replace_requirements(task_id: str, analysis: dict[str, Any]) -> list[dict[str, Any]]:
+    """Persist RequirementAnalysis rows idempotently (delete previous rows for the task)."""
+    with session_scope() as session:
+        session.execute(delete(Requirement).where(Requirement.task_id == task_id))
+        for req in analysis.get("requirements", []) or []:
+            session.add(
+                Requirement(
+                    task_id=task_id,
+                    req_key=str(req.get("id") or req.get("req_key") or ""),
+                    title=str(req.get("title") or ""),
+                    description=str(req.get("description") or ""),
+                    priority=str(req.get("priority") or "P1"),
+                    rules_json=list(req.get("rules") or []),
+                    acceptance_json=list(req.get("acceptance_criteria") or []),
+                    ambiguities_json=list(req.get("ambiguities") or []),
+                )
+            )
+    return list_requirements(task_id)
 
 
 def list_requirements(task_id: str) -> list[dict[str, Any]]:

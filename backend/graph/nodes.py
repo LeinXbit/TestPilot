@@ -23,7 +23,6 @@ from backend.database.models import (
     DefectRecord,
     Execution,
     KbChunk,
-    Requirement,
     Task,
     TestCaseRecord,
 )
@@ -39,8 +38,12 @@ from backend.schemas.knowledge import KnowledgeGrade, KnowledgePlan
 from backend.schemas.requirement import RequirementAnalysis
 from backend.schemas.review import ReviewIssue, ReviewResult
 from backend.schemas.test_case import TestCase
+from backend.services.project_artifacts import (
+    load_cached_requirement_analysis,
+    save_requirement_analysis,
+)
 from backend.services.events import log_event, update_task
-from backend.services.tasks import list_requirements
+from backend.services.tasks import list_requirements, replace_requirements
 from backend.targets import get_adapter
 
 
@@ -240,28 +243,39 @@ def api_discovery_node(state: TestState) -> dict[str, Any]:
 def requirement_agent_node(state: TestState) -> dict[str, Any]:
     settings = get_settings()
     task_id = state["task_id"]
+    requirement_text = state["requirement_text"]
+    # Reuse a validated requirement analysis produced by an earlier standalone
+    # analyze_requirements call (same requirement text) to avoid duplicate LLM work.
+    cached = load_cached_requirement_analysis(settings, task_id, requirement_text)
+    if cached:
+        try:
+            cached_analysis = RequirementAnalysis.model_validate(cached)
+        except Exception as exc:  # noqa: BLE001 - ignore corrupt cache and re-run the agent
+            log_event(task_id, "requirement_agent", "warning", {"fallback": "rerun", "cache_error": str(exc)[:300]})
+        else:
+            if cached_analysis.requirements:
+                replace_requirements(task_id, cached_analysis.model_dump())
+                log_event(
+                    task_id,
+                    "requirement_agent",
+                    "requirement_cache_hit",
+                    {"requirements": len(cached_analysis.requirements)},
+                )
+                return {"requirement_analysis": cached_analysis.model_dump(), "error": None}
+
     llm = get_agent_client("requirement", settings, task_id=task_id, model_override=state.get("model_override"))
-    result = analyze_requirements(llm, state["requirement_text"])
+    result = analyze_requirements(llm, requirement_text)
     analysis: RequirementAnalysis = result.data
     if not analysis.requirements:
         return {"error": "Requirement Agent 未能从需求文档中抽取到可测需求"}
 
-    with session_scope() as session:
-        session.execute(delete(Requirement).where(Requirement.task_id == task_id))
-        for req in analysis.requirements:
-            session.add(
-                Requirement(
-                    task_id=task_id,
-                    req_key=req.id,
-                    title=req.title,
-                    description=req.description,
-                    priority=req.priority,
-                    rules_json=[r.model_dump() for r in req.rules],
-                    acceptance_json=req.acceptance_criteria,
-                    ambiguities_json=req.ambiguities,
-                )
-            )
-    return {"requirement_analysis": analysis.model_dump(), "error": None}
+    payload = analysis.model_dump()
+    replace_requirements(task_id, payload)
+    try:
+        save_requirement_analysis(settings, task_id, requirement_text, payload)
+    except OSError:
+        pass
+    return {"requirement_analysis": payload, "error": None}
 
 
 @traced("knowledge_agent")
