@@ -1,6 +1,6 @@
 [project]
 name = "testpilot"
-version = "0.7.0"
+version = "0.8.0"
 description = "TestPilot - Multi-Agent intelligent API testing and quality analysis platform"
 readme = "README.md"
 requires-python = ">=3.11"
