@@ -22,11 +22,13 @@ class SystemSettingsInput(BaseModel):
 
     allowed_target_hosts: list[str] = Field(min_length=1, max_length=50)
     note: str = Field(default="", max_length=240)
+    expected_version: int | None = Field(default=None, ge=0, exclude=True)
 
 
 class SystemRollbackInput(BaseModel):
     version: int = Field(ge=1)
     note: str = Field(default="", max_length=240)
+    expected_version: int | None = Field(default=None, ge=0, exclude=True)
 
 
 def _clean_hosts(values: list[str]) -> list[str]:
@@ -82,13 +84,25 @@ def save_system_settings(payload: SystemSettingsInput, settings: Settings | None
     hosts = _clean_hosts(payload.allowed_target_hosts)
     data = {"allowed_target_hosts": hosts}
     summary = "更新 MCP 允许目标主机" + (f"：{payload.note}" if payload.note else "")
-    meta = save_config_version("system", data, summary)
+    meta = save_config_version(
+        "system",
+        data,
+        summary,
+        expected_version=payload.expected_version,
+    )
     return {"status": "ok", "allowed_target_hosts": hosts, "version": meta["version"]}
 
 
-def rollback_system_settings(version: int, note: str = "") -> dict[str, Any]:
+def rollback_system_settings(
+    version: int,
+    note: str = "",
+    *,
+    expected_version: int | None = None,
+) -> dict[str, Any]:
     try:
-        meta = rollback_config_version("system", int(version), note)
+        meta = rollback_config_version(
+            "system", int(version), note, expected_version=expected_version
+        )
     except KeyError as exc:
         raise ValueError(f"系统配置 v{version} 不存在") from exc
     return {"status": "ok", **meta}

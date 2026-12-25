@@ -15,6 +15,7 @@ from backend.database.models import TestTarget
 from backend.database.session import session_scope
 from backend.schemas.target import TargetCreate, TargetUpdate
 from backend.security.redaction import is_sensitive_key, mask_mapping, merge_masked_mapping
+from backend.security.secrets import decrypt_sensitive, encrypt_sensitive
 from backend.targets.configurable import ConfigurableHttpAdapter, build_configured_adapter, load_openapi_document, parse_openapi_endpoints
 
 SECRET_KEYS = {"token", "api_key", "password"}
@@ -36,8 +37,17 @@ def _merge_auth_config(incoming: dict[str, Any], existing: dict[str, Any]) -> di
     return merge_masked_mapping(incoming, existing)
 
 
+def _stored_auth(row: TestTarget) -> dict[str, Any]:
+    return dict(decrypt_sensitive(dict(row.auth_config_json or {})))
+
+
+def _stored_headers(row: TestTarget) -> dict[str, Any]:
+    return dict(decrypt_sensitive(dict(row.headers_json or {})))
+
+
 def serialize_target(row: TestTarget) -> dict[str, Any]:
-    auth_config = dict(row.auth_config_json or {})
+    auth_config = _stored_auth(row)
+    headers = _stored_headers(row)
     adapter_key = f"tgt:{row.id}"
     return {
         "id": row.id,
@@ -49,7 +59,7 @@ def serialize_target(row: TestTarget) -> dict[str, Any]:
         "auth_type": row.auth_type,
         "auth_config": _mask_auth(auth_config),
         "has_credentials": _has_credentials(auth_config),
-        "headers": mask_mapping(dict(row.headers_json or {})),
+        "headers": mask_mapping(headers),
         "endpoints": list(row.endpoints_json or []),
         "endpoint_count": len(row.endpoints_json or []),
         "description": row.description,
@@ -102,8 +112,8 @@ def create_target(payload: TargetCreate, settings: Settings | None = None) -> di
             base_url=base_url,
             spec_url=spec_url,
             auth_type=payload.auth_type,
-            auth_config_json=dict(payload.auth_config or {}),
-            headers_json=dict(payload.headers or {}),
+            auth_config_json=encrypt_sensitive(dict(payload.auth_config or {})),
+            headers_json=encrypt_sensitive(dict(payload.headers or {})),
             endpoints_json=endpoints,
             description=payload.description or "",
             environment=payload.environment,
@@ -130,8 +140,8 @@ def get_target(target_id: str, settings: Settings | None = None, *, raw: bool = 
         if raw:
             data = serialize_target(row)
             # Unmasked values for adapter resolution only; never returned by HTTP handlers.
-            data["auth_config"] = dict(row.auth_config_json or {})
-            data["headers"] = dict(row.headers_json or {})
+            data["auth_config"] = _stored_auth(row)
+            data["headers"] = _stored_headers(row)
             return data
         return serialize_target(row)
 
@@ -154,9 +164,11 @@ def update_target(target_id: str, payload: TargetUpdate, settings: Settings | No
         if "auth_type" in data and data["auth_type"]:
             row.auth_type = str(data["auth_type"])
         if "auth_config" in data and data["auth_config"] is not None:
-            row.auth_config_json = _merge_auth_config(dict(data["auth_config"]), dict(row.auth_config_json or {}))
+            merged_auth = _merge_auth_config(dict(data["auth_config"]), _stored_auth(row))
+            row.auth_config_json = encrypt_sensitive(merged_auth)
         if "headers" in data and data["headers"] is not None:
-            row.headers_json = merge_masked_mapping(dict(data["headers"]), dict(row.headers_json or {}))
+            merged_headers = merge_masked_mapping(dict(data["headers"]), _stored_headers(row))
+            row.headers_json = encrypt_sensitive(merged_headers)
         if "description" in data and data["description"] is not None:
             row.description = str(data["description"])
         if "environment" in data and data["environment"]:

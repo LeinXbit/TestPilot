@@ -4,9 +4,9 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.api import auth, control, documents, evaluations, system, targets, tasks
@@ -15,6 +15,8 @@ from backend.database.session import init_db
 from backend.observability import get_tracer, shutdown_tracers
 from backend.rag.ingest import ensure_kb_indexed
 from backend.security.admin_auth import AdminAuthMiddleware
+from backend.services.platform_config import ConfigConflictError
+from backend.services.secret_migration import encrypt_legacy_secrets
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("testpilot")
@@ -25,6 +27,12 @@ async def lifespan(app: FastAPI):
     settings = get_settings()
     settings.ensure_dirs()
     init_db()
+    try:
+        migrated = encrypt_legacy_secrets()
+        if migrated["config_versions_encrypted"] or migrated["targets_encrypted"]:
+            logger.info("encrypted legacy secret material: %s", migrated)
+    except Exception as exc:  # noqa: BLE001 - never block startup on migration failure
+        logger.warning("legacy secret encryption migration failed: %s", exc)
     try:
         stats = ensure_kb_indexed(settings)
         logger.info("knowledge base ready: %s", stats)
@@ -70,6 +78,11 @@ app.add_middleware(
 )
 app.include_router(auth.router)
 app.include_router(documents.router)
+
+
+@app.exception_handler(ConfigConflictError)
+async def config_conflict_handler(request: Request, exc: ConfigConflictError):
+    return JSONResponse(status_code=409, content={"detail": str(exc)})
 app.include_router(tasks.router)
 app.include_router(targets.router)
 app.include_router(system.router)

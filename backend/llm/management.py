@@ -20,6 +20,7 @@ from backend.services.platform_config import (
     load_active_payload,
     rollback_config_version,
     save_config_version,
+    scrub_profile_secrets,
 )
 
 _PROFILE_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
@@ -40,6 +41,7 @@ class ModelProfileInput(BaseModel):
     num_ctx: int = Field(default=2048, ge=256, le=131072)
     num_predict: int = Field(default=620, ge=64, le=16384)
     keep_alive: str = Field(default="30m", max_length=30)
+    expected_version: int | None = Field(default=None, ge=0, exclude=True)
 
 
 class ModelRoutingInput(BaseModel):
@@ -48,6 +50,7 @@ class ModelRoutingInput(BaseModel):
     default_ref: str = Field(min_length=1, max_length=240)
     roles: dict[str, str] = Field(default_factory=dict)
     note: str = Field(default="", max_length=240)
+    expected_version: int | None = Field(default=None, ge=0, exclude=True)
 
 
 class ProfileTestInput(ModelProfileInput):
@@ -55,8 +58,11 @@ class ProfileTestInput(ModelProfileInput):
 
 
 class RollbackInput(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
     version: int = Field(ge=1)
     note: str = Field(default="", max_length=240)
+    expected_version: int | None = Field(default=None, ge=0, exclude=True)
 
 
 def _seed_payload(settings: Settings) -> dict[str, Any]:
@@ -185,11 +191,21 @@ def save_profile(payload: ModelProfileInput, settings: Settings | None = None) -
             config["default_ref"] = f"{name}:{incoming['model']}"
         elif default_profile == name and existing and default_model == str(existing.get("model") or ""):
             config["default_ref"] = f"{name}:{incoming['model']}"
-    meta = save_config_version("models", config, f"{'更新' if existing else '新增'}模型 Provider：{name}")
+    meta = save_config_version(
+        "models",
+        config,
+        f"{'更新' if existing else '新增'}模型 Provider：{name}",
+        expected_version=payload.expected_version,
+    )
     return {"status": "ok", "profile": _public_profile(name, incoming, str(config["default_ref"])), "version": meta["version"]}
 
 
-def delete_profile(name: str, settings: Settings | None = None) -> dict[str, Any]:
+def delete_profile(
+    name: str,
+    settings: Settings | None = None,
+    *,
+    expected_version: int | None = None,
+) -> dict[str, Any]:
     settings = settings or get_settings()
     config = load_model_payload(settings)
     profiles = dict(config.get("profiles") or {})
@@ -206,8 +222,20 @@ def delete_profile(name: str, settings: Settings | None = None) -> dict[str, Any
             raise ValueError(f"该 Provider 正被角色 {role} 使用，请先调整角色路由")
     profiles.pop(name)
     config["profiles"] = profiles
-    meta = save_config_version("models", config, f"删除模型 Provider：{name}")
-    return {"status": "ok", "deleted": True, "name": name, "version": meta["version"]}
+    meta = save_config_version(
+        "models",
+        config,
+        f"删除模型 Provider：{name}",
+        expected_version=expected_version,
+    )
+    scrubbed = scrub_profile_secrets("models", name, ("api_key",))
+    return {
+        "status": "ok",
+        "deleted": True,
+        "name": name,
+        "version": meta["version"],
+        "secrets_scrubbed_versions": scrubbed,
+    }
 
 
 def save_routing(payload: ModelRoutingInput, settings: Settings | None = None) -> dict[str, Any]:
@@ -227,7 +255,12 @@ def save_routing(payload: ModelRoutingInput, settings: Settings | None = None) -
     config["default_ref"] = payload.default_ref.strip()
     config["roles"] = clean_roles
     summary = "更新默认模型与角色路由" + (f"：{payload.note}" if payload.note else "")
-    meta = save_config_version("models", config, summary)
+    meta = save_config_version(
+        "models",
+        config,
+        summary,
+        expected_version=payload.expected_version,
+    )
     return {"status": "ok", "version": meta["version"], "routing": {"default_ref": config["default_ref"], "roles": clean_roles}}
 
 
@@ -330,9 +363,17 @@ def test_profile_connection(
     return result
 
 
-def rollback_models(version: int, note: str = "", settings: Settings | None = None) -> dict[str, Any]:
+def rollback_models(
+    version: int,
+    note: str = "",
+    settings: Settings | None = None,
+    *,
+    expected_version: int | None = None,
+) -> dict[str, Any]:
     try:
-        meta = rollback_config_version("models", int(version), note)
+        meta = rollback_config_version(
+            "models", int(version), note, expected_version=expected_version
+        )
     except KeyError as exc:
         raise ValueError(f"模型配置 v{version} 不存在") from exc
     return {"status": "ok", **meta}

@@ -25,6 +25,7 @@ from backend.services.platform_config import (
     list_config_versions,
     rollback_config_version,
     save_config_version,
+    scrub_profile_secrets,
 )
 
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
@@ -46,6 +47,7 @@ class RuntimeProfileInput(BaseModel):
     max_output_bytes: int = Field(default=1_000_000, ge=4096, le=20_000_000)
     working_dir: str | None = Field(default=None, max_length=500)
     append_task_file: bool = True
+    expected_version: int | None = Field(default=None, ge=0, exclude=True)
 
 
 class RuntimeConfigInput(BaseModel):
@@ -54,6 +56,7 @@ class RuntimeConfigInput(BaseModel):
     bindings: dict[str, str] = Field(default_factory=dict)
     fallback: Literal["builtin", "fail"] = "builtin"
     note: str = Field(default="", max_length=240)
+    expected_version: int | None = Field(default=None, ge=0, exclude=True)
 
 
 class RuntimeTestInput(RuntimeProfileInput):
@@ -61,8 +64,11 @@ class RuntimeTestInput(RuntimeProfileInput):
 
 
 class RollbackInput(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
     version: int = Field(ge=1)
     note: str = Field(default="", max_length=240)
+    expected_version: int | None = Field(default=None, ge=0, exclude=True)
 
 
 class RuntimeProtocolProbe(BaseModel):
@@ -189,11 +195,21 @@ def save_runtime_profile(payload: RuntimeProfileInput, settings: Settings | None
     profile = _validate_profile(name, data, existing)
     profiles[name] = profile
     config["profiles"] = profiles
-    meta = save_config_version("runtimes", config, f"{'更新' if existing else '新增'} Runtime Profile：{name}")
+    meta = save_config_version(
+        "runtimes",
+        config,
+        f"{'更新' if existing else '新增'} Runtime Profile：{name}",
+        expected_version=payload.expected_version,
+    )
     return {"status": "ok", "profile": _masked_profile(name, profile), "version": meta["version"]}
 
 
-def delete_runtime_profile(name: str, settings: Settings | None = None) -> dict[str, Any]:
+def delete_runtime_profile(
+    name: str,
+    settings: Settings | None = None,
+    *,
+    expected_version: int | None = None,
+) -> dict[str, Any]:
     settings = settings or get_settings()
     if name == "builtin":
         raise ValueError("内置 Runtime 不可删除")
@@ -206,8 +222,20 @@ def delete_runtime_profile(name: str, settings: Settings | None = None) -> dict[
             raise ValueError(f"该 Profile 仍绑定到角色 {role}，请先切换角色绑定")
     profiles.pop(name)
     config["profiles"] = profiles
-    meta = save_config_version("runtimes", config, f"删除 Runtime Profile：{name}")
-    return {"status": "ok", "deleted": True, "name": name, "version": meta["version"]}
+    meta = save_config_version(
+        "runtimes",
+        config,
+        f"删除 Runtime Profile：{name}",
+        expected_version=expected_version,
+    )
+    scrubbed = scrub_profile_secrets("runtimes", name, ("env",))
+    return {
+        "status": "ok",
+        "deleted": True,
+        "name": name,
+        "version": meta["version"],
+        "secrets_scrubbed_versions": scrubbed,
+    }
 
 
 def save_runtime_config(payload: RuntimeConfigInput, settings: Settings | None = None) -> dict[str, Any]:
@@ -225,7 +253,12 @@ def save_runtime_config(payload: RuntimeConfigInput, settings: Settings | None =
     config["bindings"] = clean_bindings
     config["fallback"] = payload.fallback
     summary = f"更新角色运行时绑定（降级策略：{payload.fallback}）" + (f"：{payload.note}" if payload.note else "")
-    meta = save_config_version("runtimes", config, summary)
+    meta = save_config_version(
+        "runtimes",
+        config,
+        summary,
+        expected_version=payload.expected_version,
+    )
     return {"status": "ok", "version": meta["version"], "bindings": clean_bindings, "fallback": payload.fallback}
 
 
@@ -351,9 +384,17 @@ def test_runtime_profile(
     }
 
 
-def rollback_runtimes(version: int, note: str = "", settings: Settings | None = None) -> dict[str, Any]:
+def rollback_runtimes(
+    version: int,
+    note: str = "",
+    settings: Settings | None = None,
+    *,
+    expected_version: int | None = None,
+) -> dict[str, Any]:
     try:
-        meta = rollback_config_version("runtimes", int(version), note)
+        meta = rollback_config_version(
+            "runtimes", int(version), note, expected_version=expected_version
+        )
     except KeyError as exc:
         raise ValueError(f"Runtime 配置 v{version} 不存在") from exc
     return {"status": "ok", **meta}

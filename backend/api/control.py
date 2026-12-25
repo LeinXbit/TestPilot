@@ -68,9 +68,9 @@ def update_model_profile_endpoint(name: str, payload: ModelProfileInput) -> dict
 
 
 @router.delete("/system/models/profiles/{name}")
-def delete_model_profile_endpoint(name: str) -> dict:
+def delete_model_profile_endpoint(name: str, expected_version: int | None = None) -> dict:
     try:
-        return delete_profile(name, get_settings())
+        return delete_profile(name, get_settings(), expected_version=expected_version)
     except KeyError as exc:
         raise _not_found(f"Provider {name} 不存在") from exc
     except ValueError as exc:
@@ -98,7 +98,9 @@ def update_model_routing_endpoint(payload: ModelRoutingInput) -> dict:
 @router.post("/system/models/rollback")
 def rollback_models_endpoint(payload: ModelRollbackInput) -> dict:
     try:
-        return rollback_models(payload.version, payload.note, get_settings())
+        return rollback_models(
+            payload.version, payload.note, get_settings(), expected_version=payload.expected_version
+        )
     except ValueError as exc:
         raise _bad_request(exc) from exc
 
@@ -122,9 +124,9 @@ def update_runtime_profile_endpoint(name: str, payload: RuntimeProfileInput) -> 
 
 
 @router.delete("/system/runtimes/profiles/{name}")
-def delete_runtime_profile_endpoint(name: str) -> dict:
+def delete_runtime_profile_endpoint(name: str, expected_version: int | None = None) -> dict:
     try:
-        return delete_runtime_profile(name, get_settings())
+        return delete_runtime_profile(name, get_settings(), expected_version=expected_version)
     except KeyError as exc:
         raise _not_found(f"Runtime Profile {name} 不存在") from exc
     except ValueError as exc:
@@ -157,7 +159,9 @@ def test_runtime_profile_saved_endpoint(name: str) -> dict:
 @router.post("/system/runtimes/rollback")
 def rollback_runtimes_endpoint(payload: RuntimeRollbackInput) -> dict:
     try:
-        return rollback_runtimes(payload.version, payload.note, get_settings())
+        return rollback_runtimes(
+            payload.version, payload.note, get_settings(), expected_version=payload.expected_version
+        )
     except ValueError as exc:
         raise _bad_request(exc) from exc
 
@@ -179,7 +183,9 @@ def update_system_settings_endpoint(payload: SystemSettingsInput) -> dict:
 @router.post("/system/settings/rollback")
 def rollback_system_settings_endpoint(payload: SystemRollbackInput) -> dict:
     try:
-        return rollback_system_settings(payload.version, payload.note)
+        return rollback_system_settings(
+            payload.version, payload.note, expected_version=payload.expected_version
+        )
     except ValueError as exc:
         raise _bad_request(exc) from exc
 

@@ -140,6 +140,10 @@ class Settings(BaseSettings):
     request_timeout_s: float = 8.0
     suite_timeout_s: int = 120
 
+    # Background job reliability: durable job records, heartbeats and cancellation.
+    job_timeout_s: int = 1800
+    job_heartbeat_timeout_s: int = 300
+
     @field_validator("knowledge_dir", "reports_dir", "runs_dir", "admin_token_file", "secret_key_file", mode="after")
     @classmethod
     def _resolve_dir(cls, value: Path) -> Path:
