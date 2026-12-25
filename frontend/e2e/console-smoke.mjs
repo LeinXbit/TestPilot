@@ -66,19 +66,19 @@ console.log(`\nTestPilot Console smoke · ${UI}`);
 // ---------------------------------------------------------------------------
 console.log('\n[1] Route rendering');
 const routes = [
-  ['', 'Operations Dashboard', 'Dashboard'],
-  ['projects', 'Projects & Targets', 'Projects & Targets'],
-  ['cases', 'Requirements & Test Cases', 'Requirements & Test Cases'],
-  ['runs', 'Test Runs', 'Test Runs'],
-  ['defects', 'Defects & Reports', 'Defects & Reports'],
-  ['evaluations', 'Evaluations', 'Evaluations'],
-  ['workflow', 'Agent Workflow', 'Agent Workflow'],
-  ['runtimes', 'Agent Runtime', 'Agent Runtime'],
-  ['mcp', 'MCP Integration', 'MCP Integration'],
-  ['observability', 'Observability', 'Observability'],
-  ['knowledge', 'Knowledge Base', 'Knowledge Base'],
-  ['system', 'System', 'System'],
-  ['does-not-exist', 'Not found', 'Not found'],
+  ['', '运营总览', '运营总览'],
+  ['projects', '项目与测试目标', '项目与测试目标'],
+  ['cases', '需求与测试用例', '需求与测试用例'],
+  ['runs', '测试运行', '测试运行'],
+  ['defects', '缺陷与报告', '缺陷与报告'],
+  ['evaluations', '评估结果', '评估结果'],
+  ['workflow', 'Agent 工作流', 'Agent 工作流'],
+  ['runtimes', '模型与 Agent 运行时', '模型与 Agent 运行时'],
+  ['mcp', 'MCP 集成', 'MCP 集成'],
+  ['observability', '可观测性', '可观测性'],
+  ['knowledge', '知识库', '知识库'],
+  ['system', '系统设置', '系统设置'],
+  ['does-not-exist', '页面不存在', '页面不存在'],
 ];
 
 for (const [route, expected, label] of routes) {
@@ -86,14 +86,14 @@ for (const [route, expected, label] of routes) {
   const heading = await page.locator('h1').first().innerText().catch(() => '');
   const body = await page.locator('main.content').innerText().catch(() => '');
   assert(heading.includes(expected), `${label}: heading "${heading || '(none)'}"`);
-  assert(!/加载失败|渲染失败|页面渲染失败|Navigation error/.test(body), `${label}: no error state`);
+  assert(!/加载失败|渲染失败|页面渲染失败|页面加载失败/.test(body), `${label}: no error state`);
 }
 
 // Shell API pill should reflect backend reachability.
 await gotoRoute(page, '');
-await page.locator('.env-pills').getByText(/API online/i).waitFor({ timeout: 10_000 }).catch(() => undefined);
+await page.locator('.env-pills').getByText(/API\s*在线/).waitFor({ timeout: 10_000 }).catch(() => undefined);
 const pill = await page.locator('.env-pills').innerText();
-assert(/API\s*online/i.test(pill), `Topbar API pill reports online (got: ${pill.replace(/\s+/g, ' ')})`);
+assert(/API\s*在线/.test(pill), `Topbar API pill reports online (got: ${pill.replace(/\s+/g, ' ')})`);
 await shot(page, 'smoke-dashboard');
 
 // ---------------------------------------------------------------------------
@@ -102,15 +102,15 @@ await shot(page, 'smoke-dashboard');
 console.log('\n[2] Knowledge retrieval');
 await gotoRoute(page, 'knowledge');
 await page.getByPlaceholder(/输入查询/).fill('取消订单 业务规则');
-await page.getByPlaceholder(/target_key/).fill('mock_shop');
-await page.getByRole('button', { name: 'Search evidence' }).click();
+await page.getByPlaceholder(/目标范围/).fill('mock_shop');
+await page.getByRole('button', { name: '检索证据' }).click();
 await page.waitForFunction(
-  () => /\d+\s*hits/.test(document.querySelector('main.content')?.innerText || ''),
+  () => /召回\s*\d+\s*条/.test(document.querySelector('main.content')?.innerText || ''),
   undefined,
   { timeout: 15_000 },
 ).catch(() => undefined);
 const hitsText = await page.locator('main.content').innerText();
-assert(/\d+\s*hits/.test(hitsText), 'Retrieval returns scored hits');
+assert(/召回\s*\d+\s*条/.test(hitsText), 'Retrieval returns scored hits');
 assert(/ORDER_ALREADY_CANCELLED|order_business_rules/.test(hitsText), 'Retrieval surfaces relevant business-rule evidence');
 
 // ---------------------------------------------------------------------------
@@ -129,39 +129,39 @@ if (!completed) {
 
   await gotoRoute(page, `runs/${taskId}`);
   let body = await page.locator('main.content').innerText();
-  assert(body.includes('Test Run'), 'Run detail renders');
-  assert(body.includes('Workflow progress'), 'Run detail overview tab renders');
+  assert(body.includes('运行详情'), 'Run detail renders');
+  assert(body.includes('工作流进度'), 'Run detail overview tab renders');
   await shot(page, 'smoke-run-detail');
 
-  await page.getByRole('tab', { name: /^Workflow/ }).click();
+  await page.getByRole('tab', { name: /^工作流/ }).click();
   await page.waitForTimeout(700);
   body = await page.locator('main.content').innerText();
-  assert(body.includes('Agent Orchestration Graph'), 'Workflow tab renders orchestration graph');
+  assert(body.includes('Agent 编排执行图'), 'Workflow tab renders orchestration graph');
 
-  await page.getByRole('tab', { name: /Trace & Logs/ }).click();
+  await page.getByRole('tab', { name: /Trace 与日志/ }).click();
   await page.waitForTimeout(1600);
   body = await page.locator('main.content').innerText();
-  assert(/Trace timeline/.test(body), 'Trace tab renders timeline');
-  await page.getByRole('tab', { name: /Task events log/ }).click();
+  assert(/Trace 时间线/.test(body), 'Trace tab renders timeline');
+  await page.getByRole('tab', { name: /任务事件日志/ }).click();
   await page.waitForTimeout(700);
   body = await page.locator('main.content').innerText();
-  assert(/Task events log/.test(body), 'Events log tab renders');
+  assert(/任务事件日志/.test(body), 'Events log tab renders');
 
   await gotoRoute(page, `cases?task=${taskId}`);
   await page.waitForTimeout(900);
   body = await page.locator('main.content').innerText();
-  assert(body.includes('Generated Test Cases') || body.includes('Requirement & Coverage'), 'Requirements & cases page renders task');
+  assert(body.includes('生成的测试用例') || body.includes('需求与覆盖'), 'Requirements & cases page renders task');
   assert(!/用例加载失败/.test(body), 'Cases load without error');
 
   await gotoRoute(page, `defects?task=${taskId}`);
   body = await page.locator('main.content').innerText();
-  assert(body.includes('REPORTED DEFECTS') || body.includes('Reported defects') || body.includes('Defects & Reports'), 'Defects & reports page renders task');
+  assert(body.includes('缺陷与报告') || body.includes('已报告缺陷'), 'Defects & reports page renders task');
 
   await gotoRoute(page, 'observability');
   await page.waitForTimeout(1800);
   body = await page.locator('main.content').innerText();
-  assert(body.includes('Task trace & execution logs'), 'Observability renders task trace panel');
-  await page.getByRole('tab', { name: /Task events log/ }).click();
+  assert(body.includes('任务 Trace 与执行日志'), 'Observability renders task trace panel');
+  await page.getByRole('tab', { name: /任务事件日志/ }).click();
   await page.waitForTimeout(800);
   await shot(page, 'smoke-observability');
 }
@@ -171,8 +171,8 @@ if (!completed) {
 // ---------------------------------------------------------------------------
 console.log('\n[4] New test project modal');
 await gotoRoute(page, 'projects');
-await page.getByRole('button', { name: /New test project/ }).click();
-await page.getByRole('heading', { name: 'New Test Project', exact: true }).waitFor({ timeout: 10_000 });
+await page.getByRole('button', { name: /新建测试项目/ }).first().click();
+await page.getByRole('heading', { name: '新建测试项目', exact: true }).waitFor({ timeout: 10_000 });
 const modal = page.locator('.overlay').last();
 await modal.getByLabel('测试目标').selectOption('mock_shop');
 await modal.getByRole('button', { name: /载入示例需求/ }).click();

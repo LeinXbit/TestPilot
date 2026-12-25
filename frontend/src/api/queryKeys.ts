@@ -6,6 +6,8 @@ export const queryKeys = {
     status: ['system', 'status'] as const,
     models: ['system', 'models'] as const,
     runtimes: ['system', 'runtimes'] as const,
+    settings: ['system', 'settings'] as const,
+    mcp: ['system', 'mcp'] as const,
     observability: ['system', 'observability'] as const,
     agents: ['system', 'agents'] as const,
     knowledge: ['system', 'knowledge'] as const,

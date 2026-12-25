@@ -44,7 +44,7 @@ import {
 } from '../components/ui';
 
 export function RequirementsCasesPage() {
-  useDocumentTitle('Requirements & Test Cases');
+  useDocumentTitle('需求与测试用例');
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -201,14 +201,14 @@ export function RequirementsCasesPage() {
       return (
         <InlineNotice
           tone="warning"
-          title="Human approval required"
+          title="需要人工审批"
           action={
             <div className="row" style={{ gap: 6 }}>
               <Button size="sm" variant="secondary" onClick={() => setConfirmState({ approveAll: false, ids: [...selectedKeys] })} disabled={selectedCount === 0}>
-                Approve selected ({selectedCount})
+                批准已选（{selectedCount}）
               </Button>
               <Button size="sm" variant="primary" icon={<Play size={13} />} onClick={() => setConfirmState({ approveAll: true, ids: [] })}>
-                Approve all & execute ({proposedCases.length})
+                全部批准并执行（{proposedCases.length}）
               </Button>
             </div>
           }
@@ -219,7 +219,7 @@ export function RequirementsCasesPage() {
     }
     if (task.status === 'running') {
       return (
-        <InlineNotice tone="info" title="Agent workflow running">
+        <InlineNotice tone="info" title="Agent 工作流运行中">
           当前阶段：{task.current_node ? NODE_LABEL[task.current_node] ?? task.current_node : '—'}。视图将自动刷新，无需手动干预。
         </InlineNotice>
       );
@@ -228,19 +228,19 @@ export function RequirementsCasesPage() {
       return (
         <InlineNotice
           tone="success"
-          title="Execution completed"
+          title="执行已完成"
           action={
             <div className="row" style={{ gap: 6 }}>
               <Button size="sm" variant="secondary" onClick={() => navigate(`/runs/${task.id}`)}>
-                Run detail
+                运行详情
               </Button>
               <Button size="sm" variant="secondary" onClick={() => navigate('/defects')}>
-                Defects & report
+                缺陷与报告
               </Button>
             </div>
           }
         >
-          用例已审批并执行完成，可前往 Run detail 查看执行结果、缺陷分类与质量报告。
+          用例已审批并执行完成，可前往运行详情查看执行结果、缺陷分类与质量报告。
         </InlineNotice>
       );
     }
@@ -248,10 +248,10 @@ export function RequirementsCasesPage() {
       return (
         <InlineNotice
           tone="danger"
-          title="Run failed"
+          title="运行失败"
           action={
             <Button size="sm" variant="secondary" icon={<Play size={13} />} loading={runMutation.isPending} onClick={() => runMutation.mutate()}>
-              Retry design
+              重试用例设计
             </Button>
           }
         >
@@ -262,10 +262,10 @@ export function RequirementsCasesPage() {
     return (
       <InlineNotice
         tone="neutral"
-        title="Project registered"
+        title="项目已创建"
         action={
           <Button size="sm" variant="primary" icon={<Play size={13} />} loading={runMutation.isPending} onClick={() => runMutation.mutate()}>
-            Run requirement & design
+            启动需求分析与用例设计
           </Button>
         }
       >
@@ -277,16 +277,16 @@ export function RequirementsCasesPage() {
   return (
     <div className="page">
       <PageHeader
-        title="Requirements & Test Cases"
+        title="需求与测试用例"
         description="在同一个工作区检查需求覆盖、逐条审阅 Agent 生成的 API 用例（请求、断言、证据引用），并通过审批门触发真实执行。"
         actions={
           <>
             <Button variant="secondary" icon={<Plus size={14} />} onClick={() => setNewRunOpen(true)}>
-              New test project
+              新建测试项目
             </Button>
             {task && (
               <Button variant="secondary" icon={<ArrowRight size={14} />} onClick={() => navigate(`/runs/${task.id}`)}>
-                Open run
+                打开运行
               </Button>
             )}
           </>
@@ -296,7 +296,7 @@ export function RequirementsCasesPage() {
       <Panel>
         <div className="row-between">
           <div className="row" style={{ gap: 8, flex: 1 }}>
-            <span className="small dim">Project</span>
+            <span className="small dim">项目</span>
             <TaskSelector tasks={tasks} value={selectedTaskId} onChange={setTaskParam} />
             {task && (
               <StatusPill tone={TASK_STATUS_TONE[task.status] ?? 'neutral'} pulse={task.status === 'running'}>
@@ -306,9 +306,9 @@ export function RequirementsCasesPage() {
           </div>
           {task && (
             <div className="row small dim" style={{ gap: 10 }}>
-              <span>Target: {task.target_name || task.target_key}</span>
-              <span>Model: {task.model_name || 'default'}</span>
-              <span>ID: <span className="mono">{shortId(task.id)}</span></span>
+              <span>测试目标：{task.target_name || task.target_key}</span>
+              <span>模型：{task.model_name || '默认'}</span>
+              <span>编号：<span className="mono">{shortId(task.id)}</span></span>
             </div>
           )}
         </div>
@@ -324,7 +324,7 @@ export function RequirementsCasesPage() {
             description="先创建一个测试项目并接入需求文档，系统会自动生成需求分析与 API 测试用例。"
             action={
               <Button variant="primary" icon={<Plus size={13} />} onClick={() => setNewRunOpen(true)}>
-                New test project
+                新建测试项目
               </Button>
             }
           />
@@ -340,23 +340,23 @@ export function RequirementsCasesPage() {
 
           <div className="split-cases">
             <Panel
-              title="Requirement & Coverage"
-              subtitle={`${coveredReqs}/${totalReqs} requirements mapped to cases`}
+              title="需求与覆盖"
+              subtitle={`${coveredReqs}/${totalReqs} 条需求已映射用例`}
               actions={<Badge tone={coverage >= 0.9 ? 'success' : coverage > 0 ? 'warning' : 'neutral'} mono>{fmtPercentValue(coverage * 100, 0)}</Badge>}
             >
               <div className="stack" style={{ gap: 10 }}>
                 <ProgressBar value={coverage * 100} tone={coverage >= 0.9 ? 'success' : 'warning'} height={7} />
                 <div className="mini-metrics" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }}>
                   <div className="mini-metric">
-                    <span>Requirements</span>
+                    <span>需求数</span>
                     <strong>{totalReqs}</strong>
                   </div>
                   <div className="mini-metric">
-                    <span>Covered</span>
+                    <span>已覆盖</span>
                     <strong>{coveredReqs}</strong>
                   </div>
                   <div className="mini-metric">
-                    <span>Cases</span>
+                    <span>用例数</span>
                     <strong>{cases.length}</strong>
                   </div>
                 </div>
@@ -364,10 +364,10 @@ export function RequirementsCasesPage() {
                 {requirementIds.length > 0 && (
                   <div>
                     <div className="row-between" style={{ marginBottom: 5 }}>
-                      <span className="small dim">Requirement IDs referenced by cases</span>
+                      <span className="small dim">用例引用的需求编号</span>
                       {requirementFilter !== 'all' && (
                         <Button size="sm" variant="ghost" onClick={() => setRequirementFilter('all')}>
-                          Clear filter
+                          清除筛选
                         </Button>
                       )}
                     </div>
@@ -386,9 +386,9 @@ export function RequirementsCasesPage() {
                         >
                           <span>{reqId}</span>
                           <span className="row" style={{ gap: 4 }}>
-                            <span className="dim">{counts.total} cases</span>
-                            {counts.approved > 0 && <Badge tone="success">{counts.approved} approved</Badge>}
-                            {counts.proposed > 0 && <Badge tone="warning">{counts.proposed} proposed</Badge>}
+                            <span className="dim">{counts.total} 条用例</span>
+                            {counts.approved > 0 && <Badge tone="success">{counts.approved} 已批准</Badge>}
+                            {counts.proposed > 0 && <Badge tone="warning">{counts.proposed} 待审批</Badge>}
                           </span>
                         </button>
                       ))}
@@ -398,34 +398,34 @@ export function RequirementsCasesPage() {
 
                 <div>
                   <div className="row-between" style={{ marginBottom: 5 }}>
-                    <span className="small dim">Requirement document</span>
-                    <span className="small dim">{task.requirement_text.length.toLocaleString()} chars</span>
+                    <span className="small dim">需求文档</span>
+                    <span className="small dim">{task.requirement_text.length.toLocaleString()} 字符</span>
                   </div>
                   <pre className="req-doc">{task.requirement_text || '（需求来自上传文档，原文未内联）'}</pre>
                 </div>
 
                 <dl className="kv-list">
                   <div className="kv-row">
-                    <dt>Review verdict</dt>
+                    <dt>评审结论</dt>
                     <dd className="small">
                       {(() => {
                         const review = cases.find((item) => item.review?.verdict)?.review;
-                        if (!review) return <span className="dim">not evaluated yet</span>;
+                        if (!review) return <span className="dim">尚未评审</span>;
                         return (
                           <>
-                            <Badge tone={review.verdict === 'approve' ? 'success' : 'warning'}>{review.verdict}</Badge>{' '}
-                            <span className="mono small">score {review.score ?? '—'}</span>
+                            <Badge tone={review.verdict === 'approve' ? 'success' : 'warning'}>{review.verdict === 'approve' ? '通过' : review.verdict}</Badge>{' '}
+                            <span className="mono small">评分 {review.score ?? '—'}</span>
                           </>
                         );
                       })()}
                     </dd>
                   </div>
                   <div className="kv-row">
-                    <dt>Token usage</dt>
+                    <dt>Token 消耗</dt>
                     <dd className="mono small">{fmtNumber(task.token_in + task.token_out)}</dd>
                   </div>
                   <div className="kv-row">
-                    <dt>Created</dt>
+                    <dt>创建时间</dt>
                     <dd className="small">{new Date(task.created_at).toLocaleString('zh-CN', { hour12: false })}</dd>
                   </div>
                   <div className="kv-row">
@@ -438,13 +438,13 @@ export function RequirementsCasesPage() {
 
             <Panel
               flush
-              title="Generated Test Cases"
-              subtitle={`${cases.length} total · ${proposedCases.length} proposed · ${cases.filter((item) => item.status === 'approved').length} approved`}
+              title="生成的测试用例"
+              subtitle={`共 ${cases.length} 条 · ${proposedCases.length} 条待审批 · ${cases.filter((item) => item.status === 'approved').length} 条已批准`}
               actions={
                 <>
                   <SearchInput value={search} onChange={setSearch} placeholder="搜索用例 / 接口 / 需求…" />
                   <Button size="sm" variant="ghost" onClick={() => casesQuery.refetch()}>
-                    Refresh
+                    刷新
                   </Button>
                 </>
               }
@@ -453,10 +453,10 @@ export function RequirementsCasesPage() {
                 <div className="row" style={{ gap: 6 }}>
                   <Filter size={13} className="dim" />
                   {[
-                    { value: 'all', label: 'All', count: cases.length },
-                    { value: 'proposed', label: 'Proposed', count: cases.filter((item) => item.status === 'proposed').length },
-                    { value: 'approved', label: 'Approved', count: cases.filter((item) => item.status === 'approved').length },
-                    { value: 'rejected', label: 'Rejected', count: cases.filter((item) => item.status === 'rejected').length },
+                    { value: 'all', label: '全部', count: cases.length },
+                    { value: 'proposed', label: '待审批', count: cases.filter((item) => item.status === 'proposed').length },
+                    { value: 'approved', label: '已批准', count: cases.filter((item) => item.status === 'approved').length },
+                    { value: 'rejected', label: '已拒绝', count: cases.filter((item) => item.status === 'rejected').length },
                   ].map((option) => (
                     <button
                       key={option.value}
@@ -473,9 +473,9 @@ export function RequirementsCasesPage() {
                     <Select
                       value={categoryFilter}
                       onChange={setCategoryFilter}
-                      ariaLabel="Filter by category"
+                      ariaLabel="按类别筛选"
                       options={[
-                        { value: 'all', label: 'All categories' },
+                        { value: 'all', label: '全部类别' },
                         ...categories.map((category) => ({ value: category, label: CASE_CATEGORY_LABEL[category] ?? category })),
                       ]}
                     />
@@ -498,12 +498,12 @@ export function RequirementsCasesPage() {
                   description={
                     task.status === 'created'
                       ? '启动需求分析与用例设计工作流，Agent 将按需求生成可执行 API 用例。'
-                      : '请确认任务是否已运行至用例设计阶段，或查看 Run detail 的事件日志。'
+                      : '请确认任务是否已运行至用例设计阶段，或查看运行详情的事件日志。'
                   }
                   action={
                     task.status === 'created' ? (
                       <Button variant="primary" icon={<Play size={13} />} loading={runMutation.isPending} onClick={() => runMutation.mutate()}>
-                        Run requirement & design
+                        启动需求分析与用例设计
                       </Button>
                     ) : undefined
                   }
@@ -518,18 +518,18 @@ export function RequirementsCasesPage() {
                         <th className="case-check-col">
                           <input
                             type="checkbox"
-                            aria-label="Select all proposed cases"
+                            aria-label="选择全部待审批用例"
                             checked={allProposedSelected}
                             onChange={toggleAllProposed}
                             disabled={proposedCases.length === 0}
                           />
                         </th>
-                        <th>Case</th>
-                        <th>Request</th>
-                        <th>Requirement(s)</th>
-                        <th>Category</th>
-                        <th className="num">Review</th>
-                        <th>Status</th>
+                        <th>用例</th>
+                        <th>请求</th>
+                        <th>关联需求</th>
+                        <th>类别</th>
+                        <th className="num">评审</th>
+                        <th>状态</th>
                         <th />
                       </tr>
                     </thead>
@@ -539,7 +539,7 @@ export function RequirementsCasesPage() {
                           <td onClick={(event) => event.stopPropagation()}>
                             <input
                               type="checkbox"
-                              aria-label={`Select ${item.case_key}`}
+                              aria-label={`选择 ${item.case_key}`}
                               checked={selectedKeys.has(item.case_key)}
                               disabled={item.status !== 'proposed'}
                               onChange={() => toggleCase(item.case_key)}
@@ -562,7 +562,7 @@ export function RequirementsCasesPage() {
                             <div className="mono small">
                               <span style={{ color: methodColor(item.request?.method) }}>{item.request?.method}</span> {item.request?.path}
                             </div>
-                            <div className="cell-sub">expect {item.expected?.status_code ?? '—'}</div>
+                            <div className="cell-sub">期望状态码 {item.expected?.status_code ?? '—'}</div>
                           </td>
                           <td>
                             <div className="row" style={{ gap: 3 }}>
@@ -586,7 +586,7 @@ export function RequirementsCasesPage() {
                             )}
                           </td>
                           <td>
-                            <Badge tone={CASE_STATUS_TONE[item.status] ?? 'neutral'}>{item.status}</Badge>
+                            <Badge tone={CASE_STATUS_TONE[item.status] ?? 'neutral'}>{CASE_STATUS_LABEL_FALLBACK[item.status] ?? item.status}</Badge>
                           </td>
                           <td className="actions">
                             <Button
@@ -597,7 +597,7 @@ export function RequirementsCasesPage() {
                                 setActiveCaseKey(item.case_key);
                               }}
                             >
-                              Details
+                              详情
                             </Button>
                           </td>
                         </tr>
@@ -608,7 +608,7 @@ export function RequirementsCasesPage() {
               )}
 
               {cases.length > 0 && filteredCases.length === 0 && (
-                <EmptyState title="没有符合筛选条件的用例" description="调整状态、类别、需求或搜索条件后重试。" action={<Button size="sm" onClick={() => { setSearch(''); setStatusFilter('all'); setCategoryFilter('all'); setRequirementFilter('all'); }}>Reset filters</Button>} />
+                <EmptyState title="没有符合筛选条件的用例" description="调整状态、类别、需求或搜索条件后重试。" action={<Button size="sm" onClick={() => { setSearch(''); setStatusFilter('all'); setCategoryFilter('all'); setRequirementFilter('all'); }}>重置筛选</Button>} />
               )}
 
               {task.status === 'waiting_review' && proposedCases.length > 0 && (
@@ -627,7 +627,7 @@ export function RequirementsCasesPage() {
                       loading={approveMutation.isPending && confirmState?.approveAll === false}
                       onClick={() => setConfirmState({ approveAll: false, ids: [...selectedKeys] })}
                     >
-                      Approve selected ({selectedCount})
+                      批准已选（{selectedCount}）
                     </Button>
                     <Button
                       size="sm"
@@ -636,7 +636,7 @@ export function RequirementsCasesPage() {
                       loading={approveMutation.isPending && confirmState?.approveAll === true}
                       onClick={() => setConfirmState({ approveAll: true, ids: [] })}
                     >
-                      Approve all & execute
+                      全部批准并执行
                     </Button>
                   </div>
                 </div>
@@ -650,7 +650,7 @@ export function RequirementsCasesPage() {
         open={activeCase !== null}
         onClose={() => setActiveCaseKey('')}
         title={activeCase ? `${activeCase.case_key} · ${activeCase.title}` : ''}
-        subtitle={activeCase ? `${CASE_CATEGORY_LABEL[activeCase.category] ?? activeCase.category} · priority ${activeCase.priority}` : undefined}
+        subtitle={activeCase ? `${CASE_CATEGORY_LABEL[activeCase.category] ?? activeCase.category} · 优先级 ${activeCase.priority}` : undefined}
         size="lg"
         variant="drawer"
         footer={
@@ -663,11 +663,11 @@ export function RequirementsCasesPage() {
                   loading={approveMutation.isPending}
                   onClick={() => setConfirmState({ approveAll: false, ids: [activeCase.case_key] })}
                 >
-                  Approve this case & execute
+                  批准该用例并执行
                 </Button>
               )}
               <Button variant="ghost" onClick={() => setActiveCaseKey('')}>
-                Close
+                关闭
               </Button>
             </>
           ) : undefined
@@ -676,7 +676,7 @@ export function RequirementsCasesPage() {
         {activeCase && (
           <>
             <div className="row" style={{ gap: 6, marginBottom: 12 }}>
-              <Badge tone={CASE_STATUS_TONE[activeCase.status] ?? 'neutral'}>{activeCase.status}</Badge>
+              <Badge tone={CASE_STATUS_TONE[activeCase.status] ?? 'neutral'}>{CASE_STATUS_LABEL_FALLBACK[activeCase.status] ?? activeCase.status}</Badge>
               {(activeCase.requirement_ids ?? []).map((req) => (
                 <Badge key={req} tone="info" mono>
                   {req}
@@ -684,20 +684,20 @@ export function RequirementsCasesPage() {
               ))}
               {activeCase.review?.verdict && (
                 <Badge tone={activeCase.review.verdict === 'approve' ? 'success' : 'warning'}>
-                  reviewer: {activeCase.review.verdict} {activeCase.review.score !== undefined ? `(${activeCase.review.score})` : ''}
+                  评审：{activeCase.review.verdict === 'approve' ? '通过' : activeCase.review.verdict} {activeCase.review.score !== undefined ? `(${activeCase.review.score})` : ''}
                 </Badge>
               )}
             </div>
 
             <div className="case-detail-section">
-              <h5>Rationale</h5>
+              <h5>设计依据</h5>
               <div className="small" style={{ color: 'var(--text-1)', lineHeight: 1.65 }}>
                 {activeCase.rationale || '—'}
               </div>
             </div>
 
             <div className="case-detail-section">
-              <h5>Request</h5>
+              <h5>请求定义</h5>
               <div className="row" style={{ gap: 7, marginBottom: 5 }}>
                 <span className={`method-badge method-${(activeCase.request?.method ?? '').toLowerCase()}`}>{activeCase.request?.method}</span>
                 <span className="mono" style={{ color: 'var(--text-0)' }}>
@@ -716,9 +716,9 @@ export function RequirementsCasesPage() {
             </div>
 
             <div className="case-detail-section">
-              <h5>Expected response</h5>
+              <h5>期望响应</h5>
               <div className="row" style={{ gap: 7 }}>
-                <span className="small dim">status</span>
+                <span className="small dim">状态码</span>
                 <Badge tone="success" mono>
                   {String(activeCase.expected?.status_code ?? '—')}
                 </Badge>
@@ -735,7 +735,7 @@ export function RequirementsCasesPage() {
                     )}
                   </div>
                 ))}
-                {(activeCase.expected?.json_assertions ?? []).length === 0 && <span className="small dim">No JSON assertions declared</span>}
+                {(activeCase.expected?.json_assertions ?? []).length === 0 && <span className="small dim">未声明 JSON 断言</span>}
               </div>
               {Object.keys(activeCase.expected ?? {}).some((key) => key !== 'status_code' && key !== 'json_assertions') && (
                 <JsonBlock
@@ -748,20 +748,20 @@ export function RequirementsCasesPage() {
             </div>
 
             <div className="case-detail-section">
-              <h5>Evidence references ({activeCase.knowledge_refs?.length ?? 0})</h5>
+              <h5>证据引用（{activeCase.knowledge_refs?.length ?? 0}）</h5>
               <div className="row" style={{ gap: 5 }}>
                 {(activeCase.knowledge_refs ?? []).map((ref) => (
                   <span className="tag" key={ref}>
                     {ref}
                   </span>
                 ))}
-                {(activeCase.knowledge_refs ?? []).length === 0 && <span className="small dim">No knowledge chunks cited</span>}
+                {(activeCase.knowledge_refs ?? []).length === 0 && <span className="small dim">未引用知识库分块</span>}
               </div>
             </div>
 
             {activeCase.review && Object.keys(activeCase.review).length > 2 && (
               <div className="case-detail-section" style={{ marginBottom: 0 }}>
-                <h5>Reviewer details</h5>
+                <h5>评审详情</h5>
                 <JsonBlock value={activeCase.review} maxHeight={180} />
               </div>
             )}
@@ -771,10 +771,10 @@ export function RequirementsCasesPage() {
 
       <ConfirmDialog
         open={confirmState !== null}
-        title={confirmState?.approveAll ? 'Approve all proposed cases & execute' : 'Approve selected cases & execute'}
-        message={confirmState?.approveAll ? `将批准全部 ${proposedCases.length} 条 proposed 用例并立即进入 API 执行阶段。` : `将批准 ${confirmState?.ids.length ?? 0} 条已选用例并立即进入 API 执行阶段。`}
+        title={confirmState?.approveAll ? '批准全部待审批用例并执行' : '批准所选用例并执行'}
+        message={confirmState?.approveAll ? `将批准全部 ${proposedCases.length} 条待审批用例并立即进入 API 执行阶段。` : `将批准 ${confirmState?.ids.length ?? 0} 条已选用例并立即进入 API 执行阶段。`}
         tone="primary"
-        confirmLabel={confirmState?.approveAll ? `Approve all (${proposedCases.length}) & execute` : `Approve ${confirmState?.ids.length ?? 0} & execute`}
+        confirmLabel={confirmState?.approveAll ? `全部批准（${proposedCases.length}）并执行` : `批准 ${confirmState?.ids.length ?? 0} 条并执行`}
         loading={approveMutation.isPending}
         onClose={() => setConfirmState(null)}
         onConfirm={() => confirmState && approveMutation.mutate(confirmState)}
@@ -782,7 +782,7 @@ export function RequirementsCasesPage() {
         <div className="confirm-copy">
           {confirmState?.approveAll ? (
             <>
-              将批准该项目下全部 <strong>{proposedCases.length}</strong> 条 proposed 用例。
+              将批准该项目下全部 <strong>{proposedCases.length}</strong> 条待审批用例。
             </>
           ) : (
             <>
@@ -822,3 +822,9 @@ function methodColor(method?: string): string {
       return 'var(--text-1)';
   }
 }
+const CASE_STATUS_LABEL_FALLBACK: Record<string, string> = {
+  proposed: '待审批',
+  approved: '已批准',
+  rejected: '已拒绝',
+  executed: '已执行',
+};

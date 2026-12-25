@@ -25,7 +25,7 @@ import {
 } from '../components/ui';
 
 export function DefectsReportsPage() {
-  useDocumentTitle('Defects & Reports');
+  useDocumentTitle('缺陷与报告');
   const navigate = useNavigate();
   const [taskParam, setTaskParam] = useUrlParam('task', '');
   const [tab, setTab] = useUrlParam('tab', 'defects');
@@ -94,16 +94,16 @@ export function DefectsReportsPage() {
   return (
     <div className="page">
       <PageHeader
-        title="Defects & Reports"
+        title="缺陷与报告"
         description="按项目聚合执行缺陷、证据链与质量报告。缺陷分类区分目标缺陷、产品缺陷、用例问题与环境问题，报告由确定性模板生成。"
         actions={
           <>
             <Button variant="secondary" icon={<RefreshCw size={14} />} onClick={() => { resultsQuery.refetch(); reportQuery.refetch(); }}>
-              Refresh
+              刷新
             </Button>
             {task && (
               <Button variant="secondary" icon={<Eye size={14} />} onClick={() => navigate(`/runs/${task.id}`)}>
-                Open run
+                打开运行
               </Button>
             )}
           </>
@@ -113,7 +113,7 @@ export function DefectsReportsPage() {
       <Panel>
         <div className="row-between">
           <div className="row" style={{ gap: 8, flex: 1 }}>
-            <span className="small dim">Project</span>
+            <span className="small dim">项目</span>
             <TaskSelector tasks={tasks} value={selectedTaskId} onChange={(value) => { setTaskParam(value); setSeverityFilter('all'); setCategoryFilter('all'); }} />
             {task && (
               <StatusPill tone={TASK_STATUS_TONE[task.status] ?? 'neutral'}>{TASK_STATUS_LABEL[task.status] ?? task.status}</StatusPill>
@@ -144,28 +144,28 @@ export function DefectsReportsPage() {
       {tasksQuery.isError && <ErrorState title="项目列表加载失败" error={tasksQuery.error} onRetry={() => tasksQuery.refetch()} />}
       {!tasksQuery.isLoading && tasks.length === 0 && (
         <Panel>
-          <EmptyState icon={<FileText size={20} />} title="没有可查看的项目" description="完成一次测试执行后，缺陷与报告会出现在这里。" action={<Button variant="primary" onClick={() => navigate('/runs')}>Go to Test Runs</Button>} />
+          <EmptyState icon={<FileText size={20} />} title="没有可查看的项目" description="完成一次测试执行后，缺陷与报告会出现在这里。" action={<Button variant="primary" onClick={() => navigate('/runs')}>前往测试运行</Button>} />
         </Panel>
       )}
 
       {task && (
         <>
           <div className="stat-grid">
-            <StatTile label="Executions" value={executions.length} hint={`${executionPassed} passed · ${executionFailed} failed`} tone="info" icon={<AlertTriangle size={15} />} />
-            <StatTile label="Pass rate" value={executions.length ? pct(executionPassed / executions.length, 1) : '—'} hint="基于执行记录" tone={executionFailed > 0 ? 'warning' : 'success'} />
-            <StatTile label="Reported defects" value={defects.length} hint={`${defectCategories.length} categories`} tone={defects.length > 0 ? 'danger' : 'neutral'} />
-            <StatTile label="Critical / high" value={`${severityCounts.critical ?? 0} / ${severityCounts.high ?? 0}`} hint="需优先处理的严重级别" tone={(severityCounts.critical ?? 0) > 0 ? 'danger' : (severityCounts.high ?? 0) > 0 ? 'warning' : 'neutral'} />
-            <StatTile label="Requirement coverage" value={task.stats?.requirement_coverage !== undefined ? pct(Number(task.stats.requirement_coverage), 0) : '—'} hint={`${Number(task.stats?.requirements_covered ?? 0)}/${Number(task.stats?.requirements_total ?? 0)}`} tone="success" />
-            <StatTile label="Tokens" value={fmtNumber(task.token_in + task.token_out)} hint={`${fmtCompactTime(task.finished_at ?? task.updated_at)}`} tone="violet" />
+            <StatTile label="执行次数" value={executions.length} hint={`${executionPassed} 通过 · ${executionFailed} 失败`} tone="info" icon={<AlertTriangle size={15} />} />
+            <StatTile label="通过率" value={executions.length ? pct(executionPassed / executions.length, 1) : '—'} hint="基于执行记录" tone={executionFailed > 0 ? 'warning' : 'success'} />
+            <StatTile label="已报告缺陷" value={defects.length} hint={`${defectCategories.length} 个分类`} tone={defects.length > 0 ? 'danger' : 'neutral'} />
+            <StatTile label="严重 / 高危" value={`${severityCounts.critical ?? 0} / ${severityCounts.high ?? 0}`} hint="需优先处理的严重级别" tone={(severityCounts.critical ?? 0) > 0 ? 'danger' : (severityCounts.high ?? 0) > 0 ? 'warning' : 'neutral'} />
+            <StatTile label="需求覆盖率" value={task.stats?.requirement_coverage !== undefined ? pct(Number(task.stats.requirement_coverage), 0) : '—'} hint={`${Number(task.stats?.requirements_covered ?? 0)}/${Number(task.stats?.requirements_total ?? 0)}`} tone="success" />
+            <StatTile label="Token 消耗" value={fmtNumber(task.token_in + task.token_out)} hint={`${fmtCompactTime(task.finished_at ?? task.updated_at)}`} tone="violet" />
           </div>
 
           <Tabs
             value={tab}
             onChange={setTab}
             tabs={[
-              { value: 'defects', label: 'Defects', count: defects.length },
-              { value: 'report', label: 'Quality Report' },
-              { value: 'executions', label: 'Executions', count: executions.length },
+              { value: 'defects', label: '缺陷', count: defects.length },
+              { value: 'report', label: '质量报告' },
+              { value: 'executions', label: '执行记录', count: executions.length },
             ]}
           />
 
@@ -174,7 +174,7 @@ export function DefectsReportsPage() {
               {resultsQuery.isLoading && <LoadingState label="正在加载缺陷分析结果…" cards={2} />}
               {resultsQuery.isError && <ErrorState title="执行结果加载失败" error={resultsQuery.error} onRetry={() => resultsQuery.refetch()} />}
               {(task.status === 'waiting_review' || task.status === 'created' || task.status === 'running') && (
-                <InlineNotice tone="info" title="Defect analysis not ready">
+                <InlineNotice tone="info" title="缺陷分析尚未完成">
                   {task.status === 'waiting_review'
                     ? '用例正在等待人工审批，审批并执行完成后才会生成缺陷分析。'
                     : task.status === 'running'
@@ -191,17 +191,17 @@ export function DefectsReportsPage() {
                 <>
                   <Panel>
                     <div className="toolbar">
-                      <span className="small dim">Severity</span>
+                      <span className="small dim">严重级别</span>
                       {(['all', 'critical', 'high', 'medium', 'low'] as const).map((severity) => (
                         <button key={severity} type="button" className={`filter-chip${severityFilter === severity ? ' active' : ''}`} onClick={() => setSeverityFilter(severity)}>
-                          {severity === 'all' ? 'All' : severity}
+                          {severity === 'all' ? '全部' : ({ critical: '严重', high: '高危', medium: '中危', low: '低危' }[severity] ?? severity)}
                           <span className="count">{severity === 'all' ? defects.length : severityCounts[severity] ?? 0}</span>
                         </button>
                       ))}
                       <span className="spacer" style={{ flex: 1 }} />
-                      <span className="small dim">Category</span>
+                      <span className="small dim">分类</span>
                       <button type="button" className={`filter-chip${categoryFilter === 'all' ? ' active' : ''}`} onClick={() => setCategoryFilter('all')}>
-                        All
+                        全部
                       </button>
                       {defectCategories.map((category) => (
                         <button key={category} type="button" className={`filter-chip${categoryFilter === category ? ' active' : ''}`} onClick={() => setCategoryFilter(category)}>
@@ -232,11 +232,11 @@ export function DefectsReportsPage() {
                   <EmptyState
                     icon={<FileText size={20} />}
                     title="报告尚未生成"
-                    description={`当前运行状态为 ${task.status}。只有完成执行的测试项目才会产出质量报告；等待审批时请先在 Requirements & Test Cases 中审批用例。`}
+                    description={`当前运行状态为 ${TASK_STATUS_LABEL[task.status] ?? task.status}。只有完成执行的测试项目才会产出质量报告；等待审批时请先在「需求与测试用例」中审批用例。`}
                     action={
                       task.status === 'waiting_review' ? (
                         <Button variant="primary" onClick={() => navigate(`/cases?task=${task.id}`)}>
-                          Review cases <ArrowRight size={13} />
+                          审阅用例 <ArrowRight size={13} />
                         </Button>
                       ) : undefined
                     }
@@ -250,18 +250,18 @@ export function DefectsReportsPage() {
                     icon={<FileText size={20} />}
                     title="报告不可用"
                     description={describeError(reportQuery.error)}
-                    action={<Button size="sm" onClick={() => reportQuery.refetch()}>Retry</Button>}
+                    action={<Button size="sm" onClick={() => reportQuery.refetch()}>重试</Button>}
                   />
                 </Panel>
               )}
               {task.status === 'completed' && reportQuery.data && (
                 <Panel
-                  title="Quality Report"
+                  title="质量报告"
                   subtitle="由 Report Agent 使用确定性模板生成，数字与任务产物保持一致"
                   actions={
                     <>
                       <Button size="sm" variant={reportMode === 'rendered' ? 'secondary' : 'ghost'} onClick={() => setReportMode('rendered')}>
-                        <Eye size={13} /> Rendered HTML
+                        <Eye size={13} /> 渲染视图
                       </Button>
                       <Button size="sm" variant={reportMode === 'markdown' ? 'secondary' : 'ghost'} onClick={() => setReportMode('markdown')}>
                         <Code2 size={13} /> Markdown
@@ -270,7 +270,7 @@ export function DefectsReportsPage() {
                   }
                 >
                   {reportMode === 'rendered' ? (
-                    <iframe className="report-frame" title="TestPilot quality report" sandbox="" srcDoc={reportQuery.data.html} />
+                    <iframe className="report-frame" title="TestPilot 质量报告" sandbox="" srcDoc={reportQuery.data.html} />
                   ) : (
                     <pre className="req-doc" style={{ maxHeight: 680 }}>
                       {reportQuery.data.markdown}
@@ -282,22 +282,22 @@ export function DefectsReportsPage() {
           )}
 
           {tab === 'executions' && (
-            <Panel flush title={`Executions (${executions.length})`} subtitle={`${executionPassed} passed · ${executionFailed} failed`}>
+            <Panel flush title={`执行记录（${executions.length}）`} subtitle={`${executionPassed} 通过 · ${executionFailed} 失败`}>
               {resultsQuery.isLoading && <div style={{ padding: 12 }}><LoadingState label="正在加载执行记录…" cards={2} /></div>}
               {resultsQuery.isError && <div style={{ padding: 12 }}><ErrorState title="执行记录加载失败" error={resultsQuery.error} onRetry={() => resultsQuery.refetch()} compact /></div>}
               {!resultsQuery.isLoading && executions.length === 0 && (
-                <EmptyState title="没有执行记录" description="该项目尚未审批并执行用例。" action={task.status === 'waiting_review' ? <Button size="sm" variant="primary" onClick={() => navigate(`/cases?task=${task.id}`)}>Review cases</Button> : undefined} />
+                <EmptyState title="没有执行记录" description="该项目尚未审批并执行用例。" action={task.status === 'waiting_review' ? <Button size="sm" variant="primary" onClick={() => navigate(`/cases?task=${task.id}`)}>审阅用例</Button> : undefined} />
               )}
               {executions.length > 0 && (
                 <div className="table-wrap">
                   <table className="data-table compact">
                     <thead>
                       <tr>
-                        <th>Case</th>
-                        <th>Status</th>
+                        <th>用例</th>
+                        <th>状态</th>
                         <th className="num">HTTP</th>
-                        <th className="num">Duration</th>
-                        <th>Assertion / response</th>
+                        <th className="num">耗时</th>
+                        <th>断言 / 响应</th>
                         <th />
                       </tr>
                     </thead>
@@ -317,7 +317,7 @@ export function DefectsReportsPage() {
                           </td>
                           <td className="actions">
                             <Button size="sm" variant="ghost" onClick={() => navigate(`/runs/${task.id}?tab=results`)}>
-                              Run detail
+                              运行详情
                             </Button>
                           </td>
                         </tr>

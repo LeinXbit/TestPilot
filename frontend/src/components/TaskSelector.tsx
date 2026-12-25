@@ -1,5 +1,6 @@
 import { Select } from './ui';
 import { shortId } from '../lib/format';
+import { TASK_STATUS_LABEL } from '../lib/constants';
 import type { TaskSummary } from '../api/types';
 
 export function TaskSelector({
@@ -19,11 +20,11 @@ export function TaskSelector({
     ...(allLabel ? [{ value: '', label: allLabel }] : []),
     ...tasks.map((task) => ({
       value: task.id,
-      label: `${shortId(task.id)} · ${task.title} [${task.status}]`,
+      label: `${shortId(task.id)} · ${task.title} [${TASK_STATUS_LABEL[task.status] ?? task.status}]`,
     })),
   ];
   if (!allLabel && value && !tasks.some((task) => task.id === value)) {
-    options.unshift({ value, label: `${shortId(value)} · current selection` });
+    options.unshift({ value, label: `${shortId(value)} · 当前选择` });
   }
   return <Select value={value} onChange={onChange} options={options} ariaLabel={ariaLabel} />;
 }

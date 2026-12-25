@@ -5,7 +5,7 @@ import { FileText, Play, Rocket, Upload, X } from 'lucide-react';
 import { api } from '../api/endpoints';
 import { queryKeys } from '../api/queryKeys';
 import { describeError } from '../api/client';
-import type { DocumentUploadResponse, TargetCreateInput } from '../api/types';
+import type { DocumentUploadResponse } from '../api/types';
 import { cn, Field, InlineNotice, Modal, Button, Select, useToast } from './ui';
 
 interface NewRunModalProps {
@@ -91,7 +91,7 @@ export function NewRunModal({ open, onClose, initialTargetKey, initialTargetId }
     setBaseUrl('');
     if (initialTargetId) setTargetValue(`cfg:${initialTargetId}`);
     else if (initialTargetKey) setTargetValue(initialTargetKey);
-    else setTargetValue('gin_vue_admin');
+    else setTargetValue('');
   }, [open, initialTargetId, initialTargetKey]);
 
   useEffect(() => {
@@ -99,12 +99,10 @@ export function NewRunModal({ open, onClose, initialTargetKey, initialTargetId }
   }, [selectedConfig]);
 
   const modelOptions = useMemo(() => {
-    const models = modelsQuery.data;
-    if (!models) return [];
-    const entries = Object.entries(models.profiles ?? {});
-    return entries.map(([name, profile]) => ({
-      label: `${name} · ${profile.model ?? 'default'}`,
-      value: `${name}:${profile.model ?? ''}`,
+    const list = modelsQuery.data?.profiles ?? [];
+    return list.map((profile) => ({
+      label: `${profile.name} · ${profile.model ?? 'default'}`,
+      value: `${profile.name}:${profile.model ?? ''}`,
     }));
   }, [modelsQuery.data]);
 
@@ -186,22 +184,21 @@ export function NewRunModal({ open, onClose, initialTargetKey, initialTargetId }
   };
 
   const targetSelectOptions = useMemo(() => {
-    if (!targets) return [{ value: '', label: '加载目标中…' }];
+    if (!targets) return [{ value: '', label: '正在加载测试目标…' }];
     return [
-      ...targets.builtin.map((target) => ({
-        value: target.key,
-        label: `Builtin · ${target.name}`,
-      })),
+      { value: '', label: '请选择测试目标（必选）', disabled: true },
       ...targets.configured.map((target) => ({
         value: `cfg:${target.id}`,
-        label: `Configured · ${target.name} (${target.environment})`,
+        label: `已接入 · ${target.name}（${target.environment}）`,
+      })),
+      ...targets.builtin.map((target) => ({
+        value: target.key,
+        label: `可选示例 · ${target.name}`,
       })),
     ];
   }, [targets]);
 
-  // Avoid unused type import while keeping the payload type documented for future field additions.
-  const _targetTypeCheck: TargetCreateInput | null = null;
-  void _targetTypeCheck;
+  const modelReady = Boolean(modelsQuery.data?.roles?.default?.configured);
 
   const sampleBtn = selectedConfig?.sample ? (
     <Button
@@ -211,7 +208,7 @@ export function NewRunModal({ open, onClose, initialTargetKey, initialTargetId }
       onClick={() => {
         setMode('text');
         setRequirementText(selectedConfig.sample ?? '');
-        if (!title.trim()) setTitle(`${selectedConfig.name} requirement run`);
+        if (!title.trim()) setTitle(`${selectedConfig.name} 示例需求`);
       }}
     >
       载入示例需求
@@ -222,13 +219,13 @@ export function NewRunModal({ open, onClose, initialTargetKey, initialTargetId }
     <Modal
       open={open}
       onClose={createMutation.isPending ? () => undefined : onClose}
-      title="New Test Project"
-      subtitle="接入一个需求文档，选择目标环境并启动多 Agent 测试流程"
+      title="新建测试项目"
+      subtitle="描述你的测试需求，显式选择测试目标，再启动多 Agent 测试流程"
       size="lg"
       footer={
         <>
           <span className="small dim" style={{ marginRight: 'auto' }}>
-            {selectedConfig ? `${selectedConfig.endpoints.length} endpoints in catalogue` : ''}
+            {selectedConfig ? `接口目录 ${selectedConfig.endpoints.length} 个端点` : '未选择测试目标'}
           </span>
           <Button variant="ghost" onClick={onClose} disabled={createMutation.isPending}>
             取消
@@ -244,6 +241,32 @@ export function NewRunModal({ open, onClose, initialTargetKey, initialTargetId }
         {targetsQuery.isError && (
           <InlineNotice tone="danger" title="目标目录加载失败">{describeError(targetsQuery.error)}</InlineNotice>
         )}
+        {targets && targets.configured.length === 0 && (
+          <InlineNotice
+            tone="info"
+            title="还没有接入自己的测试目标"
+            action={
+              <Button size="sm" variant="secondary" onClick={() => { onClose(); navigate('/projects?tab=targets'); }}>
+                去接入目标
+              </Button>
+            }
+          >
+            可以直接接入 OpenAPI 文档、Base URL 或手动 HTTP 端点；下方“可选示例”仅用于快速体验与回归夹具，不会作为默认目标。
+          </InlineNotice>
+        )}
+        {modelsQuery.data && !modelReady && (
+          <InlineNotice
+            tone="warning"
+            title="尚未完成模型配置"
+            action={
+              <Button size="sm" variant="secondary" onClick={() => { onClose(); navigate('/runtimes'); }}>
+                去配置模型
+              </Button>
+            }
+          >
+            项目可以创建，但真实运行需要可用的模型 Provider。默认推荐 OpenAI-compatible API，本地 Ollama 为可选。
+          </InlineNotice>
+        )}
 
         <div className="field-grid">
           <Field label="项目标题" required className="full">
@@ -251,26 +274,26 @@ export function NewRunModal({ open, onClose, initialTargetKey, initialTargetId }
               type="text"
               value={title}
               onChange={(event) => setTitle(event.target.value)}
-              placeholder="例如：gin-vue-admin 用户管理回归测试"
+              placeholder="例如：订单管理接口回归测试"
               maxLength={200}
             />
           </Field>
 
-          <Field label="测试目标" required hint="Builtin 适配器或已在 Projects & Targets 中接入的 Configured Target">
+          <Field label="测试目标" required hint="已接入的目标会优先展示；内置适配器只是可选示例，需要你显式选择">
             <Select value={targetValue} onChange={setTargetValue} options={targetSelectOptions} ariaLabel="测试目标" />
           </Field>
 
-          <Field label="Base URL 覆盖" hint="留空使用目标默认地址；仅允许已授权主机">
-            <input type="url" value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} placeholder="http://127.0.0.1:8888" />
+          <Field label="Base URL 覆盖" hint="留空使用目标默认地址；仅填写你拥有或已获授权的环境地址">
+            <input type="url" value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} placeholder="http://127.0.0.1:8080" />
           </Field>
 
-          <Field label="模型覆盖（可选）" hint={modelsQuery.data?.override_format ?? 'provider:model，例如 local:qwen2.5:3b 或 cloud:deepseek-ai/...'}>
+          <Field label="模型覆盖（可选）" hint={modelsQuery.data?.override_format ?? 'provider:model，例如 cloud:deepseek-ai/DeepSeek-V3'}>
             <input
               type="text"
               list="model-override-options"
               value={modelOverride}
               onChange={(event) => setModelOverride(event.target.value)}
-              placeholder="使用系统默认模型"
+              placeholder="留空使用系统默认模型"
               maxLength={160}
             />
             <datalist id="model-override-options">
@@ -365,7 +388,7 @@ export function NewRunModal({ open, onClose, initialTargetKey, initialTargetId }
           <span>
             创建后立即启动运行
             <span className="field-hint" style={{ display: 'block' }}>
-              取消勾选则仅登记项目，可在 Test Runs 页面稍后启动。
+              取消勾选则仅登记项目，可在“测试运行”页面稍后启动。
             </span>
           </span>
         </label>

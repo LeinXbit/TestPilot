@@ -13,12 +13,19 @@ import type {
   KnowledgeResponse,
   KnowledgeSearchResponse,
   LocalTraceResponse,
+  McpConfigResponse,
+  McpDiagnosticsResponse,
+  ModelConnectionResult,
+  ModelProfileInput,
   ModelsResponse,
   ObservabilityInfo,
   Overview,
   ReportJson,
   ResultsResponse,
+  RuntimeProfileInput,
+  RuntimeTestResult,
   RuntimesResponse,
+  SystemSettingsResponse,
   SystemStatus,
   TargetCreateInput,
   TargetUpdateInput,
@@ -43,10 +50,50 @@ export const api = {
     models: (signal?: AbortSignal) => get<ModelsResponse>('/system/models', { signal }),
     runtimes: (signal?: AbortSignal) => get<RuntimesResponse>('/system/runtimes', { signal }),
     observability: (signal?: AbortSignal) => get<ObservabilityInfo>('/system/observability', { signal }),
+    settings: (signal?: AbortSignal) => get<SystemSettingsResponse>('/system/settings', { signal }),
+    updateSettings: (input: { allowed_target_hosts: string[]; note?: string }) =>
+      put<{ status: string; version: number }>('/system/settings', input),
+    rollbackSettings: (input: { version: number; note?: string }) =>
+      post<{ status: string; version: number }>('/system/settings/rollback', input),
+    mcpConfig: (signal?: AbortSignal) => get<McpConfigResponse>('/system/mcp', { signal }),
+    testMcp: () => post<McpDiagnosticsResponse>('/system/mcp/test', undefined, { timeoutMs: 30_000 }),
+    saveModelProfile: (input: ModelProfileInput) =>
+      post<{ status: string; version: number }>('/system/models/profiles', input),
+    updateModelProfile: (name: string, input: ModelProfileInput) =>
+      put<{ status: string; version: number }>(`/system/models/profiles/${encodeURIComponent(name)}`, input),
+    deleteModelProfile: (name: string) =>
+      del<{ status: string; version: number }>(`/system/models/profiles/${encodeURIComponent(name)}`),
+    testModelProfile: (name: string) =>
+      post<ModelConnectionResult>(`/system/models/profiles/${encodeURIComponent(name)}/test`, undefined, { timeoutMs: 35_000 }),
+    testModelInline: (input: ModelProfileInput) =>
+      post<ModelConnectionResult>('/system/models/test', input, { timeoutMs: 35_000 }),
+    saveModelRouting: (input: { default_ref: string; roles: Record<string, string>; note?: string }) =>
+      put<{ status: string; version: number }>('/system/models/routing', input),
+    rollbackModels: (input: { version: number; note?: string }) =>
+      post<{ status: string; version: number }>('/system/models/rollback', input),
+    saveRuntimeProfile: (input: RuntimeProfileInput) =>
+      post<{ status: string; version: number }>('/system/runtimes/profiles', input),
+    updateRuntimeProfile: (name: string, input: RuntimeProfileInput) =>
+      put<{ status: string; version: number }>(`/system/runtimes/profiles/${encodeURIComponent(name)}`, input),
+    deleteRuntimeProfile: (name: string) =>
+      del<{ status: string; version: number }>(`/system/runtimes/profiles/${encodeURIComponent(name)}`),
+    testRuntimeProfile: (name: string) =>
+      post<RuntimeTestResult>(`/system/runtimes/profiles/${encodeURIComponent(name)}/test`, undefined, { timeoutMs: 190_000 }),
+    testRuntimeInline: (input: RuntimeProfileInput) =>
+      post<RuntimeTestResult>('/system/runtimes/test', input, { timeoutMs: 190_000 }),
+    saveRuntimeConfig: (input: { bindings: Record<string, string>; fallback: 'builtin' | 'fail'; note?: string }) =>
+      put<{ status: string; version: number }>('/system/runtimes/config', input),
+    rollbackRuntimes: (input: { version: number; note?: string }) =>
+      post<{ status: string; version: number }>('/system/runtimes/rollback', input),
     agents: (signal?: AbortSignal) => get<AgentsResponse>('/agents', { signal }),
     knowledge: (signal?: AbortSignal) => get<KnowledgeResponse>('/knowledge', { signal }),
     searchKnowledge: (body: { query: string; target_key?: string; top_k?: number }, signal?: AbortSignal) =>
       post<KnowledgeSearchResponse>('/knowledge/search', body, { signal }),
+    createKnowledge: (input: { title: string; content: string; scope?: string }) =>
+      post<{ status: string; document: unknown; stats: unknown }>('/knowledge/documents', input, { timeoutMs: 60_000 }),
+    deleteKnowledge: (docId: number) =>
+      del<{ status: string; deleted: boolean }>(`/knowledge/documents/${docId}`),
+    reindexKnowledge: () => post<{ status: string; documents: number; chunks: number }>('/knowledge/reindex', undefined, { timeoutMs: 120_000 }),
   },
 
   targets: {

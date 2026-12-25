@@ -78,7 +78,7 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, { error: Error
     if (this.state.error) {
       return (
         <div className="page" style={{ padding: 24 }}>
-          <PageHeader title="Console error" description="前端渲染出现未捕获异常，后端服务与任务不受影响。" />
+          <PageHeader title="界面渲染异常" description="前端渲染出现未捕获异常，后端服务与任务不受影响。" />
           <ErrorState title="页面渲染失败" error={this.state.error} onRetry={() => window.location.reload()} />
           <div>
             <Button icon={<RouteReloadIcon />} onClick={() => window.location.assign('/ui/')}>

@@ -1,4 +1,4 @@
-/** UI vocabulary and status → tone mappings. */
+/** UI vocabulary and status → tone mappings. 中文为主，专业术语保留英文。 */
 
 export type Tone = 'neutral' | 'info' | 'success' | 'warning' | 'danger' | 'violet' | 'muted';
 
@@ -11,11 +11,11 @@ export const TASK_STATUS_TONE: Record<string, Tone> = {
 };
 
 export const TASK_STATUS_LABEL: Record<string, string> = {
-  created: 'Created',
-  running: 'Running',
-  waiting_review: 'Waiting review',
-  completed: 'Completed',
-  failed: 'Failed',
+  created: '已创建',
+  running: '运行中',
+  waiting_review: '待审批',
+  completed: '已完成',
+  failed: '失败',
 };
 
 export const NODE_STATUS_TONE: Record<string, Tone> = {
@@ -28,12 +28,12 @@ export const NODE_STATUS_TONE: Record<string, Tone> = {
 };
 
 export const NODE_STATUS_LABEL: Record<string, string> = {
-  pending: 'Pending',
-  running: 'Running',
-  done: 'Done',
-  waiting: 'Waiting',
-  error: 'Error',
-  skipped: 'Skipped',
+  pending: '等待',
+  running: '运行中',
+  done: '已完成',
+  waiting: '等待中',
+  error: '错误',
+  skipped: '已跳过',
 };
 
 export const EXEC_STATUS_TONE: Record<string, Tone> = {
@@ -65,35 +65,35 @@ export const CASE_STATUS_TONE: Record<string, Tone> = {
 };
 
 export const CASE_CATEGORY_LABEL: Record<string, string> = {
-  positive: 'Positive',
-  negative: 'Negative',
-  boundary: 'Boundary',
-  security: 'Security',
-  authorization: 'Authorization',
-  validation: 'Validation',
-  regression: 'Regression',
+  positive: '正向场景',
+  negative: '异常场景',
+  boundary: '边界场景',
+  security: '安全场景',
+  authorization: '权限场景',
+  validation: '校验场景',
+  regression: '回归场景',
 };
 
 export const DEFECT_CATEGORY_LABEL: Record<string, string> = {
-  target_bug: 'Target bug',
-  product_defect: 'Product defect',
-  test_case_issue: 'Test case issue',
-  env_issue: 'Environment issue',
+  target_bug: '目标系统缺陷',
+  product_defect: '平台问题',
+  test_case_issue: '用例问题',
+  env_issue: '环境问题',
 };
 
 export const NODE_LABEL: Record<string, string> = {
-  load_context: 'Context Loader',
-  api_discovery_agent: 'API Discovery',
-  requirement_agent: 'Requirement Analyst',
-  knowledge_agent: 'Knowledge Agent',
-  test_design_agent: 'Test Designer',
-  post_validate: 'Guardrail Validator',
-  review_agent: 'Test Reviewer',
-  supervisor_gate: 'Supervisor',
-  human_review: 'Human Approval',
-  execute_tests: 'Pytest Executor',
-  defect_analysis_agent: 'Defect Analyst',
-  report_generator: 'Report Agent',
+  load_context: '加载上下文',
+  api_discovery_agent: '接口发现',
+  requirement_agent: '需求分析',
+  knowledge_agent: '知识检索',
+  test_design_agent: '测试设计',
+  post_validate: '护栏校验',
+  review_agent: '测试评审',
+  supervisor_gate: 'Supervisor 门禁',
+  human_review: '人工审批',
+  execute_tests: '执行测试',
+  defect_analysis_agent: '缺陷分析',
+  report_generator: '报告生成',
 };
 
 export const NAV_GROUPS: Array<{
@@ -101,30 +101,30 @@ export const NAV_GROUPS: Array<{
   items: Array<{ to: string; label: string; icon: string; end?: boolean }>;
 }> = [
   {
-    label: 'Workspace',
+    label: '工作区',
     items: [
-      { to: '/', label: 'Dashboard', icon: 'dashboard', end: true },
-      { to: '/projects', label: 'Projects & Targets', icon: 'target' },
-      { to: '/cases', label: 'Requirements & Cases', icon: 'cases' },
-      { to: '/runs', label: 'Test Runs', icon: 'runs' },
+      { to: '/', label: '总览', icon: 'dashboard', end: true },
+      { to: '/projects', label: '项目与测试目标', icon: 'target' },
+      { to: '/cases', label: '需求与测试用例', icon: 'cases' },
+      { to: '/runs', label: '测试运行', icon: 'runs' },
     ],
   },
   {
-    label: 'Quality',
+    label: '质量',
     items: [
-      { to: '/defects', label: 'Defects & Reports', icon: 'defects' },
-      { to: '/evaluations', label: 'Evaluations', icon: 'evaluations' },
+      { to: '/defects', label: '缺陷与报告', icon: 'defects' },
+      { to: '/evaluations', label: '评估结果', icon: 'evaluations' },
     ],
   },
   {
-    label: 'Platform',
+    label: '平台',
     items: [
-      { to: '/workflow', label: 'Agent Workflow', icon: 'workflow' },
-      { to: '/runtimes', label: 'Agent Runtime', icon: 'runtime' },
-      { to: '/mcp', label: 'MCP Integration', icon: 'mcp' },
-      { to: '/observability', label: 'Observability', icon: 'observability' },
-      { to: '/knowledge', label: 'Knowledge Base', icon: 'knowledge' },
-      { to: '/system', label: 'System', icon: 'system' },
+      { to: '/workflow', label: 'Agent 工作流', icon: 'workflow' },
+      { to: '/runtimes', label: '模型与运行时', icon: 'runtime' },
+      { to: '/mcp', label: 'MCP 集成', icon: 'mcp' },
+      { to: '/observability', label: '可观测性', icon: 'observability' },
+      { to: '/knowledge', label: '知识库', icon: 'knowledge' },
+      { to: '/system', label: '系统设置', icon: 'system' },
     ],
   },
 ];

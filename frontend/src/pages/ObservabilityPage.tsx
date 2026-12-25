@@ -23,7 +23,7 @@ import {
 } from '../components/ui';
 
 export function ObservabilityPage() {
-  useDocumentTitle('Observability');
+  useDocumentTitle('可观测性');
   const navigate = useNavigate();
   const [taskParam, setTaskParam] = useUrlParam('task', '');
 
@@ -59,11 +59,11 @@ export function ObservabilityPage() {
   return (
     <div className="page">
       <PageHeader
-        title="Observability"
+        title="可观测性"
         description="Trace、Token、耗时与执行日志的统一观测面。默认启用本地 JSONL trace 作为可观测性降级路径，配置 Langfuse 后自动切换远端追踪。"
         actions={
           <Button variant="secondary" icon={<RefreshCw size={14} />} onClick={() => { obsQuery.refetch(); overviewQuery.refetch(); tasksQuery.refetch(); }}>
-            Refresh
+            刷新
           </Button>
         }
       />
@@ -76,81 +76,81 @@ export function ObservabilityPage() {
           {obs.degraded && (
             <InlineNotice
               tone="warning"
-              title="Degraded to local trace"
+              title="已降级为本地 Trace"
               action={
                 <Button size="sm" variant="ghost" onClick={() => navigate('/system')}>
-                  View system config
+                  查看系统设置
                 </Button>
               }
             >
               请求模式 <span className="mono">{obs.mode}</span>，当前生效 <span className="mono">{obs.effective_mode}</span>；原因：
-              <span className="mono">{obs.degraded_reason ?? 'remote backend unavailable'}</span>。本地 trace 与任务事件仍完整记录，测试链路不受影响。
+              <span className="mono">{obs.degraded_reason ?? '远端后端不可用'}</span>。本地 trace 与任务事件仍完整记录，测试链路不受影响。
             </InlineNotice>
           )}
           {!obs.degraded && (
-            <InlineNotice tone="success" title="Remote observability active">
-              Trace 正在写入 <span className="mono">{obs.provider}</span>（{obs.effective_mode}），本地镜像 local fallback {obs.local_mirror_enabled ? 'enabled' : 'disabled'}。
+            <InlineNotice tone="success" title="远端可观测性已启用">
+              Trace 正在写入 <span className="mono">{obs.provider}</span>（{obs.effective_mode}），本地镜像 {obs.local_mirror_enabled ? '已启用' : '未启用'}。
             </InlineNotice>
           )}
 
           <div className="stat-grid">
             <StatTile
-              label="Effective provider"
+              label="生效观测后端"
               value={obs.effective_mode}
-              hint={`requested ${obs.requested_mode ?? obs.mode} · provider ${obs.provider}`}
+              hint={`请求模式 ${obs.requested_mode ?? obs.mode} · Provider ${obs.provider}`}
               tone={obs.degraded ? 'warning' : 'success'}
               icon={<Activity size={15} />}
             />
             <StatTile
-              label="Local trace fallback"
-              value={obs.local_trace_enabled ? 'enabled' : 'disabled'}
-              hint={`mirror ${obs.local_mirror_enabled ? 'on' : 'off'} · fallback ${obs.local_fallback ? 'on' : 'off'}`}
+              label="本地 Trace 降级"
+              value={obs.local_trace_enabled ? '已启用' : '未启用'}
+              hint={`镜像 ${obs.local_mirror_enabled ? '开' : '关'} · 降级 ${obs.local_fallback ? '开' : '关'}`}
               tone={obs.local_trace_enabled ? 'info' : 'neutral'}
               icon={<FileTerminal size={15} />}
             />
             <StatTile
-              label="SDK / release"
+              label="SDK / 版本"
               value={obs.sdk ?? '—'}
               hint={`${obs.sdk_version ? `v${obs.sdk_version}` : ''} · ${obs.release ?? '—'}`}
               tone="violet"
               icon={<Cpu size={15} />}
             />
             <StatTile
-              label="Sample rate"
+              label="采样率"
               value={obs.sample_rate !== undefined ? `${Math.round(obs.sample_rate * 100)}%` : '—'}
-              hint={`env ${obs.environment ?? '—'}`}
+              hint={`环境 ${obs.environment ?? '—'}`}
               tone="neutral"
             />
             <StatTile
-              label="Workspace tokens"
+              label="工作区 Token"
               value={fmtTokens(kpis?.total_tokens ?? 0)}
-              hint={`${fmtNumber(kpis?.executed ?? 0)} executions · ${kpis?.total_tasks ?? 0} runs`}
+              hint={`${fmtNumber(kpis?.executed ?? 0)} 次执行 · ${kpis?.total_tasks ?? 0} 次运行`}
               tone="info"
               icon={<Database size={15} />}
             />
             <StatTile
-              label="Avg run duration"
+              label="平均运行耗时"
               value={fmtMs(kpis?.avg_duration_ms ?? 0)}
-              hint="completed run wall-clock average"
+              hint="已完成运行的平均墙钟耗时"
               tone="violet"
               icon={<Clock size={15} />}
             />
           </div>
 
           <div className="split-2">
-            <Panel title="Global agent throughput" subtitle="按事件聚合的 Agent 调用、失败、Token 与累计延迟" flush>
+            <Panel title="全局 Agent 吞吐" subtitle="按事件聚合的 Agent 调用、失败、Token 与累计延迟" flush>
               {overviewQuery.isLoading && <div style={{ padding: 12 }}><LoadingState label="正在加载 Agent 指标…" cards={1} /></div>}
               {overview?.agent_stats && (
                 <div className="table-wrap">
                   <table className="data-table compact">
                     <thead>
                       <tr>
-                        <th>Stage</th>
-                        <th className="num">Calls</th>
-                        <th className="num">Invocations</th>
-                        <th className="num">Failures</th>
-                        <th className="num">Tokens in / out</th>
-                        <th className="num">Latency</th>
+                        <th>阶段</th>
+                        <th className="num">调用次数</th>
+                        <th className="num">Agent 执行次数</th>
+                        <th className="num">失败次数</th>
+                        <th className="num">Token 输入 / 输出</th>
+                        <th className="num">延迟</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -179,7 +179,7 @@ export function ObservabilityPage() {
               )}
             </Panel>
 
-            <Panel title="Tracer configuration" subtitle="由后端启动配置决定的只读诊断">
+            <Panel title="Tracer 配置" subtitle="由后端启动配置决定的只读诊断视图">
               <dl className="kv-list">
                 <div className="kv-row">
                   <dt>Provider</dt>
@@ -188,42 +188,42 @@ export function ObservabilityPage() {
                   </dd>
                 </div>
                 <div className="kv-row">
-                  <dt>Mode</dt>
+                  <dt>模式</dt>
                   <dd className="mono small">
-                    mode={obs.mode} · effective={obs.effective_mode}
+                    请求={obs.mode} · 生效={obs.effective_mode}
                   </dd>
                 </div>
                 <div className="kv-row">
-                  <dt>Degraded</dt>
+                  <dt>降级状态</dt>
                   <dd>
                     {obs.degraded ? (
-                      <StatusPill tone="warning">yes · {obs.degraded_reason ?? 'fallback'}</StatusPill>
+                      <StatusPill tone="warning">是 · {obs.degraded_reason ?? 'fallback'}</StatusPill>
                     ) : (
-                      <StatusPill tone="success">no</StatusPill>
+                      <StatusPill tone="success">否</StatusPill>
                     )}
                   </dd>
                 </div>
                 <div className="kv-row">
-                  <dt>Host</dt>
+                  <dt>主机</dt>
                   <dd className="mono small">{obs.host ?? '—'}</dd>
                 </div>
                 <div className="kv-row">
-                  <dt>Local trace path</dt>
+                  <dt>本地 Trace 路径</dt>
                   <dd className="mono small">{obs.local_trace ?? 'runs/{task_id}/trace.jsonl'}</dd>
                 </div>
                 <div className="kv-row">
-                  <dt>Trace ID strategy</dt>
+                  <dt>Trace ID 策略</dt>
                   <dd className="mono small">{obs.trace_id_strategy ?? '—'}</dd>
                 </div>
                 <div className="kv-row">
-                  <dt>Public key</dt>
-                  <dd className="mono small">{obs.public_key_hint || (obs.configured ? 'configured' : 'not configured')}</dd>
+                  <dt>公钥</dt>
+                  <dd className="mono small">{obs.public_key_hint || (obs.configured ? '已配置' : '未配置')}</dd>
                 </div>
               </dl>
               {obs.mapping && (
                 <div style={{ marginTop: 8 }}>
                   <div className="small dim" style={{ marginBottom: 4 }}>
-                    Span mapping
+                    Span 映射
                   </div>
                   <div className="row" style={{ gap: 5 }}>
                     {Object.entries(obs.mapping).map(([key, value]) => (
@@ -240,19 +240,19 @@ export function ObservabilityPage() {
       )}
 
       <Panel
-        title="Task trace & execution logs"
+        title="任务 Trace 与执行日志"
         subtitle="选择任务查看本地 trace 时间线、任务事件日志与节点级成本"
         actions={<TaskSelector tasks={tasks} value={selectedTaskId} onChange={setTaskParam} />}
       >
         {tasksQuery.isLoading && <LoadingState label="正在加载任务列表…" cards={2} />}
         {tasksQuery.isError && <ErrorState title="任务列表加载失败" error={tasksQuery.error} onRetry={() => tasksQuery.refetch()} compact />}
         {!tasksQuery.isLoading && tasks.length === 0 && (
-          <EmptyState icon={<ShieldAlert size={20} />} title="没有可观测的任务" description="运行一个测试项目后，trace 时间线与事件日志会出现在这里。" action={<Button variant="primary" onClick={() => navigate('/runs')}>Go to Test Runs</Button>} />
+          <EmptyState icon={<ShieldAlert size={20} />} title="没有可观测的任务" description="运行一个测试项目后，trace 时间线与事件日志会出现在这里。" action={<Button variant="primary" onClick={() => navigate('/runs')}>前往测试运行</Button>} />
         )}
         {selectedTaskId && (
           <div className="stack" style={{ gap: 10 }}>
             <div className="small dim">
-              task <span className="mono">{shortId(selectedTaskId, 16)}</span> · 点击任意 trace span 或事件行可查看完整 JSON
+              任务 <span className="mono">{shortId(selectedTaskId, 16)}</span> · 点击任意 Trace Span 或事件行可查看完整 JSON
             </div>
             <TaskTracePanel taskId={selectedTaskId} />
           </div>

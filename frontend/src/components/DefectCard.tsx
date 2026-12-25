@@ -13,14 +13,14 @@ export function DefectCard({ defect }: { defect: Defect }) {
   const evidence = defect.evidence && typeof defect.evidence === 'object' ? (defect.evidence as Record<string, unknown>) : {};
   const evidenceText = typeof defect.evidence === 'string' ? defect.evidence : '';
   const rows: Array<{ key: string; label: string; value: string; full?: boolean }> = [];
-  if (evidence.expected) rows.push({ key: 'expected', label: 'Expected', value: textValue(evidence.expected) });
-  if (evidence.actual) rows.push({ key: 'actual', label: 'Actual', value: textValue(evidence.actual) });
-  if (evidence.request) rows.push({ key: 'request', label: 'Request', value: textValue(evidence.request) });
-  if (evidence.response) rows.push({ key: 'response', label: 'Response', value: textValue(evidence.response) });
-  if (evidence.rule_ref) rows.push({ key: 'rule', label: 'Rule reference', value: textValue(evidence.rule_ref), full: true });
-  if (evidenceText) rows.push({ key: 'evidence', label: 'Evidence', value: evidenceText, full: true });
-  if (defect.root_cause) rows.push({ key: 'root', label: 'Root cause', value: defect.root_cause, full: true });
-  if (defect.suggestion) rows.push({ key: 'suggestion', label: 'Suggestion', value: defect.suggestion, full: true });
+  if (evidence.expected) rows.push({ key: 'expected', label: '期望', value: textValue(evidence.expected) });
+  if (evidence.actual) rows.push({ key: 'actual', label: '实际', value: textValue(evidence.actual) });
+  if (evidence.request) rows.push({ key: 'request', label: '请求', value: textValue(evidence.request) });
+  if (evidence.response) rows.push({ key: 'response', label: '响应', value: textValue(evidence.response) });
+  if (evidence.rule_ref) rows.push({ key: 'rule', label: '规则引用', value: textValue(evidence.rule_ref), full: true });
+  if (evidenceText) rows.push({ key: 'evidence', label: '证据', value: evidenceText, full: true });
+  if (defect.root_cause) rows.push({ key: 'root', label: '根因分析', value: defect.root_cause, full: true });
+  if (defect.suggestion) rows.push({ key: 'suggestion', label: '修复建议', value: defect.suggestion, full: true });
 
   return (
     <article className={`defect-card sev-${defect.severity}`}>
@@ -31,10 +31,10 @@ export function DefectCard({ defect }: { defect: Defect }) {
             <span className="mono" style={{ fontSize: 10.5, color: 'var(--cyan)' }}>
               {defect.case_key}
             </span>
-            <Badge tone={SEVERITY_TONE[defect.severity] ?? 'neutral'}>{defect.severity}</Badge>
+            <Badge tone={SEVERITY_TONE[defect.severity] ?? 'neutral'}>{({ critical: '严重', high: '高危', medium: '中危', low: '低危' } as Record<string, string>)[defect.severity] ?? defect.severity}</Badge>
             <Badge tone={CATEGORY_TONE[defect.category] ?? 'neutral'}>{DEFECT_CATEGORY_LABEL[defect.category] ?? defect.category}</Badge>
             {typeof defect.confidence === 'number' && (
-              <span className="small dim">confidence {(defect.confidence * 100).toFixed(0)}%</span>
+              <span className="small dim">置信度 {(defect.confidence * 100).toFixed(0)}%</span>
             )}
           </div>
         </div>
