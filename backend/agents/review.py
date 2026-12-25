@@ -57,6 +57,7 @@ def review_cases(
         node="review_agent",
         schema_cls=ReviewResult,
         system_prompt=load_prompt("review_v1.md"),
+        prompt_name="review_v1.md",
         context=context,
         num_predict=520,
     )

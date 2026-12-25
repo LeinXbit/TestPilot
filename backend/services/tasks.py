@@ -108,6 +108,9 @@ def serialize_task(task: Task, settings: Settings | None = None) -> dict[str, An
         "report_path": task.report_path,
         "token_in": task.token_in or 0,
         "token_out": task.token_out or 0,
+        "trace_id": getattr(task, "trace_id", None),
+        "trace_url": getattr(task, "trace_url", None),
+        "trace_provider": "langfuse",
         "document_id": task.document_id,
         "created_at": _iso(task.created_at),
         "updated_at": _iso(task.updated_at),
@@ -185,6 +188,7 @@ def list_tasks(limit: int = 20, offset: int = 0, with_stats: bool = False) -> di
                 "current_node": t.current_node,
                 "target_key": getattr(t, "target_key", None) or "mock_shop",
                 "model_name": getattr(t, "model_name", None) or get_settings().model_name,
+                "trace_id": getattr(t, "trace_id", None),
                 "created_at": _iso(t.created_at),
                 "updated_at": _iso(t.updated_at),
             }

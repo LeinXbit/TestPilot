@@ -13,9 +13,9 @@
 
 | 阶段 | 优先级 | 内容 | 状态 |
 | --- | --- | --- | --- |
-| 一、核心质量与可靠性加固 | P0 | Validator、请求构造、执行器、JSONPath、缺陷归因、回归测试 | **本轮完成** |
-| 二、Langfuse 可观测性 | P0 | 任务=Trace、LangGraph 节点=Span、模型/Token/耗时/Prompt 版本、`task_id` 关联 | 待实施（下一步） |
-| 三、模型与系统评估 | P1 | Golden Dataset、pytest 确定性指标、Ollama vs 云端对比、有效用例率/覆盖率/缺陷检出率 | 待实施 |
+| 一、核心质量与可靠性加固 | P0 | Validator、请求构造、执行器、JSONPath、缺陷归因、回归测试 | 已完成（v0.4.0） |
+| 二、Langfuse 可观测性 | P0 | 任务=Trace、LangGraph 节点=Span、模型/Token/耗时/Prompt 版本、`task_id` 关联 | **已完成（v0.5.0）** |
+| 三、模型与系统评估 | P1 | Golden Dataset、pytest 确定性指标、Ollama vs 云端对比、有效用例率/覆盖率/缺陷检出率 | 待实施（下一步） |
 | 四、产品体验 | P1 | 任务详情展示 Agent 轨迹、真实 HTTP 请求/响应、缺陷证据、报告下载与重跑 | 待实施 |
 | 五、部署与交付 | P2 | Docker Compose、配置检查、GitHub Actions、README/架构图、演示数据 | 待实施 |
 
@@ -56,6 +56,13 @@
 - 一次任务 = 一个 Trace，LangGraph 每个节点 = Span；记录模型名、Token、耗时、Prompt 版本。
 - 通过 `task_id` 关联 TestPilot 任务与 Langfuse Trace；不再自研 Trace 存储/展示系统。
 - 验收：可在 Langfuse 查看完整多 Agent 执行链路，且 TestPilot 任务详情可按 `task_id` 跳转。
+
+**阶段二落地（v0.5.0）**：
+
+- `backend/observability/tracing.py` 封装 Langfuse v5 / OTel：确定性 `trace_id = sha256(task_id)[:16]`，Key 为空自动 no-op，SDK 异常不阻断主流程。
+- 任务根 Span（`task.run` / `task.resume`）→ LangGraph 节点 Span（Agent / Tool 类型）→ LLM Generation（模型、Prompt 版本、Token、耗时、重试尝试）。
+- `tasks.trace_id` / `tasks.trace_url` 持久化；`GET /api/tasks/{id}/trace` 与 `GET /api/system/observability`；Orchestrations 任务详情展示 Trace 入口。
+- 自动化验证：`tests/test_langfuse_observability.py` 使用真实 Langfuse SDK + `InMemorySpanExporter` 验证三层嵌套与关联；本地/云端 Langfuse 服务接入后无需改代码（本轮未验证真实 Langfuse 服务端 UI）。
 
 ### 阶段三（Golden Dataset & 评估，P1）
 
@@ -100,4 +107,4 @@
 
 - `main` 保持可发布；功能/修复使用短生命周期分支（`feat/*`、`fix/*`），小步提交，验证后 `--no-ff` 合并。
 - 每次交付：全量 pytest 通过 + 至少一次真实目标闭环验证 + 更新 `CHANGELOG.md` + push `origin/main`。
-- 版本号遵循 SemVer；阶段一交付版本为 `v0.4.0`，V1.0 最终验收通过后发布 `v1.0.0`。
+- 版本号遵循 SemVer；阶段一交付版本为 `v0.4.0`，阶段二交付版本为 `v0.5.0`，V1.0 最终验收通过后发布 `v1.0.0`。

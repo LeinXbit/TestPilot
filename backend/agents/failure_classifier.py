@@ -387,6 +387,10 @@ def classify_failure(
         success_fields = _known_success_fields(endpoint)
         error_field = _endpoint_error_field(endpoint)
         missing_path = re.search(r"path (\$[^\s]+) not found", message)
+        if not missing_path:
+            # ``exists`` assertions report ``assertion failed: $.field expected to exist``;
+            # treat them like a missing path so undocumented fields are test-case issues.
+            missing_path = re.search(r"assertion failed: (\$[^\s]+) expected to exist", message)
         if missing_path:
             failed_path = missing_path.group(1)
             field, is_item_field = _missing_field_name(failed_path)

@@ -123,13 +123,22 @@ Connect target (OpenAPI / HTTP / preset)
 
 Cost controls: local Ollama default, per-agent routing (use cloud only where quality matters), per-task override, chunked prompts, bounded retries, deterministic executor (no LLM tokens during HTTP execution), SQLite + local hash embedding with optional Docker Redis/Qdrant.
 
-## 7. Database additions (forward-only SQLite migrations)
+## 7. Observability boundary (Langfuse)
+
+`backend/observability/tracing.py` isolates all tracing concerns behind a small adapter (`LangfuseTracer`):
+
+- Every task gets a deterministic trace ID derived from `task_id`; the ID is persisted on `tasks.trace_id`, so TestPilot rows and Langfuse traces correlate without a separate tracing store.
+- The LangGraph runner opens the root task span; the node decorator opens `node.<name>` spans; `LLMClient` opens `llm.<agent>` Generation spans for each real provider attempt with prompt name/version, model, token usage and latency.
+- Blank Langfuse keys disable tracing completely (no-op contexts); SDK/export failures are warning-only and never fail a test task.
+- Self-hosted or cloud Langfuse is configured only through `LANGFUSE_*` environment variables; the workflow and agents never import the Langfuse SDK directly.
+
+## 8. Database additions (forward-only SQLite migrations)
 
 - `test_targets`: configured targets (see `backend/database/models.py`).
-- `tasks.target_id`, `tasks.model_override`: target reference and per-run model override.
+- `tasks.target_id`, `tasks.model_override`, `tasks.trace_id`, `tasks.trace_url`: target reference, per-run model override and observability correlation.
 - `test_cases.review_json`: review agent output (existing forward migration in `backend/database/session.py`).
 
-## 8. Where to change what
+## 9. Where to change what
 
 | Change | Touch only |
 | --- | --- |
@@ -137,5 +146,6 @@ Cost controls: local Ollama default, per-agent routing (use cloud only where qua
 | Add model provider | `backend/llm/__init__.py`, `backend/agents/llm.py` transport methods |
 | Change prompt / agent logic | `backend/agents/<agent>.py` + prompt template |
 | Add workflow stage | `backend/graph/nodes.py`, `workflow.py`, `state.py`, `services/analytics.py` catalog |
+| Add observability fields | `backend/observability/tracing.py` + call sites (runner / node decorator / LLM client) |
 | Add UI screen | `frontend/dist/app.js` + `styles.css` (or replace with React against the same `/api`) |
 | Add report field | `backend/reporting/generator.py` + `services/analytics.py` |

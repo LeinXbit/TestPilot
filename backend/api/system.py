@@ -5,6 +5,7 @@ from pydantic import BaseModel
 
 from backend.config import get_settings
 from backend.llm import describe_models
+from backend.observability import get_tracer
 from backend.services.analytics import (
     AGENT_CATALOG,
     get_knowledge_overview,
@@ -36,6 +37,12 @@ def system_status_endpoint() -> dict:
 def system_models_endpoint() -> dict:
     """Provider-neutral model layer: profiles, capabilities and per-agent resolution."""
     return describe_models(get_settings())
+
+
+@router.get("/system/observability")
+def system_observability_endpoint() -> dict:
+    """Langfuse tracing status/mapping (secrets are never returned)."""
+    return get_tracer(get_settings()).describe()
 
 
 @router.get("/agents")

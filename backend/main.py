@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from backend.api import documents, system, targets, tasks
 from backend.config import PROJECT_ROOT, get_settings
 from backend.database.session import init_db
+from backend.observability import get_tracer, shutdown_tracers
 from backend.rag.ingest import ensure_kb_indexed
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -28,12 +29,18 @@ async def lifespan(app: FastAPI):
         logger.info("knowledge base ready: %s", stats)
     except Exception as exc:  # noqa: BLE001 - app should still start; keyword retrieval can work
         logger.warning("knowledge base indexing failed: %s", exc)
+    tracer = get_tracer(settings)
+    if tracer.enabled:
+        logger.info("Langfuse tracing enabled: host=%s release=%s", settings.langfuse_host, settings.langfuse_effective_release)
+    else:
+        logger.info("Langfuse tracing disabled (set LANGFUSE_PUBLIC_KEY/LANGFUSE_SECRET_KEY to enable)")
     yield
+    shutdown_tracers()
 
 
 app = FastAPI(
     title="TestPilot API",
-    version="0.2.0",
+    version=get_settings().app_version,
     description="Multi-Agent intelligent API testing and quality analysis platform (Ollama + Agentic RAG)",
     lifespan=lifespan,
 )
@@ -60,7 +67,7 @@ def root():
         return RedirectResponse(url="/ui/")
     return {
         "name": "TestPilot API",
-        "version": "0.2.0",
+        "version": get_settings().app_version,
         "docs": "/docs",
         "health": "/health",
         "ui": "frontend/dist is missing; restore the zero-build console files under frontend/dist/",
@@ -83,5 +90,8 @@ def health() -> dict:
         "vector_backend": settings.vector_backend,
         "mock_api_base_url": settings.mock_api_base_url,
         "gin_vue_admin_base_url": settings.gin_vue_admin_base_url,
+        "langfuse_configured": settings.langfuse_configured,
+        "langfuse_enabled": get_tracer(settings).enabled,
+        "langfuse_host": settings.langfuse_host,
         "ui": "/ui/" if _DIST_DIR.exists() else None,
     }

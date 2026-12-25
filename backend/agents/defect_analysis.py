@@ -158,6 +158,7 @@ def analyze_defect(
         node="defect_analysis_agent",
         schema_cls=Defect,
         system_prompt=load_prompt("defect_v1.md"),
+        prompt_name="defect_v1.md",
         context=context,
         num_predict=320,
     )

@@ -1,5 +1,33 @@
 # Changelog
 
+## v0.5.0 — V1.0 Reliability 阶段二（Langfuse 可观测性）
+
+### Added
+
+- Langfuse observability layer (`backend/observability/tracing.py`): task → Trace, LangGraph node → Span, LLM call → Generation, built on the Langfuse v5 SDK / OpenTelemetry.
+- Deterministic `trace_id` per task (`sha256(task_id)[:16]`, equivalent to `Langfuse.create_trace_id(seed=task_id)`) persisted as `tasks.trace_id`; task API now exposes `trace_id`, `trace_url`, `trace_provider`.
+- Task and node tracing wrappers: root `task.run` / `task.resume` span with task metadata, per-node `node.<name>` spans classified as agent/tool/span, with input summaries, outputs, duration and error status.
+- LLM Generation spans for real Ollama / OpenAI-compatible attempts, including model name, prompt template version, attempt number, input/output, token usage and latency; JSON/schema repair retries are kept as separate attempts with WARNING status.
+- New endpoints: `GET /api/system/observability` (redacted tracing config/mapping) and `GET /api/tasks/{task_id}/trace` (resolve/backfill trace ID and Langfuse URL); `/health` reports `langfuse_configured`, `langfuse_enabled`, `langfuse_host`.
+- Orchestrations task detail shows the Trace short ID and an **Open Langfuse trace** / **Resolve trace link** action.
+- `tests/test_langfuse_observability.py`: real Langfuse SDK + `InMemorySpanExporter` assertion of the three-level hierarchy, shared trace ID, `task_id` metadata, model/version/usage fields, and LLM retry recording.
+
+### Changed
+
+- Langfuse tracing is opt-in via `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY`; with blank keys the entire path is a no-op, and SDK errors are logged without blocking tasks.
+- Default Langfuse configuration added to `.env.example`; version bumped to `0.5.0` (API metadata now follows `APP_VERSION`).
+- README, architecture guide and V1.0 roadmap updated with Langfuse configuration and enabled/disabled behavior.
+
+### Fixed
+
+- Deterministic validator now rejects `exists` assertions on success responses that reference fields not documented by the endpoint contract (OpenAPI `response_schema` or preset `success` field lists), preventing fabricated aliases such as `$.id` from becoming false target defects.
+- Failure classifier now treats `assertion failed: $.field expected to exist` like a missing-path failure: documented fields remain `target_bug`, undocumented fields are classified as `test_case_issue`. Found by the v0.5.0 cloud E2E run (Mock Shop normal mode, `$.id` vs documented `$.order_id`).
+- Added regression tests for both the validator gate and the `exists` failure classification.
+
+### Notes
+
+- No self-hosted Langfuse server was running in the verification environment; the SDK export path was verified offline with an in-memory span exporter. Configure any Langfuse Cloud or self-hosted instance via environment variables to view traces in the UI.
+
 ## v0.4.0 — V1.0 Reliability 阶段一
 
 ### Added

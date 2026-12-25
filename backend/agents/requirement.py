@@ -101,6 +101,7 @@ def analyze_requirement(llm: LLMClient, requirement_text: str) -> LLMResult:
         node="requirement_agent",
         schema_cls=RequirementAnalysis,
         system_prompt=load_prompt("requirement_v1.md"),
+                prompt_name="requirement_v1.md",
         context={"requirement_text": requirement_text},
         num_predict=760,
     )
@@ -129,6 +130,7 @@ def analyze_requirements(llm: LLMClient, requirement_text: str, max_chars: int |
                 node="requirement_agent",
                 schema_cls=RequirementAnalysis,
                 system_prompt=load_prompt("requirement_v1.md"),
+                prompt_name="requirement_v1.md",
                 context={"requirement_text": text, "chunk": f"{index}/{len(sections)}"},
                 num_predict=720,
             )
