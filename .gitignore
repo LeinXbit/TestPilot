@@ -14,7 +14,7 @@ reports/
 *.db-wal
 *.db-shm
 
-# frontend dependencies (dist/ is the zero-build console that ships with the MVP)
+# frontend dependencies (build output in frontend/dist is shipped with the app)
 frontend/node_modules/
 
 # editors / OS

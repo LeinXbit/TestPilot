@@ -1,6 +1,6 @@
 # TestPilot
 
-**Multi-Agent 驱动的 API 测试与质量闭环平台（v0.7.0）**
+**Multi-Agent 驱动的 API 测试与质量闭环平台（v0.8.0）**
 
 输入需求文档，TestPilot 通过本地 Ollama 或云端 API 完成：**需求分析 → Agentic RAG 知识检索 → 测试用例设计 → 确定性校验与自动评审 → 环境就绪检查与夹具 → 真实 API 执行 → 缺陷归因 → 测试报告**。控制台覆盖目标接入、运行编排、用例审批、测试报告、知识库、模型路由、Agent Runtime 与可重复的 Golden Dataset 系统评估。
 
@@ -27,7 +27,7 @@
 | 质量门 | TestCase Validator 硬校验、语义场景去重、需求覆盖与用例数量门、确定性失败预分类、有限修复重试 |
 | 可观测性 | 规范化 `auto / local / langfuse / off` 模式；任务 = Trace、节点 = Span、模型或外部 Runtime 调用 = Generation；本地 JSONL 轨迹开箱即用，Langfuse 缺失或异常时优雅降级 |
 | Golden Dataset 评估 | 版本化需求快照、预埋缺陷场景、有效用例率 / 需求覆盖率 / 缺陷检出率 / 误报数 / Token 成本 / 耗时、阈值门禁、跨版本对比 |
-| 深色工业化控制台 | Dashboard、Orchestrations、Test Cases、Test Targets、Models & Agents（含 Runtime 矩阵）、Reports、Evaluations、Knowledge、System；无构建原生 ES Module |
+| 深色工业化控制台 | React + TypeScript + Vite 控制台：Dashboard、Projects & Targets、Requirements & Test Cases、Test Runs、Agent Workflow、Defects & Reports、Evaluations、Agent Runtime、MCP Integration、Observability、Knowledge Base、System；服务端状态由 TanStack Query 统一管理，Hash 路由兼容 `/ui/` 静态挂载 |
 | 可扩展基础设施 | SQLite、本地 hash embedding（可扩展向量库）、Docker Compose（Redis/Qdrant/MySQL 可选）；OpenAPI/HTTP 适配器运行时动态加载 |
 
 架构边界与扩展方式见 [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)。
@@ -97,7 +97,7 @@ CLI Agent 只需实现 `testpilot.agent.v1` 协议：
 
 - **可替换角色**：`requirement`、`knowledge`、`test_design`、`review`、`defect`。
 - **不可替换核心**：TestCase Validator、语义去重、确定性 HTTP 执行器、人工审批门与报告模板始终在进程内运行。
-- **查看生效配置**：`GET /api/system/runtimes` 或控制台 **Models & Agents → Agent runtime matrix**（不暴露 env 值）。默认全部为 `BUILT-IN LLM`，配置后对应角色显示 `EXTERNAL COMMAND`。
+- **查看生效配置**：`GET /api/system/runtimes` 或控制台 **Agent Runtime** 页面（不暴露 env 值）。默认全部为 `BUILT-IN LLM`，配置后对应角色显示 `EXTERNAL COMMAND`。
 
 ## 可观测性与优雅降级
 
@@ -113,7 +113,7 @@ CLI Agent 只需实现 `testpilot.agent.v1` 协议：
 - **任务 → Trace**：每个任务使用确定性 `trace_id = sha256(task_id)[:16]`，持久化 `trace_id`、`trace_url`、`trace_backend`。
 - **节点 → Span / 模型调用 → Generation**：LangGraph 节点记录 `node.<name>` Span（agent / tool / span）；真实模型调用记录 `llm.<agent>` Generation，包含模型、Prompt 版本、尝试序号、Token、耗时与状态；离线测试桩不产生 Generation。
 - **本地轨迹**：`runs/{task_id}/trace.jsonl` 按父子关系记录任务、节点与 Generation 事件，无需任何外部服务即可审计。
-- **Langfuse 接入**：在 `.env` 中配置 `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` / `LANGFUSE_HOST`，重启后访问 `GET /api/system/observability` 或 `/health` 查看当前模式、生效后端与降级原因；`GET /api/tasks/{id}/trace` 返回 Trace 信息与 `local_trace_url`，`GET /api/tasks/{id}/trace/local` 返回本地事件；Orchestrations 详情可直接打开 Langfuse Trace 或本地轨迹。
+- **Langfuse 接入**：在 `.env` 中配置 `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` / `LANGFUSE_HOST`，重启后访问 `GET /api/system/observability` 或 `/health` 查看当前模式、生效后端与降级原因；`GET /api/tasks/{id}/trace` 返回 Trace 信息与 `local_trace_url`，`GET /api/tasks/{id}/trace/local` 返回本地事件；控制台 **Observability** 或 Run detail 的 **Trace & Logs** 可直接查看 trace 时间线、事件日志与节点级成本。
 
 ```dotenv
 OBSERVABILITY_MODE=auto
@@ -122,7 +122,7 @@ LANGFUSE_PUBLIC_KEY=pk-lf-...
 LANGFUSE_SECRET_KEY=sk-lf-...
 LANGFUSE_HOST=http://127.0.0.1:3000
 LANGFUSE_ENVIRONMENT=development
-LANGFUSE_RELEASE=testpilot@0.7.0
+LANGFUSE_RELEASE=testpilot@0.8.0
 ```
 
 ## Golden Dataset 与系统评估
@@ -156,7 +156,7 @@ LANGFUSE_RELEASE=testpilot@0.7.0
 ```mermaid
 flowchart LR
     UA["用户 Agent<br/>MCP client"] -->|stdio MCP| MCP["MCP Server<br/>9 个业务工具"]
-    UI["控制台 /ui<br/>静态 ES Module"] -->|REST + 轮询| API["FastAPI"]
+    UI["React/Vite 控制台 /ui<br/>TanStack Query + REST 轮询"] -->|REST| API["FastAPI"]
     MCP --> CORE["Core Service<br/>项目 / 契约 / 审批 / 异步任务"]
     API --> CORE
     CORE --> SVC["Application Services<br/>tasks / targets / analytics / evaluations"]
@@ -182,6 +182,7 @@ flowchart LR
 ### 1. 环境要求
 
 - Python 3.11+（推荐项目虚拟环境）
+- Node.js 20+（仅在修改或重新构建 React 控制台时需要；仓库已包含构建产物 `frontend/dist`）
 - Windows PowerShell 7（其他系统可用等价命令）
 - 可选：Docker Desktop（Redis、Qdrant 等中间件）、本地 Ollama、本地 gin-vue-admin 实例
 
@@ -196,7 +197,7 @@ python -m venv .venv
 复制 `.env.example` 为 `.env` 并按本机环境修改。关键项：
 
 ```dotenv
-APP_VERSION=0.7.0
+APP_VERSION=0.8.0
 
 LLM_MODE=ollama
 OLLAMA_BASE_URL=http://127.0.0.1:11434
@@ -229,7 +230,7 @@ LANGFUSE_PUBLIC_KEY=
 LANGFUSE_SECRET_KEY=
 LANGFUSE_HOST=http://127.0.0.1:3000
 LANGFUSE_ENVIRONMENT=development
-LANGFUSE_RELEASE=testpilot@0.7.0
+LANGFUSE_RELEASE=testpilot@0.8.0
 
 # 可选：按角色替换内部推理 Agent 为本地 CLI Agent（仅本地配置）
 # AGENT_RUNTIMES_JSON={"test_design":{"type":"command","command":["my-agent-cli"],"timeout_s":180}}
@@ -258,12 +259,22 @@ docker compose up -d redis
 
 ### 4. 使用流程
 
-1. **Test Targets** → `Connect target`：选择 `OpenAPI / Swagger import` 或 `Manual HTTP endpoints`，填写 Base URL / 鉴权 / 写操作范围并确认授权。
-2. 点击 **Run inspector**，确认授权、连通性、OpenAPI 解析、认证、依赖与写范围检查全部通过。
-3. 点击 **New run on this target**（或右上角 **New run**）：粘贴需求；可选填写本次任务的模型覆盖，例如 `local:qwen2.5:3b` 或 `cloud:gpt-4o-mini`；选择是否自动审批。
-4. 在 **Orchestrations** 观察节点流程、Agent trace 与事件流，打开 Langfuse 或本地轨迹；在 **Test Cases / Reports** 查看用例、结果与缺陷报告。
-5. 使用 **Evaluations** 页面或 `python -m backend.evaluation` 对固定 Golden Dataset 进行可重复评估与版本对比。
-6. 在 **Models & Agents** 查看模型路由与 Agent Runtime 矩阵；如需 MCP 插件接入，按上文章节把 `python -m backend.mcp_server` 登记到用户 Agent 的 MCP 配置中。
+1. **Projects & Targets** → `Connect target`：选择 `OpenAPI / Swagger import` 或 `Manual HTTP endpoints`，填写 Base URL / 鉴权 / 写操作范围并确认授权。
+2. 点击 **Inspect**，确认授权、连通性、OpenAPI 解析、认证、依赖与写范围检查全部通过。
+3. 点击右上角 **New test project**：选择目标环境；粘贴需求文本或上传需求文档；可选填写本次任务的模型覆盖，例如 `local:qwen2.5:3b` 或 `cloud:gpt-4o-mini`；选择是否自动审批并立即运行。
+4. 在 **Test Runs / Run detail → Workflow** 观察节点流程，在 **Trace & Logs** 查看 trace 时间线、事件日志与节点级成本；运行停在 `waiting_review` 时，在 **Requirements & Test Cases** 逐条审查用例并审批后触发真实执行。
+5. 在 **Defects & Reports** 查看缺陷证据、执行明细与 Markdown/HTML 报告；在 **Evaluations** 页面或 `python -m backend.evaluation` 对固定 Golden Dataset 进行可重复评估与版本对比。
+6. 在 **Agent Runtime** 查看模型路由与 Agent Runtime 矩阵；在 **MCP Integration** 查看外部 Agent 接入配置；通过 **Observability / Knowledge Base / System** 检查追踪、证据库与依赖状态。
+
+React 控制台的开发与构建（修改 `frontend/src` 后执行）：
+
+```powershell
+npm --prefix frontend install
+npm --prefix frontend run dev       # 本地开发服务，代理 /api 与 /health 到 127.0.0.1:8000
+npm --prefix frontend run build     # 类型检查并输出到 frontend/dist，由 FastAPI 在 /ui/ 提供
+npm --prefix frontend test          # 前端单元测试（Vitest）
+npm --prefix frontend run test:e2e  # 控制台冒烟验收（需后端运行且已构建）
+```
 
 MCP Server 可单独启动调试（stdio 模式，通常由 MCP 客户端拉起）：
 
@@ -317,6 +328,7 @@ $env:PYTHONIOENCODING='utf-8'
 - `tests/test_agent_runtime.py` 覆盖内置/命令 Runtime 解析、`testpilot.agent.v1` 信封、Pydantic 边界校验、有限修复重试、超时/异常上报，以及真实工作流替换 Requirement Runtime 的集成。
 - `tests/test_core_service.py` 覆盖 Core Service 的项目创建安全校验、契约检查、需求分析异步缓存、用例生成、审批绕过拦截、执行与报告全链路。
 - `tests/test_mcp_server.py` 通过真实 MCP stdio 客户端完成初始化、工具发现、异步轮询、安全拒绝、审批门拦截、执行与报告的端到端验证。
+- `frontend/src/**/*.test.ts` 使用 Vitest 覆盖 API 客户端错误归一化与格式化工具；`frontend/e2e/console-smoke.mjs`（`npm --prefix frontend run test:e2e`）通过真实浏览器覆盖全部路由、检索、已完成任务视图、新建项目表单与移动端布局；`frontend/e2e/full-flow.mjs`（`npm --prefix frontend run test:e2e:full`）从 Web 新建项目、等待 Agent 生成、人工审批到执行与报告完成一次真实闭环（需要可用的 LLM 与 Mock Shop 目标）。
 
 ## 目录
 
@@ -339,8 +351,10 @@ backend/
   targets/       TargetAdapter 契约 + 预设与可配置 OpenAPI/HTTP 适配器
   mcp_server.py  本地 stdio MCP Server（业务级工具适配外部用户 Agent）
 frontend/
-  dist/          零构建深色工业化控制台
-  src/           后续 React/Vite 迁移源码（可选）
+  dist/           React/Vite 构建产物（由 FastAPI 在 /ui/ 提供）
+  src/            控制台源码：api 客户端与类型、components 基础组件与业务组件、pages 页面、lib 工具与常量
+  e2e/            Playwright 浏览器冒烟与完整闭环验收脚本
+  package.json    React 18 / TypeScript / Vite 6 / TanStack Query / React Router / Vitest
 knowledge_base/  领域 API 知识文档
 sample_docs/     示例需求文档
 scripts/         start.ps1 / start-gva.ps1 / demo.py
@@ -350,4 +364,4 @@ docker-compose.yml  Redis / Qdrant / MySQL 可选中间件
 
 ---
 
-Python · LangGraph · FastAPI · Pydantic v2 · MCP · HTTPX · SQLite · Ollama / OpenAI-compatible · Docker · 原生 ES Module 控制台
+Python · LangGraph · FastAPI · Pydantic v2 · MCP · HTTPX · SQLite · Ollama / OpenAI-compatible · Docker · React / TypeScript / Vite 控制台

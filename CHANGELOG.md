@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.8.0 — React Testing Platform console
+
+### Added
+
+- React 18 + TypeScript + Vite 6 console replacing the previous static ES-module UI; built assets remain served by FastAPI at `/ui/` without backend routing changes.
+- Unified API layer (`frontend/src/api/`): typed resource facade, AbortSignal-aware fetch client with timeout and normalized `ApiError` kinds, shared error descriptions, and TanStack Query key factory with task-status polling.
+- Console shell with grouped navigation, live API/LLM/target health pills, breadcrumbs, global refresh and responsive mobile drawer.
+- Workspace pages: Dashboard, Projects & Targets (OpenAPI/HTTP target onboarding, inspector diagnostics, authorization toggles, delete confirmation), Requirements & Test Cases (requirement coverage, case filters, evidence/review drawer, selective or bulk approval gate), Test Runs and Run detail (overview, workflow, results & defects, trace & logs, requirement).
+- Quality pages: Defects & Reports (severity/category filters, evidence cards, rendered HTML/Markdown report, execution table), Evaluations (Golden Dataset summary, scenario table, aggregate threshold checks, raw JSON).
+- Platform pages: Agent Workflow (12-stage orchestration board and node inspector), Agent Runtime (model profiles, per-role runtime matrix, command runtime contract), MCP Integration (client config, 9-tool catalogue, shared MCP/Web projects), Observability (tracer diagnostics, global agent throughput, per-task trace timeline/event log/cost), Knowledge Base (stats, retrieval playground, documents, chunks), System (LLM/Ollama, embedding/vector, targets, middleware, guardrails, raw status).
+- Frontend engineering: reusable UI primitives, dark industrial design tokens, skeleton/loading/empty/error states, toast notifications, modal focus/escape handling, route-level and render-level error boundaries, Vitest unit tests, and Playwright smoke + real full-loop E2E scripts.
+
+### Changed
+
+- Console version bumped to `0.8.0`; Web and MCP continue to share the same Core Service, SQLite workspace, approval records, artifacts and reports.
+- README usage and directory overview updated for the React console.
+- No backend API or workflow architecture changes; `/health` remains the single root-level health probe.
+
 ## v0.7.0 — Agent Runtime layer & MCP plugin surface
 
 ### Added
