@@ -1,5 +1,8 @@
 from backend.observability.tracing import (
     LangfuseTracer,
+    LocalTraceStore,
+    LocalTracer,
+    ObservabilityTracer,
     TraceHandle,
     get_tracer,
     reset_tracers,
@@ -9,6 +12,9 @@ from backend.observability.tracing import (
 
 __all__ = [
     "LangfuseTracer",
+    "LocalTraceStore",
+    "LocalTracer",
+    "ObservabilityTracer",
     "TraceHandle",
     "get_tracer",
     "reset_tracers",

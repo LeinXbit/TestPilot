@@ -118,6 +118,9 @@ const api = {
   approve: (id, approved_case_ids, approve_all) => request(`/api/tasks/${id}/approve`, { method: 'POST', body: JSON.stringify({ approved_case_ids, approve_all }) }),
   trace: (id) => request(`/api/tasks/${id}/trace`),
   report: (id) => request(`/api/tasks/${id}/report?format=json`),
+  evaluations: (limit = 30) => request(`/api/evaluations?limit=${limit}`),
+  evaluation: (id) => request(`/api/evaluations/${encodeURIComponent(id)}`),
+  evaluationDatasets: () => request('/api/evaluations/datasets'),
 }
 
 /* ------------------------------------------------------------------ state */
@@ -128,6 +131,7 @@ const NAV = [
   { id: 'targets', label: 'Test Targets', icon: 'server' },
   { id: 'models', label: 'Models & Agents', icon: 'cpu' },
   { id: 'reports', label: 'Reports', icon: 'chart' },
+  { id: 'evaluations', label: 'Evaluations', icon: 'layers' },
   { id: 'knowledge', label: 'Knowledge', icon: 'book' },
   { id: 'system', label: 'System', icon: 'settings' },
 ]
@@ -172,6 +176,11 @@ const state = {
   selectedTargetKey: null,
   // models
   modelLayer: null,
+  // evaluations
+  evaluations: [],
+  evaluationDatasets: [],
+  evaluationId: null,
+  evaluationDetail: null,
 }
 
 const NODE_ROWS = [
@@ -220,7 +229,7 @@ function shell() {
         </nav>
         <div class="sidebar-spacer"></div>
         <div class="runtime-card" id="runtime-card">${runtimeCard()}</div>
-        <div class="sidebar-foot mono">v0.3.0 · CONTROL PLANE</div>
+        <div class="sidebar-foot mono">v0.6.0 · CONTROL PLANE</div>
       </aside>
       <div class="main">
         <header class="topbar">
@@ -309,6 +318,7 @@ async function loadPage() {
     else if (state.page === 'targets') await loadTargetsPage()
     else if (state.page === 'models') await loadModelsPage()
     else if (state.page === 'reports') await loadReports()
+    else if (state.page === 'evaluations') await loadEvaluations()
     else if (state.page === 'knowledge') await loadKnowledge()
     else if (state.page === 'system') await loadSystem()
   } catch (e) {
@@ -611,12 +621,16 @@ function renderOrchestrations() {
             <span>run ${esc(shortId(task.id))}</span><span>target ${esc(task.target_name || task.target_key)}</span><span>model ${esc(task.model_name || '—')}</span>
             <span>${stats.cases_approved ?? 0} cases approved</span><span>${stats.passed ?? 0} passed · ${stats.failed ?? 0} failed</span>
             <span>${((task.token_in || 0) + (task.token_out || 0)).toLocaleString()} tokens</span>
-            ${task.trace_id ? `<span title="Langfuse Trace ID">trace ${esc(shortId(task.trace_id))}</span>` : ''}
+            ${task.trace_id ? `<span title="${esc((task.trace_provider || 'trace') + ' Trace ID')}">trace ${esc(task.trace_provider && task.trace_provider !== 'langfuse' ? task.trace_provider + ':' : '')}${esc(shortId(task.trace_id))}</span>` : ''}
           </div>
         </div>
         <div class="run-actions">
           ${status === 'waiting_review' ? `<button class="btn btn-primary" id="orch-approve">${ic('check', 14)} Approve all cases</button>` : ''}
-          ${task.trace_id ? `<button class="btn btn-ghost" id="orch-trace" data-url="${esc(task.trace_url || '')}">${ic('chart', 14)} ${task.trace_url ? 'Open Langfuse trace' : 'Resolve trace link'}</button>` : ''}
+          ${task.trace_id && task.trace_provider === 'local'
+            ? `<a class="btn btn-ghost" href="/api/tasks/${esc(task.id)}/trace/local" target="_blank" rel="noreferrer">${ic('terminal', 14)} View local trace</a>`
+            : task.trace_id
+              ? `<button class="btn btn-ghost" id="orch-trace" data-url="${esc(task.trace_url || '')}">${ic('chart', 14)} ${task.trace_url ? 'Open Langfuse trace' : 'Resolve trace link'}</button>`
+              : ''}
           ${task.report_path ? `<a class="btn btn-ghost" href="/api/tasks/${esc(task.id)}/report?format=html" target="_blank" rel="noreferrer">${ic('file', 14)} Open report</a>` : ''}
           <span class="live-pill ${live ? 'on' : ''}"><span class="pulse"></span> ${live ? 'live' : 'idle'}</span>
         </div>
@@ -1598,6 +1612,144 @@ function renderModels() {
       </section>
     </div>`
   document.getElementById('md-refresh')?.addEventListener('click', () => loadModelsPage())
+}
+
+/* ------------------------------------------------------------------ Evaluations */
+async function loadEvaluations() {
+  const [listing, datasets] = await Promise.all([
+    api.evaluations(),
+    api.evaluationDatasets().catch(() => ({ items: [] })),
+  ])
+  state.evaluations = listing.items || []
+  state.evaluationDatasets = datasets.items || []
+  if (!state.evaluationId || !state.evaluations.some((e) => e.evaluation_id === state.evaluationId)) {
+    state.evaluationId = state.evaluations[0]?.evaluation_id || null
+  }
+  state.evaluationDetail = null
+  if (state.evaluationId) {
+    try { state.evaluationDetail = await api.evaluation(state.evaluationId) } catch { state.evaluationDetail = null }
+  }
+  renderEvaluations()
+}
+
+function renderEvaluations() {
+  const root = document.getElementById('page-root')
+  const items = state.evaluations || []
+  const datasets = state.evaluationDatasets || []
+  const detail = state.evaluationDetail
+  const latest = items[0]
+  const dm = detail?.metrics || {}
+  const model = detail?.model || {}
+  const dataset = detail?.dataset || {}
+  const metricsValue = (value, suffix = '') => (value === null || value === undefined ? '—' : `${value}${suffix}`)
+  root.innerHTML = `
+    <div class="page-head">
+      <div><div class="eyebrow">QUALITY INTELLIGENCE / GOLDEN EVALUATION</div><h1>Evaluations</h1><p>Versioned golden datasets, deterministic quality gates and run-to-run comparison for the full multi-agent workflow.</p></div>
+      <div class="page-head-actions"><button class="btn btn-ghost" id="ev-refresh">${ic('refresh', 14)} Refresh</button></div>
+    </div>
+    <div class="metric-strip">
+      <div class="metric-mini"><span>GOLDEN DATASETS</span><strong class="mono">${datasets.length}</strong></div>
+      <div class="metric-mini"><span>EVALUATION RUNS</span><strong class="mono">${items.length}</strong></div>
+      <div class="metric-mini"><span>LATEST VERDICT</span><strong class="mono ${latest?.passed ? 'green-text' : latest ? 'red-text' : ''}">${latest ? (latest.passed ? 'PASS' : 'FAIL') : '—'}</strong></div>
+      <div class="metric-mini"><span>DEFECT DETECTION</span><strong class="mono">${latest ? pct((latest.metrics || {}).defect_detection_rate) : '—'}</strong></div>
+      <div class="metric-mini"><span>FALSE POSITIVES</span><strong class="mono">${latest ? ((latest.metrics || {}).false_positives ?? 0) : '—'}</strong></div>
+      <div class="metric-mini"><span>LATEST COST</span><strong class="mono">${latest ? `${(latest.metrics || {}).estimated_cost ?? 0} ${(latest.metrics || {}).currency || ''}` : '—'}</strong></div>
+    </div>
+    <section class="panel">
+      <header class="panel-head"><div><h2 class="panel-title">Golden Datasets</h2><p class="panel-sub">Fixed requirement snapshots, seeded defects and acceptance thresholds</p></div></header>
+      <div class="table-scroll"><table class="dtable">
+        <thead><tr><th>DATASET</th><th>VERSION</th><th>TARGET</th><th>SCENARIOS</th><th>SEEDED DEFECTS</th><th>THRESHOLDS</th><th>REQUIREMENT SHA</th></tr></thead>
+        <tbody>${datasets.length ? datasets.map((ds) => `
+          <tr>
+            <td><div class="cell-title">${esc(ds.name || ds.id)}</div><div class="cell-sub mono">${esc(ds.id)}</div></td>
+            <td class="mono">${esc(ds.version || '—')}</td>
+            <td><span class="tag">${esc(ds.target_key || '—')}</span></td>
+            <td class="mono">${(ds.scenarios || []).map((sid) => esc(sid)).join(' · ') || '—'}</td>
+            <td class="mono">${Object.entries(ds.expected_defects || {}).map(([k, v]) => `${esc(k)}:${v}`).join(' · ') || '—'}</td>
+            <td class="mono muted">${Object.entries(ds.thresholds || {}).map(([k, v]) => `${esc(k)}=${esc(v)}`).join(' · ') || '—'}</td>
+            <td class="mono muted">${esc(String(ds.requirement_sha256 || '').slice(0, 12))}</td>
+          </tr>`).join('') : `<tr><td colspan="7"><div class="empty">${ic('layers', 18)}<div><strong>No golden datasets</strong><p>Add a versioned dataset under backend/evaluation/datasets.</p></div></div></td></tr>`}</tbody>
+      </table></div>
+    </section>
+    <section class="panel">
+      <header class="panel-head"><div><h2 class="panel-title">Evaluation Runs</h2><p class="panel-sub">${items.length} saved runs · click a row to inspect scenario evidence</p></div></header>
+      <div class="table-scroll"><table class="dtable">
+        <thead><tr><th>EVALUATION</th><th>GENERATED</th><th>DATASET</th><th>MODEL</th><th>VERDICT</th><th>VALID RATE</th><th>COVERAGE</th><th>DETECTION</th><th>FALSE +</th><th>CASES</th><th>COST</th><th>DURATION</th></tr></thead>
+        <tbody>${items.length ? items.map((item) => {
+          const m = item.metrics || {}
+          return `<tr data-eval-id="${esc(item.evaluation_id)}" style="cursor:pointer;${item.evaluation_id === state.evaluationId ? 'background:rgba(59,130,246,.08)' : ''}">
+            <td><div class="cell-title mono accent">${esc(shortId(item.evaluation_id))}</div><div class="cell-sub mono">${esc(item.evaluation_id)}</div></td>
+            <td class="mono muted">${esc(fmtTime(item.generated_at))}</td>
+            <td class="mono">${esc((item.dataset || {}).id || '—')}<span class="muted">@${esc((item.dataset || {}).version || '—')}</span></td>
+            <td class="mono">${esc((item.model || {}).name || '—')}</td>
+            <td>${item.passed ? badge('ok', 'PASSED', 'green') : badge('failed', 'FAILED', 'red')}</td>
+            <td class="mono">${pct(m.valid_case_rate)}</td>
+            <td class="mono">${pct(m.requirement_coverage)}</td>
+            <td class="mono">${pct(m.defect_detection_rate)}</td>
+            <td class="mono">${m.false_positives ?? 0}</td>
+            <td class="mono">${m.cases_total ?? 0}</td>
+            <td class="mono">${m.estimated_cost ?? 0} ${esc(m.currency || '')}</td>
+            <td class="mono">${fmtMs(m.duration_ms)}</td>
+          </tr>`
+        }).join('') : `<tr><td colspan="12"><div class="empty">${ic('chart', 18)}<div><strong>No saved evaluations</strong><p>Run the CLI: python -m backend.evaluation run --dataset mock_shop_v1</p></div></div></td></tr>`}</tbody>
+      </table></div>
+    </section>
+    ${!detail ? `<section class="panel"><div class="empty">${ic('layers', 18)}<div><strong>No evaluation selected</strong><p>Saved evaluation details, scenario checks and defect hits will appear here.</p></div></div></section>` : `
+      <section class="panel">
+        <header class="panel-head"><div><h2 class="panel-title">Evaluation Detail</h2><p class="panel-sub mono">${esc(detail.evaluation_id)}${detail.label ? ` · ${esc(detail.label)}` : ''}</p></div>${detail.passed ? badge('ok', 'ALL CHECKS PASSED', 'green') : badge('failed', `${(detail.failed_checks || []).length} CHECK(S) FAILED`, 'red')}</header>
+        <div class="panel-body">
+          <div class="status-grid">
+            <div class="status-cell"><span>Dataset</span><strong class="mono wrap">${esc(dataset.id || '—')}@${esc(dataset.version || '—')}</strong></div>
+            <div class="status-cell"><span>Model</span><strong class="mono wrap">${esc(model.name || '—')} · ${esc(model.provider || '—')}</strong></div>
+            <div class="status-cell"><span>Requirement SHA</span><strong class="mono wrap">${esc(String(dataset.requirement_sha256 || '').slice(0, 16))}…</strong></div>
+            <div class="status-cell"><span>Prompt bundle</span><strong class="mono wrap">${esc(String((detail.prompts || {}).prompt_bundle_hash || '').slice(0, 16))}…</strong></div>
+            <div class="status-cell"><span>Cases / executed</span><strong class="mono">${metricsValue(dm.cases_total)} / ${metricsValue(dm.cases_executed)}</strong></div>
+            <div class="status-cell"><span>Valid case rate</span><strong class="mono">${pct(dm.valid_case_rate)} <span class="muted">(${metricsValue(dm.valid_cases)}/${metricsValue((dm.valid_cases || 0) + (dm.rejected_cases || 0))})</span></strong></div>
+            <div class="status-cell"><span>Raw acceptance / dedup</span><strong class="mono">${pct(dm.raw_acceptance_rate)} <span class="muted">· dedup ${pct(dm.dedup_rate)}</span></strong></div>
+            <div class="status-cell"><span>Requirement coverage</span><strong class="mono">${pct(dm.requirement_coverage)} <span class="muted">(${metricsValue(dm.requirements_covered)}/${metricsValue(dm.requirements_total)})</span></strong></div>
+            <div class="status-cell"><span>Defect detection</span><strong class="mono">${pct(dm.defect_detection_rate)} <span class="muted">(${metricsValue(dm.detected_defects_total)}/${metricsValue(dm.expected_defects_total)})</span></strong></div>
+            <div class="status-cell"><span>False positives</span><strong class="mono">${metricsValue(dm.false_positives)}</strong></div>
+            <div class="status-cell"><span>Tokens in / out</span><strong class="mono">${metricsValue(dm.tokens_in)} / ${metricsValue(dm.tokens_out)}</strong></div>
+            <div class="status-cell"><span>Estimated cost</span><strong class="mono">${metricsValue(dm.estimated_cost)} ${esc(dm.currency || '')}</strong></div>
+            <div class="status-cell"><span>Duration</span><strong class="mono">${fmtMs(dm.duration_ms)}</strong></div>
+          </div>
+        </div>
+      </section>
+      <div class="grid-2">
+        ${(detail.scenarios || []).map((sc) => {
+          const sm = sc.metrics || {}
+          const hits = sm.defect_hits || []
+          return `<section class="panel">
+            <header class="panel-head"><div><h2 class="panel-title mono">${esc(sc.id)}</h2><p class="panel-sub">${esc(sc.name || sc.id)} · task ${esc(shortId(sc.task_id))}</p></div>${sc.passed ? badge('ok', 'PASS', 'green') : badge('failed', 'FAIL', 'red')}</header>
+            <div class="panel-body">
+              <div class="defect-grid">
+                <div><span>Valid case rate</span><p class="mono">${pct(sm.valid_case_rate)} · ${metricsValue(sm.valid_cases)}/${metricsValue((sm.valid_cases || 0) + (sm.rejected_cases || 0))}</p></div>
+                <div><span>Raw accept / dedup</span><p class="mono">${pct(sm.raw_acceptance_rate)} / ${pct(sm.dedup_rate)}</p></div>
+                <div><span>Requirement coverage</span><p class="mono">${pct(sm.requirement_coverage)} · ${metricsValue(sm.requirements_covered)}/${metricsValue(sm.requirements_total)}</p></div>
+                <div><span>Pass rate</span><p class="mono">${pct(sm.pass_rate)} · ${metricsValue(sm.passed)}/${metricsValue(sm.cases_executed)}</p></div>
+                <div><span>Defect detection</span><p class="mono">${pct(sm.defect_detection_rate)} · ${metricsValue(sm.detected_defects_total)}/${metricsValue(sm.expected_defects_total)}</p></div>
+                <div><span>False positives</span><p class="mono">${metricsValue(sm.false_positives)}</p></div>
+                <div><span>Tokens / duration</span><p class="mono">${metricsValue(sm.tokens_total)} · ${fmtMs(sm.duration_ms)}</p></div>
+              </div>
+              ${hits.length ? `<div class="probe-list">${hits.map((hit) => `<div class="probe-row"><div><strong class="mono">${esc(hit.defect_id)}</strong> <span class="muted">${esc(hit.title || '')}</span></div>${hit.detected ? badge('ok', 'detected', 'green') : badge('failed', 'MISSED', 'red')}<div class="probe-detail mono">cases: ${esc((hit.matched_case_keys || []).join(', ') || '—')}</div></div>`).join('')}</div>` : ''}
+              ${sc.task_error ? `<div class="errorbar" style="margin-top:8px">${ic('alert', 14)}<span>${esc(sc.task_error)}</span></div>` : ''}
+            </div>
+          </section>`
+        }).join('')}
+      </div>
+      ${(detail.failed_checks || []).length ? `<section class="panel">
+        <header class="panel-head"><div><h2 class="panel-title">Failed Checks</h2><p class="panel-sub">Acceptance thresholds that blocked this evaluation</p></div></header>
+        <div class="table-scroll"><table class="dtable">
+          <thead><tr><th>SCOPE</th><th>METRIC</th><th>ACTUAL</th><th>RULE</th><th>STATUS</th></tr></thead>
+          <tbody>${(detail.failed_checks || []).map((c) => `<tr><td class="mono">${esc(c.scope)}</td><td class="mono">${esc(c.metric)}</td><td class="mono red-text">${esc(String(c.actual))}</td><td class="mono">${esc(c.comparator)} ${esc(String(c.value))}</td><td>${badge('failed', 'FAIL', 'red')}</td></tr>`).join('')}</tbody>
+        </table></div>
+      </section>` : ''}`}`
+  document.getElementById('ev-refresh')?.addEventListener('click', () => loadEvaluations())
+  root.querySelectorAll('[data-eval-id]').forEach((row) => row.addEventListener('click', async () => {
+    state.evaluationId = row.dataset.evalId
+    try { state.evaluationDetail = await api.evaluation(state.evaluationId) } catch (err) { toast(err.message, 'red'); return }
+    renderEvaluations()
+  }))
 }
 
 /* ------------------------------------------------------------------ boot */

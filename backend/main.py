@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from backend.api import documents, system, targets, tasks
+from backend.api import documents, evaluations, system, targets, tasks
 from backend.config import PROJECT_ROOT, get_settings
 from backend.database.session import init_db
 from backend.observability import get_tracer, shutdown_tracers
@@ -30,10 +30,23 @@ async def lifespan(app: FastAPI):
     except Exception as exc:  # noqa: BLE001 - app should still start; keyword retrieval can work
         logger.warning("knowledge base indexing failed: %s", exc)
     tracer = get_tracer(settings)
-    if tracer.enabled:
-        logger.info("Langfuse tracing enabled: host=%s release=%s", settings.langfuse_host, settings.langfuse_effective_release)
+    info = tracer.describe()
+    if info.get("effective_mode") == "off" or not tracer.enabled:
+        logger.info("Observability disabled (OBSERVABILITY_MODE=%s)", info.get("mode") or settings.normalized_observability_mode)
+    elif info.get("degraded"):
+        logger.warning(
+            "Observability degraded to %s (%s); local trace fallback=%s",
+            info.get("effective_mode"),
+            info.get("degraded_reason"),
+            info.get("local_trace_enabled"),
+        )
     else:
-        logger.info("Langfuse tracing disabled (set LANGFUSE_PUBLIC_KEY/LANGFUSE_SECRET_KEY to enable)")
+        logger.info(
+            "Observability enabled: mode=%s provider=%s local_fallback=%s",
+            info.get("mode"),
+            info.get("provider"),
+            info.get("local_fallback"),
+        )
     yield
     shutdown_tracers()
 
@@ -55,6 +68,7 @@ app.include_router(documents.router)
 app.include_router(tasks.router)
 app.include_router(targets.router)
 app.include_router(system.router)
+app.include_router(evaluations.router)
 
 _DIST_DIR: Path = PROJECT_ROOT / "frontend" / "dist"
 if _DIST_DIR.exists():
@@ -77,6 +91,8 @@ def root():
 @app.get("/health")
 def health() -> dict:
     settings = get_settings()
+    tracer = get_tracer(settings)
+    info = tracer.describe()
     return {
         "status": "ok",
         "version": settings.app_version,
@@ -91,7 +107,13 @@ def health() -> dict:
         "mock_api_base_url": settings.mock_api_base_url,
         "gin_vue_admin_base_url": settings.gin_vue_admin_base_url,
         "langfuse_configured": settings.langfuse_configured,
-        "langfuse_enabled": get_tracer(settings).enabled,
+        "langfuse_enabled": bool(info.get("provider") == "langfuse" and tracer.enabled),
         "langfuse_host": settings.langfuse_host,
+        "observability_mode": info.get("mode"),
+        "observability_effective_mode": info.get("effective_mode"),
+        "observability_provider": info.get("provider"),
+        "observability_degraded": bool(info.get("degraded")),
+        "observability_degraded_reason": info.get("degraded_reason"),
+        "local_trace_enabled": bool(info.get("local_trace_enabled")),
         "ui": "/ui/" if _DIST_DIR.exists() else None,
     }

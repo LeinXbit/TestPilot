@@ -12,7 +12,7 @@ from backend.config import get_settings
 from backend.database.models import Task
 from backend.database.session import session_scope
 from backend.graph.runner import approve_task, run_task
-from backend.observability import get_tracer
+from backend.observability import get_tracer, trace_id_for_task
 from backend.schemas.task import ApproveRequest, TaskCreate
 from backend.services.analytics import get_task_graph
 from backend.services.events import log_event, update_task
@@ -109,25 +109,73 @@ def task_graph_endpoint(task_id: str) -> dict:
 
 @router.get("/{task_id}/trace")
 def task_trace_endpoint(task_id: str) -> dict:
-    """Resolve the Langfuse Trace for a task (task_id <-> trace_id correlation)."""
+    """Resolve the observability trace for a task (Langfuse URL or local JSONL fallback)."""
     task = _ensure_task_exists(task_id)
     settings = get_settings()
     tracer = get_tracer(settings)
+    try:
+        info = tracer.describe()
+    except Exception:  # noqa: BLE001
+        info = {}
+    provider = str(info.get("provider") or ("langfuse" if tracer.enabled else "none"))
     trace_id = task.get("trace_id")
     if not trace_id and tracer.enabled:
         trace_id = tracer.trace_id_for(task_id)
-        update_task(task_id, trace_id=trace_id)
+        update_task(task_id, trace_id=trace_id, trace_backend=provider)
     trace_url = task.get("trace_url")
-    if tracer.enabled and trace_id and not trace_url:
-        trace_url = tracer.trace_url(trace_id)
+    if provider == "langfuse" and tracer.enabled and trace_id and not trace_url:
+        try:
+            trace_url = tracer.trace_url(trace_id)
+        except Exception:  # noqa: BLE001 - URL lookup is best-effort
+            trace_url = None
         if trace_url:
             update_task(task_id, trace_url=trace_url)
+    local_path = Path(settings.runs_dir) / task_id / "trace.jsonl"
+    local_available = local_path.exists()
+    if local_available and not task.get("trace_backend"):
+        update_task(task_id, trace_backend="local")
     return {
         "task_id": task_id,
-        "provider": "langfuse",
+        "provider": provider,
         "enabled": bool(tracer.enabled),
+        "mode": info.get("mode"),
+        "effective_mode": info.get("effective_mode"),
+        "degraded": bool(info.get("degraded")),
+        "degraded_reason": info.get("degraded_reason"),
         "trace_id": trace_id,
         "trace_url": trace_url,
+        "local_trace_available": local_available,
+        "local_trace_url": f"/api/tasks/{task_id}/trace/local" if local_available else None,
+    }
+
+
+@router.get("/{task_id}/trace/local")
+def task_local_trace_endpoint(task_id: str) -> dict:
+    """Return the local JSONL trace (always available in local/auto/degraded modes)."""
+    _ensure_task_exists(task_id)
+    settings = get_settings()
+    tracer = get_tracer(settings)
+    events: list[dict] = []
+    if hasattr(tracer, "local_trace_events"):
+        events = tracer.local_trace_events(task_id)
+    if not events:
+        path = Path(settings.runs_dir) / task_id / "trace.jsonl"
+        if path.exists():
+            for line in path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    events.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+    if not events:
+        raise HTTPException(status_code=404, detail="local trace not available for this task")
+    return {
+        "task_id": task_id,
+        "trace_id": trace_id_for_task(task_id),
+        "provider": "local",
+        "events": events,
     }
 
 

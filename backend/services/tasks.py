@@ -110,7 +110,8 @@ def serialize_task(task: Task, settings: Settings | None = None) -> dict[str, An
         "token_out": task.token_out or 0,
         "trace_id": getattr(task, "trace_id", None),
         "trace_url": getattr(task, "trace_url", None),
-        "trace_provider": "langfuse",
+        "trace_provider": getattr(task, "trace_backend", None)
+        or ("langfuse" if getattr(task, "trace_id", None) else "none"),
         "document_id": task.document_id,
         "created_at": _iso(task.created_at),
         "updated_at": _iso(task.updated_at),

@@ -67,7 +67,12 @@ def run_task(task_id: str, resume: bool = False, settings: Settings | None = Non
     tracer = tracing.get_tracer(settings)
     trace_id = tracer.trace_id_for(task_id) if tracer.enabled else None
     if trace_id:
-        update_task(task_id, trace_id=trace_id)
+        provider = "unknown"
+        try:
+            provider = str(tracer.describe().get("provider") or "unknown")
+        except Exception:  # noqa: BLE001
+            logger.debug("tracer.describe failed", exc_info=True)
+        update_task(task_id, trace_id=trace_id, trace_backend=provider)
     config = thread_config(task_id)
     graph = build_graph(settings)
     trace_input = {
