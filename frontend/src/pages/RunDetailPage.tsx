@@ -14,12 +14,23 @@ import {
   RotateCw,
   ShieldCheck,
   Workflow,
+  X,
 } from 'lucide-react';
 import { api } from '../api/endpoints';
 import { describeError } from '../api/client';
 import { queryKeys } from '../api/queryKeys';
 import type { Execution, TaskStatus } from '../api/types';
-import { DEFECT_CATEGORY_LABEL, EXEC_STATUS_TONE, NODE_LABEL, SEVERITY_TONE, TASK_STATUS_LABEL, TASK_STATUS_TONE, type Tone } from '../lib/constants';
+import {
+  DEFECT_CATEGORY_LABEL,
+  EXEC_STATUS_TONE,
+  JOB_KIND_LABEL,
+  JOB_STATUS_LABEL,
+  NODE_LABEL,
+  SEVERITY_TONE,
+  TASK_STATUS_LABEL,
+  TASK_STATUS_TONE,
+  type Tone,
+} from '../lib/constants';
 import { fmtCompactTime, fmtMs, fmtNumber, fmtTime, pct, shortId } from '../lib/format';
 import { taskRefetchInterval, useDocumentTitle, useUrlParam } from '../lib/hooks';
 import { DefectCard } from '../components/DefectCard';
@@ -44,8 +55,9 @@ import {
 } from '../components/ui';
 
 function canRun(status?: TaskStatus): boolean {
-  return status === 'created' || status === 'failed';
+  return status === 'created';
 }
+
 
 export function RunDetailPage() {
   const { runId = '' } = useParams<{ runId: string }>();
@@ -54,6 +66,7 @@ export function RunDetailPage() {
   const { toast } = useToast();
   const [tab, setTab] = useUrlParam('tab', 'overview');
   const [executionDetail, setExecutionDetail] = useState<Execution | null>(null);
+  const [confirmCancel, setConfirmCancel] = useState(false);
 
   useDocumentTitle(`运行 ${shortId(runId)}`);
 
@@ -80,21 +93,52 @@ export function RunDetailPage() {
     queryFn: ({ signal }) => api.tasks.cases(runId, signal),
     enabled: Boolean(runId) && taskQuery.data?.status !== 'created',
   });
+  const jobsQuery = useQuery({
+    queryKey: queryKeys.tasks.jobs(runId),
+    queryFn: ({ signal }) => api.tasks.jobs(runId, signal),
+    enabled: Boolean(runId),
+    refetchInterval: taskQuery.data?.status === 'running' ? 2500 : false,
+  });
+
+  const invalidateRun = async () => {
+    await queryClient.invalidateQueries({ queryKey: queryKeys.tasks.all });
+    await queryClient.invalidateQueries({ queryKey: queryKeys.overview });
+    await queryClient.invalidateQueries({ queryKey: queryKeys.tasks.detail(runId) });
+    await queryClient.invalidateQueries({ queryKey: queryKeys.tasks.jobs(runId) });
+  };
 
   const runMutation = useMutation({
     mutationFn: () => api.tasks.run(runId),
     onSuccess: async () => {
       toast('已启动 Agent 工作流', 'success');
-      await queryClient.invalidateQueries({ queryKey: queryKeys.tasks.all });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.overview });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.tasks.detail(runId) });
+      await invalidateRun();
     },
     onError: (error) => toast(`启动失败：${describeError(error)}`, 'danger'),
+  });
+
+  const retryMutation = useMutation({
+    mutationFn: () => api.tasks.retry(runId),
+    onSuccess: async (result) => {
+      toast(result.status === 'waiting_review' ? '已恢复到待审批状态' : '任务已重新启动', 'success');
+      await invalidateRun();
+    },
+    onError: (error) => toast(`重试失败：${describeError(error)}`, 'danger'),
+  });
+
+  const cancelMutation = useMutation({
+    mutationFn: () => api.tasks.cancel(runId),
+    onSuccess: async (result) => {
+      setConfirmCancel(false);
+      toast(result.status === 'cancelled' ? '任务已取消' : '已请求取消，当前节点结束后停止', 'info');
+      await invalidateRun();
+    },
+    onError: (error) => toast(`取消失败：${describeError(error)}`, 'danger'),
   });
 
   const task = taskQuery.data;
   const graph = graphQuery.data;
   const results = resultsQuery.data;
+  const latestJob = jobsQuery.data?.jobs?.[0] ?? jobsQuery.data?.active_job ?? null;
   const executions = results?.executions ?? [];
   const defects = results?.defects ?? [];
 
@@ -162,12 +206,27 @@ export function RunDetailPage() {
           tone="danger"
           title="运行失败"
           action={
-            <Button size="sm" variant="secondary" icon={<RotateCw size={13} />} loading={runMutation.isPending} onClick={() => runMutation.mutate()}>
-              从头重试
+            <Button size="sm" variant="secondary" icon={<RotateCw size={13} />} loading={retryMutation.isPending} onClick={() => retryMutation.mutate()}>
+              重试任务
             </Button>
           }
         >
           {task.error || '任务执行失败，请在「工作流」或「Trace 与日志」中定位失败节点。'}
+        </InlineNotice>
+      );
+    }
+    if (task.status === 'cancelled') {
+      return (
+        <InlineNotice
+          tone="neutral"
+          title="任务已取消"
+          action={
+            <Button size="sm" variant="secondary" icon={<RotateCw size={13} />} loading={retryMutation.isPending} onClick={() => retryMutation.mutate()}>
+              重试任务
+            </Button>
+          }
+        >
+          任务已取消；LangGraph 检查点会保留已完成的节点，重试时将尽量从断点恢复，若尚未进入执行阶段则重新开始设计。
         </InlineNotice>
       );
     }
@@ -226,7 +285,17 @@ export function RunDetailPage() {
             </Button>
             {canRun(task.status) && (
               <Button variant="primary" icon={<Play size={14} />} loading={runMutation.isPending} onClick={() => runMutation.mutate()}>
-                {task.status === 'failed' ? '重试运行' : '启动运行'}
+                启动运行
+              </Button>
+            )}
+            {(task.status === 'failed' || task.status === 'cancelled') && (
+              <Button variant="primary" icon={<RotateCw size={14} />} loading={retryMutation.isPending} onClick={() => retryMutation.mutate()}>
+                重试任务
+              </Button>
+            )}
+            {task.status === 'running' && (
+              <Button variant="danger" icon={<X size={14} />} loading={cancelMutation.isPending} onClick={() => setConfirmCancel(true)}>
+                取消任务
               </Button>
             )}
             {task.status === 'waiting_review' && (
@@ -462,13 +531,68 @@ export function RunDetailPage() {
                   <dt>报告状态</dt>
                   <dd className="mono small">{task.report_path ? '已生成' : '未生成'}</dd>
                 </div>
+                {latestJob && (
+              <>
+                <div className="kv-row">
+                  <dt>后台任务</dt>
+                  <dd className="small">
+                    <span className="mono">{shortId(latestJob.id, 8)}</span> · 第 {latestJob.attempt ?? 1} 次 · {JOB_STATUS_LABEL[latestJob.status] ?? latestJob.status}
+                    <div className="dim">
+                      {JOB_KIND_LABEL[latestJob.kind] ?? latestJob.kind} · 超时上限 {Math.round(Number(latestJob.timeout_s ?? 0) / 60)} 分钟
+                      {latestJob.cancel_requested ? ' · 已请求取消' : ''}
+                    </div>
+                  </dd>
+                </div>
                 <div className="kv-row">
                   <dt>创建 / 更新</dt>
                   <dd className="small">
                     {fmtCompactTime(task.created_at)} / {fmtCompactTime(task.updated_at)}
                   </dd>
                 </div>
-              </dl>
+              </>
+            )}
+            {!latestJob && (
+              <div className="kv-row">
+                <dt>创建 / 更新</dt>
+                <dd className="small">
+                  {fmtCompactTime(task.created_at)} / {fmtCompactTime(task.updated_at)}
+                </dd>
+              </div>
+            )}
+          </dl>
+        </Panel>
+
+            <Panel title="后台任务记录" subtitle="持久化记录，服务重启后自动恢复中断状态" flush>
+              {(jobsQuery.data?.jobs?.length ?? 0) === 0 ? (
+                <EmptyState title="暂无后台任务" description="启动工作流或生成用例后会在此记录。" />
+              ) : (
+                <div className="table-wrap">
+                  <table className="data-table compact">
+                    <thead>
+                      <tr>
+                        <th>类型</th>
+                        <th>状态</th>
+                        <th className="num">次数</th>
+                        <th>开始</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {jobsQuery.data?.jobs.slice(0, 6).map((job) => (
+                        <tr key={job.id}>
+                          <td>{JOB_KIND_LABEL[job.kind] ?? job.kind}</td>
+                          <td>
+                            <Badge tone={job.status === 'completed' ? 'success' : job.status === 'failed' ? 'danger' : job.status === 'cancelled' || job.status === 'interrupted' ? 'muted' : 'info'}>
+                              {JOB_STATUS_LABEL[job.status] ?? job.status}
+                            </Badge>
+                          </td>
+                          <td className="num">{job.attempt ?? 1}</td>
+                          <td className="small dim">{fmtCompactTime(job.started_at || job.created_at)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </Panel>
 
             <Panel title="交付物与快捷入口">
@@ -646,6 +770,24 @@ export function RunDetailPage() {
           </div>
         )}
       </Modal>
+      <Modal
+        open={confirmCancel}
+        onClose={() => setConfirmCancel(false)}
+        title="取消当前后台任务？"
+        subtitle={latestJob ? `任务 ${shortId(latestJob.id, 8)} · ${JOB_KIND_LABEL[latestJob.kind] ?? latestJob.kind}` : undefined}
+        size="md"
+      >
+        <div className="stack">
+          <p className="small">
+            取消后流程会在当前节点完成后停止，已有检查点和历史证据会保留；可稍后点击「重试任务」继续。正在进行的审批或已生成的报告不会受影响。
+          </p>
+          <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
+            <Button variant="secondary" onClick={() => setConfirmCancel(false)}>继续运行</Button>
+            <Button variant="danger" loading={cancelMutation.isPending} onClick={() => cancelMutation.mutate()}>确认取消</Button>
+          </div>
+        </div>
+      </Modal>
+
       {executionDetail && executionDetail.http_status === 0 && <div className="small dim">{executionDetail.assertion_message}</div>}
       {task.status === 'completed' && defects.length > 0 && (
         <div className="small dim">

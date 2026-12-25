@@ -2,6 +2,7 @@ import { apiPath, del, get, post, put, request } from './client';
 import type {
   AgentsResponse,
   ApproveInput,
+  BackgroundJob,
   ConfiguredTarget,
   DocumentUploadResponse,
   EvaluationCompare,
@@ -34,6 +35,7 @@ import type {
   TaskDetail,
   TaskEvent,
   TaskGraph,
+  TaskJobsResponse,
   TaskListResponse,
   TestCase,
   TraceInfo,
@@ -112,9 +114,15 @@ export const api = {
       get<TaskListResponse>('/tasks', { query: params, signal }),
     get: (taskId: string, signal?: AbortSignal) => get<TaskDetail>(`/tasks/${encodeURIComponent(taskId)}`, { signal }),
     create: (input: TaskCreateInput) => post<TaskDetail>('/tasks', input),
-    run: (taskId: string) => post<{ task_id: string; status: string }>(`/tasks/${encodeURIComponent(taskId)}/run`),
+    run: (taskId: string) => post<{ task_id: string; status: string; job_id?: string }>(`/tasks/${encodeURIComponent(taskId)}/run`),
+    cancel: (taskId: string) =>
+      post<{ task_id: string; status: string; task_status?: string; job?: BackgroundJob | null }>(`/tasks/${encodeURIComponent(taskId)}/cancel`),
+    retry: (taskId: string) =>
+      post<{ task_id: string; status: string; job_id?: string }>(`/tasks/${encodeURIComponent(taskId)}/retry`),
+    jobs: (taskId: string, signal?: AbortSignal) =>
+      get<TaskJobsResponse>(`/tasks/${encodeURIComponent(taskId)}/jobs`, { signal }),
     approve: (taskId: string, input: ApproveInput) =>
-      post<{ task_id: string; status: string; approved_case_ids: string[] }>(`/tasks/${encodeURIComponent(taskId)}/approve`, input),
+      post<{ task_id: string; status: string; approved_case_ids: string[]; job_id?: string }>(`/tasks/${encodeURIComponent(taskId)}/approve`, input),
     events: (taskId: string, afterSeq = 0, signal?: AbortSignal) =>
       get<{ events: TaskEvent[] }>(`/tasks/${encodeURIComponent(taskId)}/events`, { query: { after_seq: afterSeq }, signal }),
     graph: (taskId: string, signal?: AbortSignal) => get<TaskGraph>(`/tasks/${encodeURIComponent(taskId)}/graph`, { signal }),

@@ -8,6 +8,7 @@ export const TASK_STATUS_TONE: Record<string, Tone> = {
   waiting_review: 'warning',
   completed: 'success',
   failed: 'danger',
+  cancelled: 'muted',
 };
 
 export const TASK_STATUS_LABEL: Record<string, string> = {
@@ -16,6 +17,22 @@ export const TASK_STATUS_LABEL: Record<string, string> = {
   waiting_review: '待审批',
   completed: '已完成',
   failed: '失败',
+  cancelled: '已取消',
+};
+
+export const JOB_KIND_LABEL: Record<string, string> = {
+  requirement_analysis: '需求分析',
+  design: '用例设计',
+  execution: '测试执行',
+};
+
+export const JOB_STATUS_LABEL: Record<string, string> = {
+  queued: '排队中',
+  running: '运行中',
+  completed: '已完成',
+  failed: '失败',
+  cancelled: '已取消',
+  interrupted: '已中断',
 };
 
 export const NODE_STATUS_TONE: Record<string, Tone> = {

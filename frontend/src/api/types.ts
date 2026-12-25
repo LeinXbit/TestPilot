@@ -6,7 +6,7 @@
  * through `src/api/client.ts` and the resource helpers in `src/api/endpoints.ts`.
  */
 
-export type TaskStatus = 'created' | 'running' | 'waiting_review' | 'completed' | 'failed';
+export type TaskStatus = 'created' | 'running' | 'waiting_review' | 'completed' | 'failed' | 'cancelled';
 export type NodeStatus = 'pending' | 'running' | 'done' | 'waiting' | 'error' | 'skipped';
 
 export interface TaskStats {
@@ -85,6 +85,32 @@ export interface TaskCreateInput {
 export interface ApproveInput {
   approved_case_ids?: string[];
   approve_all?: boolean;
+}
+
+export interface BackgroundJob {
+  id: string;
+  job_id?: string;
+  task_id: string;
+  kind: 'requirement_analysis' | 'design' | 'execution' | string;
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted' | string;
+  error?: string;
+  worker_pid?: number | null;
+  cancel_requested?: boolean;
+  cancel_reason?: string;
+  timeout_s?: number;
+  attempt?: number;
+  task_status?: string;
+  created_at?: string | null;
+  started_at?: string | null;
+  finished_at?: string | null;
+  heartbeat_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface TaskJobsResponse {
+  project_id: string;
+  active_job: BackgroundJob | null;
+  jobs: BackgroundJob[];
 }
 
 export interface DocumentUploadResponse {

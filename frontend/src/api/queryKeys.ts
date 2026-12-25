@@ -29,6 +29,7 @@ export const queryKeys = {
     trace: (id: string) => ['tasks', 'trace', id] as const,
     localTrace: (id: string) => ['tasks', 'localTrace', id] as const,
     report: (id: string) => ['tasks', 'report', id] as const,
+    jobs: (id: string) => ['tasks', 'jobs', id] as const,
   },
   evaluations: {
     all: ['evaluations'] as const,

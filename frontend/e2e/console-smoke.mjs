@@ -130,9 +130,39 @@ console.log('\n[3] Completed project views');
 const tasksResponse = await context.request.get(new URL('/api/tasks?limit=100&with_stats=true', UI).toString(), { headers: API_AUTH });
 assert(tasksResponse.ok(), `GET /api/tasks -> ${tasksResponse.status()}`);
 const tasksPayload = await tasksResponse.json();
-const completed = (tasksPayload.items || []).find((task) => task.status === 'completed');
+let completed = (tasksPayload.items || []).find((task) => task.status === 'completed');
 if (!completed) {
-  assert(false, 'No completed task available for read-only workflow checks');
+  // E2E isolation: never depend on pre-seeded history in the database. Prepare a
+  // dedicated completed task through the public API, then verify read-only views.
+  console.log('  no completed task found; preparing an isolated completed task via public API');
+  const targetUrl = process.env.TESTPILOT_E2E_TARGET_URL || 'http://127.0.0.1:8001';
+  const createRes = await context.request.post(new URL('/api/tasks', UI).toString(), {
+    headers: API_AUTH,
+    data: {
+      title: `E2E 隔离验收 ${Date.now()}`,
+      requirement_text: '用户只能查询自己的订单，已发货订单不能取消。',
+      target_key: 'mock_shop',
+      target_base_url: targetUrl,
+      auto_approve: true,
+    },
+  });
+  assert(createRes.status() === 201, `Isolated task created via API -> ${createRes.status()}`);
+  const created = await createRes.json();
+  const runRes = await context.request.post(new URL(`/api/tasks/${created.id}/run`, UI).toString(), { headers: API_AUTH });
+  assert(runRes.status() === 202, `Isolated task run accepted -> ${runRes.status()}`);
+  const deadline = Date.now() + 240_000;
+  let last = null;
+  while (Date.now() < deadline) {
+    const poll = await context.request.get(new URL(`/api/tasks/${created.id}`, UI).toString(), { headers: API_AUTH });
+    last = await poll.json();
+    if (last.status === 'completed' || last.status === 'failed' || last.status === 'cancelled') break;
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+  }
+  assert(last?.status === 'completed', `Isolated task completed (status=${last?.status}, error=${String(last?.error || '').slice(0, 160)})`);
+  completed = last?.status === 'completed' ? last : null;
+}
+if (!completed) {
+  assert(false, 'No completed task available after isolated preparation');
 } else {
   const taskId = completed.id;
   console.log(`  using task ${taskId.slice(0, 8)} · ${completed.title}`);

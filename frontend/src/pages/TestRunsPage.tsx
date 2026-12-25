@@ -56,7 +56,7 @@ export function TestRunsPage() {
   const tasks = tasksQuery.data?.items ?? [];
 
   const counts = useMemo(() => {
-    const map: Record<string, number> = { all: tasks.length, created: 0, running: 0, waiting_review: 0, completed: 0, failed: 0 };
+    const map: Record<string, number> = { all: tasks.length, created: 0, running: 0, waiting_review: 0, completed: 0, failed: 0, cancelled: 0 };
     for (const task of tasks) map[task.status] = (map[task.status] ?? 0) + 1;
     return map;
   }, [tasks]);
@@ -110,7 +110,7 @@ export function TestRunsPage() {
         <div style={{ padding: '10px 12px', borderBottom: '1px solid var(--border)' }}>
           <div className="toolbar">
             <SearchInput value={search} onChange={setSearch} placeholder="搜索标题 / 编号 / 目标 / 模型…" />
-            {(['all', 'created', 'running', 'waiting_review', 'completed', 'failed'] as const).map((status) => (
+            {(['all', 'created', 'running', 'waiting_review', 'completed', 'failed', 'cancelled'] as const).map((status) => (
               <button
                 key={status}
                 type="button"

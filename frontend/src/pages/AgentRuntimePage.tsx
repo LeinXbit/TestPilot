@@ -19,7 +19,6 @@ import { api } from '../api/endpoints';
 import { describeError } from '../api/client';
 import { queryKeys } from '../api/queryKeys';
 import type {
-  ConfigVersion,
   ModelConnectionResult,
   ModelProfile,
   ModelProfileInput,
@@ -40,7 +39,6 @@ import {
   Field,
   InlineNotice,
   LoadingState,
-  Modal,
   PageHeader,
   Panel,
   Select,
@@ -49,167 +47,20 @@ import {
   useToast,
 } from '../components/ui';
 
-const ROLE_LABELS: Record<string, string> = {
-  requirement: '需求分析 Agent',
-  knowledge: '知识检索 Agent',
-  test_design: '测试设计 Agent',
-  review: '评审 Agent',
-  defect: '缺陷分析 Agent',
-  default: '默认模型',
-};
-
-const REASONING_ROLES = ['requirement', 'knowledge', 'test_design', 'review', 'defect'];
-const RUNTIME_EXAMPLE = `{
-  "task_id": "…",
-  "role": "test_design",
-  "node": "test_design_agent",
-  "system_prompt": "…",
-  "context": { … },
-  "schema_name": "TestDesignOutput",
-  "json_schema": { … }
-}`;
-const PROTOCOL_NOTE = '实现 testpilot.agent.v1 的外部 Agent 需在 role=protocol_test 时输出 {"ok": true, "message": "pong"}，用于控制台协议握手测试。';
-
-function emptyModelForm(): ModelProfileInput {
-  return {
-    name: '',
-    type: 'openai',
-    label: '',
-    model: '',
-    base_url: 'https://api.siliconflow.cn/v1',
-    api_key: '',
-    temperature: 0.1,
-    timeout_s: 120,
-    num_ctx: 2048,
-    num_predict: 620,
-    keep_alive: '30m',
-  };
-}
-
-interface RuntimeFormState {
-  name: string;
-  kind: 'builtin' | 'command';
-  description: string;
-  enabled: boolean;
-  commandText: string;
-  timeout_s: number;
-  working_dir: string;
-  envText: string;
-  append_task_file: boolean;
-}
-
-function emptyRuntimeForm(): RuntimeFormState {
-  return {
-    name: '',
-    kind: 'command',
-    description: '',
-    enabled: true,
-    commandText: 'python\nmy_agent_wrapper.py',
-    timeout_s: 180,
-    working_dir: '',
-    envText: '',
-    append_task_file: true,
-  };
-}
-
-function runtimeToForm(profile: RuntimeProfile): RuntimeFormState {
-  return {
-    name: profile.name,
-    kind: profile.kind === 'builtin' ? 'builtin' : 'command',
-    description: profile.description ?? '',
-    enabled: profile.enabled !== false,
-    commandText: [...(profile.command ?? []), ...(profile.args ?? [])].join('\n'),
-    timeout_s: profile.timeout_s ?? 180,
-    working_dir: profile.working_dir ?? '',
-    envText: Object.keys(profile.env ?? {}).map((key) => `${key}=***`).join('\n'),
-    append_task_file: profile.append_task_file !== false,
-  };
-}
-
-function formToRuntimePayload(form: RuntimeFormState): RuntimeProfileInput {
-  const command = form.commandText
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean);
-  const env: Record<string, string> = {};
-  for (const line of form.envText.split('\n')) {
-    const text = line.trim();
-    if (!text) continue;
-    const idx = text.indexOf('=');
-    if (idx <= 0) throw new Error(`环境变量格式应为 KEY=VALUE：${text}`);
-    env[text.slice(0, idx).trim()] = text.slice(idx + 1);
-  }
-  return {
-    name: form.name.trim(),
-    kind: form.kind,
-    description: form.description.trim(),
-    enabled: form.enabled,
-    ...(form.kind === 'command'
-      ? {
-          command,
-          args: [],
-          timeout_s: Number(form.timeout_s) || 180,
-          env,
-          working_dir: form.working_dir.trim() || null,
-          append_task_file: form.append_task_file,
-        }
-      : {}),
-  };
-}
-
-function HistoryPanel({
-  title,
-  versions,
-  onRollback,
-  rolling,
-}: {
-  title: string;
-  versions: ConfigVersion[];
-  onRollback: (version: number) => void;
-  rolling: boolean;
-}) {
-  return (
-    <Panel title={title} subtitle="每次修改生成不可变版本；回滚会创建新版本并保留完整历史" flush>
-      {versions.length === 0 ? (
-        <div className="empty-inline">尚无持久化版本，当前使用环境变量或默认值。</div>
-      ) : (
-        <div className="table-wrap">
-          <table className="data-table compact">
-            <thead>
-              <tr>
-                <th>版本</th>
-                <th>说明</th>
-                <th>状态</th>
-                <th>时间</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {versions.map((version) => (
-                <tr key={`${version.namespace}-${version.version}`}>
-                  <td className="mono">v{version.version}</td>
-                  <td className="small">{version.summary || '—'}</td>
-                  <td>{version.active ? <Badge tone="success">当前生效</Badge> : <Badge tone="neutral">历史</Badge>}</td>
-                  <td className="small dim">{version.created_at ? fmtCompactTime(version.created_at) : '—'}</td>
-                  <td className="actions">
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      disabled={version.active || rolling}
-                      onClick={() => onRollback(version.version)}
-                    >
-                      回滚至此版本
-                    </Button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </Panel>
-  );
-}
+import {
+  HistoryPanel,
+  PROTOCOL_NOTE,
+  REASONING_ROLES,
+  ROLE_LABELS,
+  RUNTIME_EXAMPLE,
+  emptyModelForm,
+  emptyRuntimeForm,
+  formToRuntimePayload,
+  runtimeToForm,
+  type RuntimeFormState,
+} from '../components/runtime/runtimeHelpers';
+import { ModelProfileModal } from '../components/runtime/ModelProfileModal';
+import { RuntimeProfileModal } from '../components/runtime/RuntimeProfileModal';
 
 export function AgentRuntimePage() {
   useDocumentTitle('模型与 Agent 运行时');
@@ -962,190 +813,33 @@ export function AgentRuntimePage() {
         </div>
       )}
 
-      {/* Model profile modal */}
-      <Modal
+      <ModelProfileModal
         open={profileModalOpen}
-        onClose={saveProfileMutation.isPending ? () => undefined : () => setProfileModalOpen(false)}
-        title={editingProfileName ? `编辑模型 Provider · ${editingProfileName}` : '新增模型 Provider'}
-        subtitle="API-first：填写 OpenAI-compatible 服务地址与模型；Ollama 作为可选本地 Provider"
-        size="lg"
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setProfileModalOpen(false)} disabled={saveProfileMutation.isPending}>取消</Button>
-            <Button
-              variant="secondary"
-              icon={<Play size={13} />}
-              loading={testInlineMutation.isPending || testSavedMutation.isPending}
-              onClick={inlineTestProfile}
-            >
-              测试连接
-            </Button>
-            <Button variant="primary" icon={<Save size={13} />} loading={saveProfileMutation.isPending} onClick={() => saveProfileMutation.mutate()}>
-              保存 Provider
-            </Button>
-          </>
-        }
-      >
-        <div className="stack">
-          {profileError && <InlineNotice tone="danger" title="保存失败">{profileError}</InlineNotice>}
-          {profileTest && (
-            <InlineNotice tone={profileTest.ok ? 'success' : 'danger'} title={profileTest.ok ? '连接成功' : '连接失败'}>
-              {profileTest.detail}{profileTest.ok ? ` · 耗时 ${Math.round(profileTest.latency_ms)} ms` : ''}
-              {profileTest.available_models && profileTest.available_models.length > 0 && (
-                <div className="small dim" style={{ marginTop: 4 }}>
-                  可用模型示例：{profileTest.available_models.slice(0, 5).join('、')}
-                </div>
-              )}
-            </InlineNotice>
-          )}
-          <div className="field-grid">
-            <Field label="Provider 名称" required hint="小写字母、数字、下划线或连字符；编辑时不可改名">
-              <input
-                value={modelForm.name}
-                disabled={Boolean(editingProfileName)}
-                onChange={(event) => setModelForm((prev) => ({ ...prev, name: event.target.value.toLowerCase() }))}
-                placeholder="例如 siliconflow / deepseek / local"
-              />
-            </Field>
-            <Field label="接入类型" required>
-              <Select
-                value={modelForm.type}
-                onChange={(value) =>
-                  setModelForm((prev) => ({
-                    ...prev,
-                    type: value as ModelProfileInput['type'],
-                    base_url:
-                      value === 'ollama'
-                        ? 'http://127.0.0.1:11434'
-                        : value === 'openai' && prev.type !== 'openai'
-                          ? 'https://api.siliconflow.cn/v1'
-                          : prev.base_url,
-                  }))
-                }
-                options={[
-                  { value: 'openai', label: 'OpenAI-compatible API（推荐）' },
-                  { value: 'ollama', label: '本地 Ollama（可选）' },
-                ]}
-                ariaLabel="接入类型"
-              />
-            </Field>
-            <Field label="显示名称">
-              <input value={modelForm.label ?? ''} onChange={(event) => setModelForm((prev) => ({ ...prev, label: event.target.value }))} placeholder="例如 SiliconFlow DeepSeek" />
-            </Field>
-            <Field label="模型名称" required hint="使用服务商提供的完整模型 ID">
-              <input value={modelForm.model} onChange={(event) => setModelForm((prev) => ({ ...prev, model: event.target.value }))} placeholder="deepseek-ai/DeepSeek-V3" />
-            </Field>
-            <Field label="Base URL" required className="full" hint={modelForm.type === 'ollama' ? 'Ollama 服务地址，例如 http://127.0.0.1:11434' : 'OpenAI-compatible 地址，通常以 /v1 结尾'}>
-              <input value={modelForm.base_url} onChange={(event) => setModelForm((prev) => ({ ...prev, base_url: event.target.value }))} placeholder="https://api.siliconflow.cn/v1" />
-            </Field>
-            {modelForm.type !== 'ollama' && modelForm.type !== 'stub' && (
-              <Field label="API Key" className="full" hint={editingProfileName ? '留空表示保持原有密钥不变；密钥保存后不会再回显' : '密钥只写不读，保存后界面仅显示是否已配置'}>
-                <input
-                  type="password"
-                  autoComplete="new-password"
-                  value={modelForm.api_key ?? ''}
-                  onChange={(event) => setModelForm((prev) => ({ ...prev, api_key: event.target.value }))}
-                  placeholder={editingProfileName ? '留空保持不变' : '粘贴 API Key'}
-                />
-              </Field>
-            )}
-            <Field label="Temperature">
-              <input type="number" step="0.05" min="0" max="2" value={modelForm.temperature ?? 0.1} onChange={(event) => setModelForm((prev) => ({ ...prev, temperature: Number(event.target.value) }))} />
-            </Field>
-            <Field label="超时（秒）">
-              <input type="number" min="1" max="1800" value={modelForm.timeout_s ?? 120} onChange={(event) => setModelForm((prev) => ({ ...prev, timeout_s: Number(event.target.value) }))} />
-            </Field>
-            {modelForm.type === 'ollama' && (
-              <>
-                <Field label="上下文窗口 num_ctx">
-                  <input type="number" min="256" max="131072" value={modelForm.num_ctx ?? 2048} onChange={(event) => setModelForm((prev) => ({ ...prev, num_ctx: Number(event.target.value) }))} />
-                </Field>
-                <Field label="最大输出 num_predict">
-                  <input type="number" min="64" max="16384" value={modelForm.num_predict ?? 620} onChange={(event) => setModelForm((prev) => ({ ...prev, num_predict: Number(event.target.value) }))} />
-                </Field>
-              </>
-            )}
-          </div>
-        </div>
-      </Modal>
+        editingName={editingProfileName}
+        form={modelForm}
+        setForm={setModelForm}
+        error={profileError}
+        testResult={profileTest}
+        saving={saveProfileMutation.isPending}
+        testing={testInlineMutation.isPending || testSavedMutation.isPending}
+        onClose={() => setProfileModalOpen(false)}
+        onTest={inlineTestProfile}
+        onSave={() => saveProfileMutation.mutate()}
+      />
 
-      {/* Runtime profile modal */}
-      <Modal
+      <RuntimeProfileModal
         open={runtimeModalOpen}
-        onClose={saveRuntimeMutation.isPending ? () => undefined : () => setRuntimeModalOpen(false)}
-        title={editingRuntimeName ? `编辑 Runtime Profile · ${editingRuntimeName}` : '新增 Runtime Profile'}
-        subtitle="内置 LLM 或外部命令 Agent；外部 Agent 必须实现 testpilot.agent.v1 协议"
-        size="lg"
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setRuntimeModalOpen(false)} disabled={saveRuntimeMutation.isPending}>取消</Button>
-            <Button
-              variant="secondary"
-              icon={<Play size={13} />}
-              loading={testSavedRuntimeMutation.isPending}
-              onClick={inlineTestRuntime}
-              title={runtimeForm.kind === 'command' && !editingRuntimeName ? '保存后从 Profile 列表执行协议测试' : '测试已保存的 Runtime Profile'}
-            >
-              {runtimeForm.kind === 'command' && editingRuntimeName ? '测试已保存版本' : '协议测试'}
-            </Button>
-            <Button variant="primary" icon={<Save size={13} />} loading={saveRuntimeMutation.isPending} onClick={() => saveRuntimeMutation.mutate()}>
-              保存 Profile
-            </Button>
-          </>
-        }
-      >
-        <div className="stack">
-          {runtimeError && <InlineNotice tone="danger" title="无法保存">{runtimeError}</InlineNotice>}
-          {runtimeTest && (
-            <InlineNotice tone={runtimeTest.ok ? 'success' : 'danger'} title={runtimeTest.ok ? '协议测试通过' : '协议测试失败'}>
-              {runtimeTest.detail} · 耗时 {Math.round(runtimeTest.latency_ms)} ms
-            </InlineNotice>
-          )}
-          <div className="field-grid">
-            <Field label="Profile 名称" required hint="小写字母、数字、下划线或连字符；保存后在角色绑定中使用">
-              <input value={runtimeForm.name} disabled={Boolean(editingRuntimeName)} onChange={(event) => setRuntimeForm((prev) => ({ ...prev, name: event.target.value.toLowerCase() }))} placeholder="例如 claude-code / my-wrapper" />
-            </Field>
-            <Field label="Runtime 类型" required>
-              <Select
-                value={runtimeForm.kind}
-                disabled={runtimeForm.name === 'builtin'}
-                onChange={(value) => setRuntimeForm((prev) => ({ ...prev, kind: value === 'builtin' ? 'builtin' : 'command' }))}
-                options={[
-                  { value: 'builtin', label: '内置 LLM Runtime' },
-                  { value: 'command', label: '外部命令 Runtime（testpilot.agent.v1）' },
-                ]}
-                ariaLabel="Runtime 类型"
-              />
-            </Field>
-            <Field label="说明" className="full">
-              <input value={runtimeForm.description} onChange={(event) => setRuntimeForm((prev) => ({ ...prev, description: event.target.value }))} placeholder="这个 Runtime 负责哪些角色、接入的是什么 Agent" />
-            </Field>
-          </div>
-          {runtimeForm.kind === 'command' && (
-            <>
-              <Field label="启动命令（每行一个参数）" required hint="直接 argv 执行，不经过 shell；第一行是可执行文件，后续每行是一个参数">
-                <textarea rows={4} value={runtimeForm.commandText} onChange={(event) => setRuntimeForm((prev) => ({ ...prev, commandText: event.target.value }))} placeholder={'python\nmy_agent_wrapper.py'} />
-              </Field>
-              <div className="field-grid">
-                <Field label="超时（秒）">
-                  <input type="number" min="1" max="1800" value={runtimeForm.timeout_s} onChange={(event) => setRuntimeForm((prev) => ({ ...prev, timeout_s: Number(event.target.value) }))} />
-                </Field>
-                <Field label="工作目录（可选）" hint="留空使用后端项目根目录">
-                  <input value={runtimeForm.working_dir} onChange={(event) => setRuntimeForm((prev) => ({ ...prev, working_dir: event.target.value }))} placeholder="留空即可" />
-                </Field>
-              </div>
-              <Field label="环境变量（每行 KEY=VALUE）" hint="编辑已有 Profile 时，*** 表示沿用已保存的值；外部 MCP 调用无法读取或修改这些变量">
-                <textarea rows={3} value={runtimeForm.envText} onChange={(event) => setRuntimeForm((prev) => ({ ...prev, envText: event.target.value }))} placeholder="MY_AGENT_HOME=/opt/agent" />
-              </Field>
-              <label className="checkbox-row">
-                <input type="checkbox" checked={runtimeForm.append_task_file} onChange={(event) => setRuntimeForm((prev) => ({ ...prev, append_task_file: event.target.checked }))} />
-                <span>把 task 信封 JSON 文件路径作为最后一个参数追加（取消勾选则使用占位符 {'{task_file}'}）</span>
-              </label>
-            </>
-          )}
-          <div className="small dim">{PROTOCOL_NOTE}</div>
-        </div>
-      </Modal>
+        editingName={editingRuntimeName}
+        form={runtimeForm}
+        setForm={setRuntimeForm}
+        error={runtimeError}
+        testResult={runtimeTest}
+        saving={saveRuntimeMutation.isPending}
+        testing={testSavedRuntimeMutation.isPending}
+        onClose={() => setRuntimeModalOpen(false)}
+        onTest={inlineTestRuntime}
+        onSave={() => saveRuntimeMutation.mutate()}
+      />
 
       <ConfirmDialog
         open={Boolean(deleteProfileName)}
