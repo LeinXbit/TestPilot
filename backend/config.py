@@ -10,6 +10,24 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
+_OBSERVABILITY_MODE_ALIASES = {
+    "auto": "auto",
+    "langfuse": "langfuse",
+    "cloud": "langfuse",
+    "local": "local",
+    "file": "local",
+    "jsonl": "local",
+    "off": "off",
+    "none": "off",
+    "disabled": "off",
+    "noop": "off",
+}
+
+
+def normalize_observability_mode(value: str | None) -> str:
+    raw = str(value or "auto").strip().lower()
+    return _OBSERVABILITY_MODE_ALIASES.get(raw, "auto")
+
 
 def _abs_path(value: str | Path) -> Path:
     path = Path(value)
@@ -25,7 +43,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "TestPilot"
-    app_version: str = "0.5.0"
+    app_version: str = "0.6.0"
 
     # ollama = native local Ollama runtime (default); openai = OpenAI-compatible API;
     # stub / offline = deterministic test double used only by unit tests.
@@ -52,6 +70,11 @@ class Settings(BaseSettings):
     embedding_api_key: str = ""
     embedding_model: str = "BAAI/bge-m3"
 
+    # Observability modes (normalized): off | local | langfuse | auto.
+    # auto = Langfuse when keys are configured, otherwise local JSONL fallback;
+    # local = always write runs/{task_id}/trace.jsonl without any network dependency;
+    # langfuse = prefer Langfuse and gracefully degrade to local when keys are missing.
+    observability_mode: str = "auto"
     # Optional Langfuse observability (task -> Trace, LangGraph node -> Span, LLM call -> Generation).
     # Tracing is disabled automatically when public/secret keys are blank; the core workflow never depends on it.
     langfuse_enabled: bool = True
@@ -135,6 +158,10 @@ class Settings(BaseSettings):
         if self.embedding_provider == "local":
             return True
         return bool(self.embedding_api_key.strip())
+
+    @property
+    def normalized_observability_mode(self) -> str:
+        return normalize_observability_mode(self.observability_mode)
 
     @property
     def langfuse_configured(self) -> bool:

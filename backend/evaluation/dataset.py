@@ -1,0 +1,118 @@
+"""Versioned golden-dataset loading and integrity checks."""
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+DATASETS_DIR = Path(__file__).resolve().parent / "datasets"
+
+
+class DatasetError(ValueError):
+    """Raised when a golden dataset is missing, malformed or fails integrity checks."""
+
+
+def _root(dataset_dir: str | Path | None = None) -> Path:
+    return Path(dataset_dir) if dataset_dir else DATASETS_DIR
+
+
+def list_datasets(dataset_dir: str | Path | None = None) -> list[dict[str, Any]]:
+    """List golden dataset descriptors (id, version, name, scenarios, threshold keys)."""
+    root = _root(dataset_dir)
+    items: list[dict[str, Any]] = []
+    if not root.exists():
+        return items
+    for path in sorted(root.glob("*.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(data, dict) or "id" not in data or "scenarios" not in data:
+            continue
+        items.append(
+            {
+                "id": str(data.get("id")),
+                "version": str(data.get("version") or "0.0.0"),
+                "name": str(data.get("name") or data.get("id")),
+                "description": str(data.get("description") or ""),
+                "target_key": str(data.get("target_key") or "mock_shop"),
+                "scenarios": [str(s.get("id")) for s in data.get("scenarios") or [] if isinstance(s, dict)],
+                "expected_defects": {
+                    str(s.get("id")): len(s.get("expected_defects") or [])
+                    for s in data.get("scenarios") or []
+                    if isinstance(s, dict)
+                },
+                "requirement_sha256": str(data.get("requirement_sha256") or ""),
+            }
+        )
+    return items
+
+
+def load_dataset(dataset_id: str, dataset_dir: str | Path | None = None) -> dict[str, Any]:
+    """Load one dataset JSON by id and verify structural fields."""
+    root = _root(dataset_dir)
+    path = root / f"{dataset_id}.json"
+    if not path.exists():
+        # Allow passing a direct JSON path for external/experimental datasets.
+        candidate = Path(dataset_id)
+        if candidate.exists() and candidate.suffix == ".json":
+            path = candidate
+            root = candidate.parent
+        else:
+            raise DatasetError(f"dataset '{dataset_id}' not found under {root}")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise DatasetError(f"dataset '{dataset_id}' cannot be parsed: {exc}") from exc
+    if not isinstance(data, dict):
+        raise DatasetError("dataset root must be a JSON object")
+    for field in ("id", "version", "target_key", "requirement_file", "scenarios"):
+        if not data.get(field):
+            raise DatasetError(f"dataset missing required field '{field}'")
+    if not isinstance(data["scenarios"], list):
+        raise DatasetError("dataset 'scenarios' must be a list")
+    seen: set[str] = set()
+    for scenario in data["scenarios"]:
+        if not isinstance(scenario, dict) or not scenario.get("id"):
+            raise DatasetError("every scenario must be an object with an 'id'")
+        sid = str(scenario["id"])
+        if sid in seen:
+            raise DatasetError(f"duplicate scenario id '{sid}'")
+        seen.add(sid)
+        if "expected_defects" in scenario and not isinstance(scenario["expected_defects"], list):
+            raise DatasetError(f"scenario '{sid}' expected_defects must be a list")
+    data["_dataset_path"] = str(path)
+    data["_dataset_dir"] = str(root)
+    return data
+
+
+def load_requirement_text(dataset: dict[str, Any], *, verify_hash: bool = True) -> tuple[str, str]:
+    """Read the fixed requirement snapshot; returns (text, sha256).
+
+    Raises DatasetError on path traversal or hash mismatch so comparisons stay reproducible.
+    """
+    root = Path(dataset.get("_dataset_dir") or DATASETS_DIR).resolve()
+    rel = str(dataset.get("requirement_file") or "")
+    req_path = (root / rel).resolve()
+    try:
+        req_path.relative_to(root)
+    except ValueError as exc:
+        raise DatasetError("requirement_file must stay inside the dataset directory") from exc
+    if not req_path.exists():
+        raise DatasetError(f"requirement snapshot missing: {rel}")
+    raw = req_path.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    expected = str(dataset.get("requirement_sha256") or "")
+    if verify_hash and expected and digest != expected:
+        raise DatasetError(
+            f"requirement snapshot hash mismatch: expected {expected[:12]}..., got {digest[:12]}..."
+        )
+    return raw.decode("utf-8"), digest
+
+
+def get_scenario(dataset: dict[str, Any], scenario_id: str) -> dict[str, Any]:
+    for scenario in dataset.get("scenarios") or []:
+        if str(scenario.get("id")) == scenario_id:
+            return scenario
+    raise DatasetError(f"scenario '{scenario_id}' not found in dataset '{dataset.get('id')}'")

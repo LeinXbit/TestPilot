@@ -1,0 +1,474 @@
+"""Deterministic evaluation metrics for golden-dataset runs.
+
+All metrics are computed from persisted workflow artifacts (cases, executions, defects,
+design audit, task accounting) so results are auditable and never require the LLM.
+"""
+from __future__ import annotations
+
+import re
+from typing import Any
+from urllib.parse import urlsplit
+
+_HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
+_TARGET_BUG_CATEGORIES = {"target_bug", "product_defect"}
+
+_BETTER_HIGHER = {
+    "valid_case_rate",
+    "raw_acceptance_rate",
+    "requirement_coverage",
+    "defect_detection_rate",
+    "pass_rate",
+}
+_BETTER_LOWER = {
+    "dedup_rate",
+    "false_positives",
+    "other_defects_reported",
+    "tokens_in",
+    "tokens_out",
+    "tokens_total",
+    "estimated_cost",
+    "duration_ms",
+}
+INFO_METRICS = {
+    "cases_total",
+    "cases_executed",
+    "passed",
+    "failed",
+    "error",
+    "raw_cases",
+    "valid_cases",
+    "rejected_cases",
+    "deduplicated_cases",
+    "requirements_total",
+    "requirements_covered",
+    "expected_defects_total",
+    "detected_defects_total",
+    "target_bug_reported",
+    "total_defects_reported",
+}
+
+
+def normalize_path(raw: str | None) -> str:
+    """Normalize a request target to a slash-prefixed path without query/trailing slash."""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    if text.lower().startswith(("http://", "https://")):
+        text = urlsplit(text).path or "/"
+    else:
+        text = text.split("?", 1)[0].split("#", 1)[0]
+    if not text.startswith("/"):
+        text = "/" + text
+    if len(text) > 1:
+        text = text.rstrip("/") or "/"
+    return text
+
+
+def extract_request_method_path(evidence: dict[str, Any]) -> tuple[str, str]:
+    """Extract (METHOD, normalized path) from new or legacy defect evidence shapes."""
+    if not isinstance(evidence, dict):
+        return "", ""
+    method = str(evidence.get("request_method") or "").strip().upper()
+    path = normalize_path(evidence.get("request_url"))
+    if method and path:
+        return method, path
+
+    # Legacy/v0.4 evidence: request is a text block whose first line is "METHOD /path".
+    text = str(evidence.get("request") or "").strip()
+    if text:
+        first = text.splitlines()[0].strip()
+        parts = first.split()
+        if len(parts) >= 2 and parts[0].upper() in _HTTP_METHODS:
+            return parts[0].upper(), normalize_path(parts[1])
+        if parts and parts[0].upper() in _HTTP_METHODS:
+            return parts[0].upper(), ""
+
+    endpoint = str(evidence.get("endpoint") or "").strip()
+    if endpoint:
+        parts = endpoint.split()
+        if len(parts) >= 2 and parts[0].upper() in _HTTP_METHODS:
+            return (method or parts[0].upper()), (path or normalize_path(parts[1]))
+        if len(parts) == 1 and parts[0].upper() in _HTTP_METHODS:
+            return method or parts[0].upper(), path
+    return method, path
+
+
+def _status_value(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return int(value)
+    match = re.search(r"\b(\d{3})\b", str(value))
+    return int(match.group(1)) if match else None
+
+
+def extract_statuses(evidence: dict[str, Any]) -> tuple[int | None, int | None]:
+    """Return (expected_status, actual_status) from new or legacy evidence."""
+    if not isinstance(evidence, dict):
+        return None, None
+    expected = _status_value(evidence.get("expected_status"))
+    actual = _status_value(evidence.get("response_status"))
+    if expected is None:
+        for key in ("expected", "classification_basis"):
+            match = re.search(r"HTTP\s*(\d{3})", str(evidence.get(key) or ""))
+            if match:
+                expected = int(match.group(1))
+                break
+    if actual is None:
+        for key in ("response", "actual"):
+            match = re.search(r"HTTP\s*(\d{3})", str(evidence.get(key) or ""))
+            if match:
+                actual = int(match.group(1))
+                break
+    return expected, actual
+
+
+def is_target_bug(defect: dict[str, Any]) -> bool:
+    return str(defect.get("category") or "").strip().lower() in _TARGET_BUG_CATEGORIES
+
+
+def match_expected_defect(defect: dict[str, Any], expected: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+    """Check whether one reported defect matches one expected (seeded) defect."""
+    evidence = defect.get("evidence") or {}
+    method, path = extract_request_method_path(evidence)
+    expected_status, actual_status = extract_statuses(evidence)
+    reasons: list[str] = []
+
+    if not is_target_bug(defect):
+        reasons.append(f"category={defect.get('category')} is not target_bug")
+    want_category = str(expected.get("category") or "target_bug").lower()
+    if want_category == "target_bug" and not is_target_bug(defect):
+        reasons.append("category mismatch")
+    want_method = str(expected.get("method") or "").upper()
+    if want_method and method != want_method:
+        reasons.append(f"method {method or '∅'} != {want_method}")
+    pattern = str(expected.get("path_regex") or "")
+    if pattern and (not path or re.fullmatch(pattern, path) is None):
+        reasons.append(f"path {path or '∅'} does not match {pattern}")
+    want_expected_status = _status_value(expected.get("expected_status"))
+    if want_expected_status is not None and expected_status != want_expected_status:
+        reasons.append(f"expected_status {expected_status} != {want_expected_status}")
+    want_actual_status = _status_value(expected.get("actual_status"))
+    if want_actual_status is not None and actual_status != want_actual_status:
+        reasons.append(f"actual_status {actual_status} != {want_actual_status}")
+
+    return (not reasons), {
+        "defect_id": str(expected.get("id") or ""),
+        "method": method,
+        "path": path,
+        "expected_status": expected_status,
+        "actual_status": actual_status,
+        "reasons": reasons,
+    }
+
+
+def evaluate_defects(defects: list[dict[str, Any]], expected_defects: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compute defect detection, seeded-defect hits and false positives."""
+    hits: list[dict[str, Any]] = []
+    expected_matched_by_defect: dict[int, str] = {}
+    for expected in expected_defects:
+        matched_cases: list[str] = []
+        matched_titles: list[str] = []
+        matched_details: list[dict[str, Any]] = []
+        for idx, defect in enumerate(defects):
+            ok, detail = match_expected_defect(defect, expected)
+            if not ok:
+                continue
+            case_key = str(defect.get("case_key") or "")
+            if case_key and case_key not in matched_cases:
+                matched_cases.append(case_key)
+            title = str(defect.get("title") or "")
+            if title and title not in matched_titles:
+                matched_titles.append(title)
+            expected_matched_by_defect[idx] = str(expected.get("id") or "")
+            matched_details.append(detail)
+        hits.append(
+            {
+                "defect_id": str(expected.get("id") or ""),
+                "title": str(expected.get("title") or ""),
+                "detected": bool(matched_cases),
+                "matched_case_keys": matched_cases,
+                "matched_defect_titles": matched_titles,
+                "matches": matched_details,
+            }
+        )
+
+    target_bug_defects = [d for d in defects if is_target_bug(d)]
+    false_positive_defects: list[dict[str, Any]] = []
+    for idx, defect in enumerate(defects):
+        if idx in expected_matched_by_defect:
+            continue
+        if is_target_bug(defect):
+            evidence = defect.get("evidence") or {}
+            method, path = extract_request_method_path(evidence)
+            expected_status, actual_status = extract_statuses(evidence)
+            false_positive_defects.append(
+                {
+                    "case_key": str(defect.get("case_key") or ""),
+                    "title": str(defect.get("title") or ""),
+                    "method": method,
+                    "path": path,
+                    "expected_status": expected_status,
+                    "actual_status": actual_status,
+                    "category": defect.get("category"),
+                }
+            )
+
+    expected_total = len(expected_defects)
+    detected_total = sum(1 for hit in hits if hit["detected"])
+    return {
+        "expected_defects_total": expected_total,
+        "detected_defects_total": detected_total,
+        "defect_detection_rate": (detected_total / expected_total) if expected_total else 1.0,
+        "defect_hits": hits,
+        "target_bug_reported": len(target_bug_defects),
+        "false_positives": len(false_positive_defects),
+        "false_positive_defects": false_positive_defects,
+        "other_defects_reported": len(defects) - len(target_bug_defects),
+        "total_defects_reported": len(defects),
+    }
+
+
+def _ratio(numerator: int | float, denominator: int | float, default: float = 0.0) -> float:
+    if not denominator:
+        return default
+    return float(numerator) / float(denominator)
+
+
+def compute_scenario_metrics(
+    *,
+    cases: list[dict[str, Any]],
+    executions: list[dict[str, Any]],
+    defects: list[dict[str, Any]],
+    requirements: list[dict[str, Any]],
+    audit: dict[str, Any] | None,
+    expected_defects: list[dict[str, Any]],
+    token_in: int = 0,
+    token_out: int = 0,
+    duration_ms: float = 0.0,
+    input_cost_per_1k: float = 0.0,
+    output_cost_per_1k: float = 0.0,
+    currency: str = "USD",
+) -> dict[str, Any]:
+    """Compute the full metric bundle for one scenario."""
+    cases_total = len(cases)
+    executed = len(executions)
+    statuses = [str(e.get("status") or "").lower() for e in executions]
+    passed = sum(1 for s in statuses if s == "passed")
+    failed = sum(1 for s in statuses if s == "failed")
+    errors = sum(1 for s in statuses if s == "error")
+
+    if audit and isinstance(audit, dict):
+        raw_cases = int(audit.get("raw_count") or 0)
+        valid_cases = int(audit.get("valid_count") or 0)
+        rejected_cases = int(audit.get("rejected_count") or 0)
+        deduplicated_cases = int(audit.get("deduplicated_count") or 0)
+        if raw_cases <= 0:
+            raw_cases = max(cases_total, valid_cases + rejected_cases + deduplicated_cases)
+    else:
+        raw_cases = cases_total
+        valid_cases = cases_total
+        rejected_cases = 0
+        deduplicated_cases = 0
+    # Validation quality: accepted vs hard-rejected submissions (semantic duplicates are
+    # reported separately as dedup_rate so duplicate suppression never masks schema bugs).
+    submitted = valid_cases + rejected_cases
+    valid_case_rate = _ratio(valid_cases, submitted, default=_ratio(valid_cases, raw_cases, default=0.0))
+    raw_acceptance_rate = _ratio(valid_cases, raw_cases, default=0.0)
+    dedup_rate = _ratio(deduplicated_cases, raw_cases, default=0.0)
+
+    req_keys = {str(r.get("req_key") or r.get("id") or "") for r in requirements}
+    req_keys.discard("")
+    covered: set[str] = set()
+    for case in cases:
+        for rid in case.get("requirement_ids") or []:
+            if str(rid) in req_keys:
+                covered.add(str(rid))
+    requirements_total = len(req_keys)
+    requirement_coverage = _ratio(len(covered), requirements_total, default=0.0)
+
+    defect_metrics = evaluate_defects(defects, expected_defects)
+    tokens_total = int(token_in or 0) + int(token_out or 0)
+    estimated_cost = (
+        (int(token_in or 0) / 1000.0) * float(input_cost_per_1k or 0.0)
+        + (int(token_out or 0) / 1000.0) * float(output_cost_per_1k or 0.0)
+    )
+
+    metrics: dict[str, Any] = {
+        "cases_total": cases_total,
+        "cases_executed": executed,
+        "passed": passed,
+        "failed": failed,
+        "error": errors,
+        "pass_rate": round(_ratio(passed, executed, default=0.0), 4),
+        "raw_cases": raw_cases,
+        "valid_cases": valid_cases,
+        "rejected_cases": rejected_cases,
+        "deduplicated_cases": deduplicated_cases,
+        "valid_case_rate": round(valid_case_rate, 4),
+        "raw_acceptance_rate": round(raw_acceptance_rate, 4),
+        "dedup_rate": round(dedup_rate, 4),
+        "requirements_total": requirements_total,
+        "requirements_covered": len(covered),
+        "covered_requirement_ids": sorted(covered),
+        "requirement_coverage": round(requirement_coverage, 4),
+        "expected_defects_total": defect_metrics["expected_defects_total"],
+        "detected_defects_total": defect_metrics["detected_defects_total"],
+        "defect_detection_rate": round(defect_metrics["defect_detection_rate"], 4),
+        "defect_hits": defect_metrics["defect_hits"],
+        "false_positives": defect_metrics["false_positives"],
+        "false_positive_defects": defect_metrics["false_positive_defects"],
+        "target_bug_reported": defect_metrics["target_bug_reported"],
+        "other_defects_reported": defect_metrics["other_defects_reported"],
+        "total_defects_reported": defect_metrics["total_defects_reported"],
+        "tokens_in": int(token_in or 0),
+        "tokens_out": int(token_out or 0),
+        "tokens_total": tokens_total,
+        "estimated_cost": round(estimated_cost, 6),
+        "currency": currency.upper(),
+        "duration_ms": round(float(duration_ms or 0.0), 1),
+    }
+    return metrics
+
+
+def aggregate_metrics(scenario_metrics: list[dict[str, Any]]) -> dict[str, Any]:
+    """Aggregate counts (not averages of ratios), then re-derive every rate."""
+    totals = {
+        "cases_total": 0,
+        "cases_executed": 0,
+        "passed": 0,
+        "failed": 0,
+        "error": 0,
+        "raw_cases": 0,
+        "valid_cases": 0,
+        "rejected_cases": 0,
+        "deduplicated_cases": 0,
+        "requirements_total": 0,
+        "requirements_covered": 0,
+        "expected_defects_total": 0,
+        "detected_defects_total": 0,
+        "false_positives": 0,
+        "target_bug_reported": 0,
+        "other_defects_reported": 0,
+        "total_defects_reported": 0,
+        "tokens_in": 0,
+        "tokens_out": 0,
+        "tokens_total": 0,
+        "duration_ms": 0.0,
+        "estimated_cost": 0.0,
+    }
+    currencies: set[str] = set()
+    for m in scenario_metrics:
+        for key in totals:
+            if key in {"duration_ms", "estimated_cost"}:
+                totals[key] += float(m.get(key) or 0.0)
+            else:
+                totals[key] += int(m.get(key) or 0)
+        currencies.add(str(m.get("currency") or "USD"))
+    currency = sorted(currencies)[0] if currencies else "USD"
+    return {
+        "cases_total": totals["cases_total"],
+        "cases_executed": totals["cases_executed"],
+        "passed": totals["passed"],
+        "failed": totals["failed"],
+        "error": totals["error"],
+        "pass_rate": round(_ratio(totals["passed"], totals["cases_executed"], 0.0), 4),
+        "raw_cases": totals["raw_cases"],
+        "valid_cases": totals["valid_cases"],
+        "rejected_cases": totals["rejected_cases"],
+        "deduplicated_cases": totals["deduplicated_cases"],
+        "valid_case_rate": round(
+            _ratio(totals["valid_cases"], totals["valid_cases"] + totals["rejected_cases"], 0.0), 4
+        ),
+        "raw_acceptance_rate": round(_ratio(totals["valid_cases"], totals["raw_cases"], 0.0), 4),
+        "dedup_rate": round(_ratio(totals["deduplicated_cases"], totals["raw_cases"], 0.0), 4),
+        "requirements_total": totals["requirements_total"],
+        "requirements_covered": totals["requirements_covered"],
+        "requirement_coverage": round(_ratio(totals["requirements_covered"], totals["requirements_total"], 0.0), 4),
+        "expected_defects_total": totals["expected_defects_total"],
+        "detected_defects_total": totals["detected_defects_total"],
+        "defect_detection_rate": round(
+            _ratio(totals["detected_defects_total"], totals["expected_defects_total"], 1.0), 4
+        ),
+        "false_positives": totals["false_positives"],
+        "target_bug_reported": totals["target_bug_reported"],
+        "other_defects_reported": totals["other_defects_reported"],
+        "total_defects_reported": totals["total_defects_reported"],
+        "tokens_in": totals["tokens_in"],
+        "tokens_out": totals["tokens_out"],
+        "tokens_total": totals["tokens_total"],
+        "estimated_cost": round(totals["estimated_cost"], 6),
+        "currency": currency,
+        "duration_ms": round(totals["duration_ms"], 1),
+    }
+
+
+_THRESHOLD_SPECS: dict[str, tuple[str, str]] = {
+    # threshold key -> (metric name, comparator)
+    "min_valid_case_rate": ("valid_case_rate", ">="),
+    "min_requirement_coverage": ("requirement_coverage", ">="),
+    "min_defect_detection_rate": ("defect_detection_rate", ">="),
+    "min_pass_rate": ("pass_rate", ">="),
+    "max_false_positives": ("false_positives", "<="),
+    "max_other_defects": ("other_defects_reported", "<="),
+    "max_rejected_cases": ("rejected_cases", "<="),
+    "max_dedup_rate": ("dedup_rate", "<="),
+}
+
+
+def evaluate_thresholds(metrics: dict[str, Any], thresholds: dict[str, Any], *, scope: str) -> list[dict[str, Any]]:
+    """Turn dataset thresholds into auditable, ordered checks."""
+    checks: list[dict[str, Any]] = []
+    for key, threshold in thresholds.items():
+        if key not in _THRESHOLD_SPECS:
+            continue
+        metric_name, comparator = _THRESHOLD_SPECS[key]
+        actual = metrics.get(metric_name)
+        if actual is None:
+            passed = False
+        elif comparator == ">=":
+            passed = float(actual) >= float(threshold)
+        else:
+            passed = float(actual) <= float(threshold)
+        checks.append(
+            {
+                "scope": scope,
+                "threshold": key,
+                "metric": metric_name,
+                "comparator": comparator,
+                "value": threshold,
+                "actual": actual,
+                "passed": bool(passed),
+            }
+        )
+    return checks
+
+
+def compare_metrics(old_metrics: dict[str, Any], new_metrics: dict[str, Any]) -> dict[str, Any]:
+    """Compare two metric bundles without assuming equal test-case counts."""
+    delta: dict[str, Any] = {}
+    improved: list[dict[str, Any]] = []
+    regressions: list[dict[str, Any]] = []
+    for key in sorted(set(old_metrics) & set(new_metrics)):
+        old_v = old_metrics.get(key)
+        new_v = new_metrics.get(key)
+        if isinstance(old_v, bool) or isinstance(new_v, bool):
+            continue
+        if not isinstance(old_v, (int, float)) or not isinstance(new_v, (int, float)):
+            continue
+        change = round(new_v - old_v, 6)
+        direction = "neutral"
+        if key in _BETTER_HIGHER and change != 0:
+            direction = "higher_is_better"
+        elif key in _BETTER_LOWER and change != 0:
+            direction = "lower_is_better"
+        entry = {"old": old_v, "new": new_v, "delta": change, "direction": direction}
+        delta[key] = entry
+        if key in INFO_METRICS or direction == "neutral":
+            continue
+        better = (direction == "higher_is_better" and change > 0) or (
+            direction == "lower_is_better" and change < 0
+        )
+        target = improved if better else regressions
+        target.append({"metric": key, "old": old_v, "new": new_v, "delta": change})
+    return {"metrics": delta, "improved": improved, "regressions": regressions}

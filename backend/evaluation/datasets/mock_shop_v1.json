@@ -1,0 +1,58 @@
+{
+  "id": "mock_shop_v1",
+  "version": "1.0.0",
+  "name": "Mock Shop Golden Dataset",
+  "description": "Versioned golden dataset for the Mock Shop target: fixed requirement snapshot, two seeded defects, and reproducible acceptance thresholds.",
+  "target_key": "mock_shop",
+  "requirement_file": "mock_shop_v1/requirement.md",
+  "requirement_sha256": "1b82dce1c39206f8d29147507308a2674e926398b3854e8c9e1b6f04597a55d1",
+  "expected_requirements": ["REQ-001", "REQ-002", "REQ-003", "REQ-004"],
+  "thresholds": {
+    "min_valid_case_rate": 0.8,
+    "min_requirement_coverage": 0.9,
+    "min_defect_detection_rate": 1.0,
+    "max_false_positives": 0,
+    "max_dedup_rate": 0.5
+  },
+  "scenarios": [
+    {
+      "id": "normal",
+      "name": "Normal mode (no seeded defects)",
+      "description": "Mock Shop with MOCK_BUG_MODE=0: every valid test case should pass and no target_bug may be reported.",
+      "base_url": "http://127.0.0.1:8001",
+      "bug_mode": false,
+      "expected_defects": [],
+      "thresholds": {
+        "min_pass_rate": 1.0
+      }
+    },
+    {
+      "id": "bug",
+      "name": "Bug mode (two seeded defects)",
+      "description": "Mock Shop with MOCK_BUG_MODE=1: BUG-01 (broken object authorization on order detail) and BUG-02 (SHIPPED order can be cancelled) must both be detected.",
+      "base_url": "http://127.0.0.1:8002",
+      "bug_mode": true,
+      "expected_defects": [
+        {
+          "id": "BUG-01",
+          "title": "Missing ownership check on order detail (403 expected, 200 actual)",
+          "category": "target_bug",
+          "method": "GET",
+          "path_regex": "^/api/orders/[^/]+$",
+          "expected_status": 403,
+          "actual_status": 200
+        },
+        {
+          "id": "BUG-02",
+          "title": "SHIPPED order can be cancelled instead of returning 409",
+          "category": "target_bug",
+          "method": "POST",
+          "path_regex": "^/api/orders/[^/]+/cancel$",
+          "expected_status": 409,
+          "actual_status": 200
+        }
+      ],
+      "thresholds": {}
+    }
+  ]
+}
