@@ -12,7 +12,7 @@ from sqlalchemy import delete, select
 from backend.agents.defect_analysis import analyze_defect, deterministic_defect, merge_preliminary
 from backend.agents.failure_classifier import classify_failure, normalize_category
 from backend.agents.knowledge import grade_evidence, heuristic_grade, heuristic_queries, plan_retrieval
-from backend.agents.llm import LLMClient
+from backend.agent_runtime import get_agent_client
 from backend.agents.requirement import analyze_requirements
 from backend.agents.review import deterministic_review, review_cases
 from backend.agents.supervisor import SupervisorAgent
@@ -240,7 +240,7 @@ def api_discovery_node(state: TestState) -> dict[str, Any]:
 def requirement_agent_node(state: TestState) -> dict[str, Any]:
     settings = get_settings()
     task_id = state["task_id"]
-    llm = LLMClient(settings, task_id=task_id, node="requirement", model_override=state.get("model_override"))
+    llm = get_agent_client("requirement", settings, task_id=task_id, model_override=state.get("model_override"))
     result = analyze_requirements(llm, state["requirement_text"])
     analysis: RequirementAnalysis = result.data
     if not analysis.requirements:
@@ -272,7 +272,7 @@ def knowledge_agent_node(state: TestState) -> dict[str, Any]:
     target_key = state.get("target_key") or "mock_shop"
     analysis = RequirementAnalysis.model_validate(state["requirement_analysis"])
     requirements = _requirements_list(analysis.model_dump())
-    llm = LLMClient(settings, task_id=task_id, node="knowledge", model_override=state.get("model_override"))
+    llm = get_agent_client("knowledge", settings, task_id=task_id, model_override=state.get("model_override"))
     max_rounds = max(1, settings.knowledge_max_rounds)
 
     try:
@@ -400,7 +400,7 @@ def test_design_agent_node(state: TestState) -> dict[str, Any]:
             for req in analysis.requirements
             if req.id in set(subset)
         ]
-    llm = LLMClient(settings, task_id=task_id, node="test_design", model_override=state.get("model_override"))
+    llm = get_agent_client("test_design", settings, task_id=task_id, model_override=state.get("model_override"))
     outcome: DesignOutcome = design_test_cases(
         llm,
         analysis.model_dump(),
@@ -558,7 +558,7 @@ def review_agent_node(state: TestState) -> dict[str, Any]:
     required_min_cases = _required_min_cases(analysis, settings)
     coverage = _coverage(analysis, cases, required_min_cases)
     deterministic = deterministic_review(requirements, coverage, required_min_cases, validation_report)
-    llm = LLMClient(settings, task_id=task_id, node="review", model_override=state.get("model_override"))
+    llm = get_agent_client("review", settings, task_id=task_id, model_override=state.get("model_override"))
     llm_review: ReviewResult | None = None
     try:
         result = review_cases(
@@ -825,7 +825,7 @@ def defect_analysis_node(state: TestState) -> dict[str, Any]:
 
         # 2) Defect Analysis Agent explains the failure; deterministic category/evidence stays authoritative.
         try:
-            llm = LLMClient(settings, task_id=task_id, node="defect", model_override=state.get("model_override"))
+            llm = get_agent_client("defect", settings, task_id=task_id, model_override=state.get("model_override"))
             result = analyze_defect(llm, case, execution, requirements, chunks, preliminary=preliminary, endpoint=endpoint)
             defect = merge_preliminary(result.data.model_copy(update={"case_key": case_key}), preliminary)
         except Exception as exc:  # noqa: BLE001
