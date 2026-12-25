@@ -1,5 +1,6 @@
 """Stage 2.5 observability tests: normalized modes, local JSONL backend and graceful degradation."""
 from __future__ import annotations
+from tests.support import ADMIN_HEADERS
 
 import json
 from pathlib import Path
@@ -265,7 +266,7 @@ def test_workflow_api_exposes_local_trace_and_health_when_degraded(isolated_env,
 
     from backend.main import app
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_HEADERS) as client:
         health = client.get("/health").json()
         assert health["observability_mode"] == "auto"
         assert health["observability_effective_mode"] == "local"

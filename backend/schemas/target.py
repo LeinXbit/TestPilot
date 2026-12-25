@@ -40,7 +40,8 @@ class TargetCreate(BaseModel):
     environment: Literal["development", "testing", "staging", "production"] = "testing"
     timeout_s: float = Field(default=15.0, ge=1.0, le=120.0)
     allow_write: bool = False
-    authorized: bool = True
+    # Explicit opt-in only: saving a target must not authorize automated tests implicitly.
+    authorized: bool = False
 
 
 class TargetUpdate(BaseModel):

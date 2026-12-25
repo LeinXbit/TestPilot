@@ -14,6 +14,7 @@ from backend.config import Settings, get_settings
 from backend.database.models import TestTarget
 from backend.database.session import session_scope
 from backend.schemas.target import TargetCreate, TargetUpdate
+from backend.security.redaction import is_sensitive_key, mask_mapping, merge_masked_mapping
 from backend.targets.configurable import ConfigurableHttpAdapter, build_configured_adapter, load_openapi_document, parse_openapi_endpoints
 
 SECRET_KEYS = {"token", "api_key", "password"}
@@ -24,7 +25,15 @@ def _iso(value: datetime | None) -> str | None:
 
 
 def _mask_auth(config: dict[str, Any]) -> dict[str, Any]:
-    return {k: ("***" if k in SECRET_KEYS and v else v) for k, v in (config or {}).items()}
+    return mask_mapping(config)
+
+
+def _has_credentials(auth_config: dict[str, Any]) -> bool:
+    return any(bool(v) and (is_sensitive_key(k) or k in SECRET_KEYS) for k, v in (auth_config or {}).items())
+
+
+def _merge_auth_config(incoming: dict[str, Any], existing: dict[str, Any]) -> dict[str, Any]:
+    return merge_masked_mapping(incoming, existing)
 
 
 def serialize_target(row: TestTarget) -> dict[str, Any]:
@@ -39,8 +48,8 @@ def serialize_target(row: TestTarget) -> dict[str, Any]:
         "spec_url": row.spec_url,
         "auth_type": row.auth_type,
         "auth_config": _mask_auth(auth_config),
-        "has_credentials": any(bool(auth_config.get(k)) for k in SECRET_KEYS),
-        "headers": dict(row.headers_json or {}),
+        "has_credentials": _has_credentials(auth_config),
+        "headers": mask_mapping(dict(row.headers_json or {})),
         "endpoints": list(row.endpoints_json or []),
         "endpoint_count": len(row.endpoints_json or []),
         "description": row.description,
@@ -62,15 +71,6 @@ def _validate_base_url(base_url: str, settings: Settings) -> str:
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise ValueError("base_url 必须是合法的 http/https 地址")
     return value
-
-
-def _merge_auth_config(incoming: dict[str, Any], existing: dict[str, Any]) -> dict[str, Any]:
-    merged = dict(existing or {})
-    for key, value in (incoming or {}).items():
-        if key in SECRET_KEYS and value == "***":
-            continue
-        merged[key] = value
-    return merged
 
 
 def create_target(payload: TargetCreate, settings: Settings | None = None) -> dict[str, Any]:
@@ -129,7 +129,9 @@ def get_target(target_id: str, settings: Settings | None = None, *, raw: bool = 
             return None
         if raw:
             data = serialize_target(row)
+            # Unmasked values for adapter resolution only; never returned by HTTP handlers.
             data["auth_config"] = dict(row.auth_config_json or {})
+            data["headers"] = dict(row.headers_json or {})
             return data
         return serialize_target(row)
 
@@ -154,7 +156,7 @@ def update_target(target_id: str, payload: TargetUpdate, settings: Settings | No
         if "auth_config" in data and data["auth_config"] is not None:
             row.auth_config_json = _merge_auth_config(dict(data["auth_config"]), dict(row.auth_config_json or {}))
         if "headers" in data and data["headers"] is not None:
-            row.headers_json = dict(data["headers"])
+            row.headers_json = merge_masked_mapping(dict(data["headers"]), dict(row.headers_json or {}))
         if "description" in data and data["description"] is not None:
             row.description = str(data["description"])
         if "environment" in data and data["environment"]:

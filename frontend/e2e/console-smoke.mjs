@@ -41,9 +41,19 @@ async function shot(page, name) {
   await page.screenshot({ path: path.join(ARTIFACTS, `${name}.png`), fullPage: false });
 }
 
+const ROOT = new URL('/', UI).toString();
 const browser = await chromium.launch({ channel: 'chrome', headless: !HEADED });
 const context = await browser.newContext({ viewport: { width: 1600, height: 1000 }, locale: 'zh-CN' });
 const page = await context.newPage();
+
+async function resolveAuthHeaders() {
+  const manual = process.env.TESTPILOT_ADMIN_TOKEN;
+  if (manual) return { Authorization: `Bearer ${manual}` };
+  const session = await context.request.get(`${ROOT}api/auth/session`);
+  const data = await session.json().catch(() => ({}));
+  return typeof data.token === 'string' && data.token ? { Authorization: `Bearer ${data.token}` } : {};
+}
+const API_AUTH = await resolveAuthHeaders();
 
 page.on('pageerror', (error) => consoleErrors.push(`pageerror: ${error.message}`));
 page.on('console', (message) => {
@@ -117,7 +127,7 @@ assert(/ORDER_ALREADY_CANCELLED|order_business_rules/.test(hitsText), 'Retrieval
 // 3. Real completed task views (read-only)
 // ---------------------------------------------------------------------------
 console.log('\n[3] Completed project views');
-const tasksResponse = await context.request.get(new URL('/api/tasks?limit=100&with_stats=true', UI).toString());
+const tasksResponse = await context.request.get(new URL('/api/tasks?limit=100&with_stats=true', UI).toString(), { headers: API_AUTH });
 assert(tasksResponse.ok(), `GET /api/tasks -> ${tasksResponse.status()}`);
 const tasksPayload = await tasksResponse.json();
 const completed = (tasksPayload.items || []).find((task) => task.status === 'completed');

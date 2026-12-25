@@ -1,4 +1,5 @@
 from __future__ import annotations
+from tests.support import ADMIN_HEADERS
 
 import json
 import shutil
@@ -55,7 +56,7 @@ def test_control_plane_models_and_runtime(isolated_env, monkeypatch):
 
     from backend.main import app
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_HEADERS) as client:
         created = client.post(
             "/api/system/models/profiles",
             json={
@@ -199,7 +200,7 @@ def test_deterministic_protocol_handshake_and_builtin_probe(isolated_env, monkey
 
     from backend.main import app
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_HEADERS) as client:
         builtin = client.post("/api/system/runtimes/profiles/builtin/test")
         assert builtin.status_code == 200
         assert builtin.json()["kind"] == "builtin"
@@ -266,7 +267,7 @@ def test_knowledge_settings_targets_and_mcp(isolated_env, monkeypatch, tmp_path)
     _prepare_knowledge(monkeypatch, tmp_path)
     from backend.main import app
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_HEADERS) as client:
         initial = client.get("/api/knowledge").json()
         assert initial["stats"]["documents"] > 0
 

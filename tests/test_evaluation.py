@@ -1,5 +1,6 @@
 """Stage 3 tests: golden dataset, deterministic metrics, comparison, CLI and offline E2E."""
 from __future__ import annotations
+from tests.support import ADMIN_HEADERS
 
 import copy
 import json
@@ -457,7 +458,7 @@ def test_golden_dataset_offline_e2e_scores_real_workflow_artifacts(isolated_env,
     from fastapi.testclient import TestClient
     from backend.main import app
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_HEADERS) as client:
         datasets_resp = client.get("/api/evaluations/datasets")
         assert datasets_resp.status_code == 200
         assert any(d["id"] == "mock_shop_v1" for d in datasets_resp.json()["items"])

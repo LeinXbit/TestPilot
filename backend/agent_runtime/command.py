@@ -14,16 +14,26 @@ that implements ``testpilot.agent.v1``:
    stdout.  TestPilot validates it with Pydantic at the boundary and may perform
    bounded repair retries via ``context.previous_error``.
 
-Configuration is local-only (environment ``AGENT_RUNTIMES_JSON``).  External
-MCP callers cannot provide commands, paths or environment variables.
+Security boundary:
+- Configuration is local-only (control plane requires admin auth).  External MCP
+  callers cannot provide commands, paths or environment variables.
+- The child process does NOT inherit the full server environment.  It only gets a
+  small OS allowlist (PATH, HOME, TEMP, ...), explicit ``env_from`` names that
+  are non-sensitive, and literal ``env`` values from the local profile.
+- Output is byte-capped, timeouts terminate the whole process tree, and the task
+  envelope lives in a private temporary directory cleaned up after each call.
 """
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
 import shlex
+import signal
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any, Literal
@@ -39,6 +49,38 @@ from backend.agent_runtime.base import (
     RuntimeConfigurationError,
 )
 from backend.agents.llm import _extract_json
+from backend.security.redaction import is_sensitive_key
+
+_SAFE_ENV_KEYS = (
+    "PATH",
+    "PATHEXT",
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "WINDIR",
+    "COMSPEC",
+    "HOME",
+    "USERPROFILE",
+    "LOGNAME",
+    "USER",
+    "USERNAME",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TERM",
+    "NO_COLOR",
+    "PYTHONIOENCODING",
+    "PYTHONUTF8",
+)
+
+_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 class CommandRuntimeConfig(BaseModel):
@@ -49,6 +91,10 @@ class CommandRuntimeConfig(BaseModel):
     args: list[str] = Field(default_factory=list)
     timeout_s: float = Field(default=180.0, ge=1.0, le=1800.0)
     env: dict[str, str] = Field(default_factory=dict)
+    # Explicit non-sensitive parent environment variables to pass through.
+    # Sensitive names are rejected on purpose; put their values in ``env`` (encrypted at rest).
+    env_from: list[str] = Field(default_factory=list)
+    max_output_bytes: int = Field(default=1_000_000, ge=4096, le=20_000_000)
     working_dir: str | None = None
     append_task_file: bool = True
 
@@ -61,6 +107,98 @@ class CommandRuntimeConfig(BaseModel):
                 raise ValueError("command 不能为空")
             return parts
         return list(value)
+
+    @field_validator("env")
+    @classmethod
+    def _env_names(cls, value: dict[str, str]) -> dict[str, str]:
+        clean: dict[str, str] = {}
+        for key, raw in (value or {}).items():
+            name = str(key)
+            if not _ENV_NAME_RE.match(name):
+                raise ValueError(f"环境变量名不合法：{name}")
+            clean[name] = str(raw)
+        return clean
+
+    @field_validator("env_from")
+    @classmethod
+    def _env_from_names(cls, value: list[str]) -> list[str]:
+        clean: list[str] = []
+        for raw in value or []:
+            name = str(raw).strip()
+            if not _ENV_NAME_RE.match(name):
+                raise ValueError(f"env_from 变量名不合法：{raw}")
+            if name.startswith("TESTPILOT_") or is_sensitive_key(name):
+                raise ValueError(
+                    f"env_from 不允许继承敏感变量 {name}；如确需传递请使用 profile 的 env 字段（加密存储）"
+                )
+            if name not in clean:
+                clean.append(name)
+        return clean
+
+
+def _isolated_environment(config: CommandRuntimeConfig) -> dict[str, str]:
+    env: dict[str, str] = {}
+    for key in _SAFE_ENV_KEYS:
+        value = os.environ.get(key)
+        if value is not None:
+            env[key] = value
+    for name in config.env_from:
+        value = os.environ.get(name)
+        if value is not None:
+            env[name] = value
+    env.update({str(k): str(v) for k, v in config.env.items()})
+    return env
+
+
+def _terminate_process_tree(proc: subprocess.Popen[bytes]) -> None:
+    """Best-effort kill of the child and any descendants."""
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True,
+                timeout=5,
+                check=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except Exception:  # noqa: BLE001
+            pass
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        proc.kill()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        proc.wait(timeout=3)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _posix_resource_limits(timeout_s: float):
+    """Optional POSIX hard limits applied in the child (CPU + max file size)."""
+    if os.name == "nt":
+        return None
+    try:
+        import resource  # type: ignore
+    except Exception:  # noqa: BLE001
+        return None
+
+    cpu_seconds = max(2, int(math.ceil(timeout_s)) + 2)
+
+    def _apply() -> None:
+        resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds + 1))
+        try:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (64 * 1024 * 1024, 64 * 1024 * 1024))
+        except (ValueError, OSError):
+            pass
+
+    return _apply
 
 
 class CommandRuntime:
@@ -84,6 +222,9 @@ class CommandRuntime:
             "append_task_file": self.config.append_task_file,
             "working_dir_configured": bool(self.config.working_dir),
             "env_keys": sorted(self.config.env.keys()),
+            "env_from": list(self.config.env_from),
+            "max_output_bytes": self.config.max_output_bytes,
+            "isolated_environment": True,
             "contract": AGENT_TASK_PROTOCOL,
         }
 
@@ -106,18 +247,102 @@ class CommandRuntime:
             resolved.append(str(task_file))
         return resolved
 
+    def _run_bounded(self, argv: list[str], cwd: str | None, env: dict[str, str]) -> tuple[int, bytes, bytes]:
+        """Run without a shell, capping output bytes and terminating the process tree on timeout."""
+        max_bytes = int(self.config.max_output_bytes)
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        popen_kwargs: dict[str, Any] = {
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "cwd": cwd,
+            "env": env,
+            "shell": False,
+        }
+        if os.name == "nt":
+            popen_kwargs["creationflags"] = creationflags
+        else:
+            popen_kwargs["start_new_session"] = True
+            preexec = _posix_resource_limits(self.config.timeout_s)
+            if preexec is not None:
+                popen_kwargs["preexec_fn"] = preexec
+        proc = subprocess.Popen(argv, **popen_kwargs)
+        buffers: dict[str, bytearray] = {"stdout": bytearray(), "stderr": bytearray()}
+        totals: dict[str, int] = {"stdout": 0, "stderr": 0}
+        exceeded = threading.Event()
+
+        def reader(name: str, pipe: Any) -> None:
+            try:
+                while True:
+                    chunk = pipe.read1(8192) if hasattr(pipe, "read1") else pipe.read(8192)
+                    if not chunk:
+                        break
+                    totals[name] += len(chunk)
+                    if totals[name] <= max_bytes:
+                        buffers[name].extend(chunk)
+                    else:
+                        exceeded.set()
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                try:
+                    pipe.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+        readers = [
+            threading.Thread(target=reader, args=("stdout", proc.stdout), daemon=True),
+            threading.Thread(target=reader, args=("stderr", proc.stderr), daemon=True),
+        ]
+        for thread in readers:
+            thread.start()
+        deadline = time.monotonic() + float(self.config.timeout_s)
+        timed_out = False
+        while proc.poll() is None:
+            if exceeded.is_set():
+                break
+            if time.monotonic() >= deadline:
+                timed_out = True
+                break
+            time.sleep(0.05)
+        if timed_out or exceeded.is_set():
+            _terminate_process_tree(proc)
+        else:
+            try:
+                proc.wait(timeout=max(1.0, float(self.config.timeout_s)))
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                _terminate_process_tree(proc)
+        for thread in readers:
+            thread.join(timeout=2.0)
+        if timed_out:
+            raise AgentRuntimeError(f"external agent '{self.name}' timed out after {self.config.timeout_s}s")
+        if exceeded.is_set():
+            raise AgentRuntimeError(
+                f"external agent '{self.name}' output exceeded limit of {max_bytes} bytes"
+            )
+        return (
+            int(proc.returncode if proc.returncode is not None else -1),
+            bytes(buffers["stdout"]),
+            bytes(buffers["stderr"]),
+        )
+
     def execute(self, task: AgentTask, context: AgentContext) -> AgentResult:
         envelope = {
             "protocol": AGENT_TASK_PROTOCOL,
             "task": task.envelope(),
             "context": context.model_dump(mode="json"),
         }
+        cwd: str | None = None
+        if self.config.working_dir:
+            cwd_path = Path(self.config.working_dir).expanduser()
+            if not cwd_path.is_dir():
+                raise AgentRuntimeError(f"external agent working_dir does not exist or is not a directory: {self.config.working_dir}")
+            cwd = str(cwd_path)
         with tempfile.TemporaryDirectory(prefix="testpilot-agent-") as tmp_dir:
             task_file = Path(tmp_dir) / "task.json"
             task_file.write_text(json.dumps(envelope, ensure_ascii=False, indent=2), encoding="utf-8")
             argv = self._argv(task_file)
-            env = os.environ.copy()
-            env.update({str(k): str(v) for k, v in self.config.env.items()})
+            env = _isolated_environment(self.config)
             env.update(
                 {
                     "TESTPILOT_AGENT_TASK_FILE": str(task_file),
@@ -128,35 +353,20 @@ class CommandRuntime:
                     "TESTPILOT_AGENT_PROTOCOL": AGENT_TASK_PROTOCOL,
                 }
             )
-            cwd = self.config.working_dir or None
-            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
             started = time.perf_counter()
             try:
-                proc = subprocess.run(
-                    argv,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=self.config.timeout_s,
-                    cwd=cwd,
-                    env=env,
-                    shell=False,
-                    creationflags=creationflags,
-                )
-            except subprocess.TimeoutExpired as exc:
-                raise AgentRuntimeError(
-                    f"external agent '{self.name}' timed out after {self.config.timeout_s}s"
-                ) from exc
+                returncode, stdout_bytes, stderr_bytes = self._run_bounded(argv, cwd, env)
+            except AgentRuntimeError:
+                raise
             except OSError as exc:
                 raise AgentRuntimeError(f"cannot start external agent '{self.name}': {exc}") from exc
             latency_ms = round((time.perf_counter() - started) * 1000, 1)
-            stdout = (proc.stdout or "").strip()
-            stderr = (proc.stderr or "").strip()
-            if proc.returncode != 0:
+            stdout = stdout_bytes.decode("utf-8", errors="replace").strip()
+            stderr = stderr_bytes.decode("utf-8", errors="replace").strip()
+            if returncode != 0:
                 detail = (stderr or stdout)[-600:]
                 raise AgentRuntimeError(
-                    f"external agent '{self.name}' exited with code {proc.returncode}: {detail}"
+                    f"external agent '{self.name}' exited with code {returncode}: {detail}"
                 )
             if not stdout:
                 raise AgentRuntimeError(f"external agent '{self.name}' returned empty stdout")
@@ -175,5 +385,5 @@ class CommandRuntime:
                 mode="command",
                 attempts=context.attempt,
                 latency_ms=latency_ms,
-                metadata={"exit_code": 0, "stderr_chars": len(stderr)},
+                metadata={"exit_code": 0, "stderr_chars": len(stderr), "isolated_environment": True},
             )

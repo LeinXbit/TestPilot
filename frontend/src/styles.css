@@ -3330,3 +3330,50 @@ select:disabled {
   background: var(--bg-3);
   color: var(--text-1);
 }
+
+/* ---------------------------------------------------------------- auth gate */
+.auth-screen {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background:
+    radial-gradient(circle at 20% 15%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 42%),
+    var(--bg);
+}
+.auth-card {
+  width: min(440px, 100%);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 28px;
+  box-shadow: var(--shadow-md, 0 18px 50px rgba(0, 0, 0, 0.12));
+}
+.auth-brand { display: flex; gap: 14px; align-items: center; margin-bottom: 18px; }
+.auth-logo {
+  width: 42px; height: 42px; border-radius: 10px; display: grid; place-items: center;
+  background: var(--accent); color: var(--accent-contrast, #fff); font-weight: 800; letter-spacing: 0.04em;
+}
+.auth-brand h1 { margin: 0; font-size: 18px; }
+.auth-brand p { margin: 3px 0 0; font-size: 12px; color: var(--text-muted); }
+.auth-hint { margin: 0 0 14px; font-size: 13px; line-height: 1.65; color: var(--text-secondary, var(--text-muted)); }
+.auth-form { display: grid; gap: 12px; }
+.auth-field { display: grid; gap: 6px; font-size: 12px; font-weight: 600; color: var(--text-secondary, var(--text-muted)); }
+.auth-field input {
+  height: 38px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--surface-2, var(--surface)); color: var(--text); font-size: 13px;
+}
+.auth-field input:focus { outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 1px; }
+.auth-submit {
+  height: 38px; border: 0; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 13px;
+  background: var(--accent); color: var(--accent-contrast, #fff);
+}
+.auth-submit:disabled { opacity: 0.55; cursor: not-allowed; }
+.auth-error {
+  font-size: 12px; line-height: 1.55; padding: 9px 11px; border-radius: 8px;
+  background: color-mix(in srgb, var(--danger, #dc2626) 12%, transparent);
+  color: var(--danger, #dc2626);
+  display: grid; gap: 4px;
+}
+.auth-error p { margin: 0; }
+.auth-footnote { margin: 2px 0 0; font-size: 11px; color: var(--text-muted); text-align: center; }

@@ -3,6 +3,7 @@ import { createHashRouter, RouterProvider } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { PageHeader, Button, ErrorState, ToastProvider } from './components/ui';
 import { AppShell } from './components/layout/AppShell';
+import { AuthGate } from './components/AuthGate';
 import { ApiError } from './api/client';
 import { DashboardPage } from './pages/DashboardPage';
 import { ProjectsTargetsPage } from './pages/ProjectsTargetsPage';
@@ -82,7 +83,7 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, { error: Error
           <ErrorState title="页面渲染失败" error={this.state.error} onRetry={() => window.location.reload()} />
           <div>
             <Button icon={<RouteReloadIcon />} onClick={() => window.location.assign('/ui/')}>
-              Return to Dashboard
+              返回总览
             </Button>
           </div>
         </div>
@@ -101,7 +102,9 @@ export default function App() {
     <AppErrorBoundary>
       <QueryClientProvider client={queryClient}>
         <ToastProvider>
-          <RouterProvider router={router} />
+          <AuthGate onSessionReset={() => queryClient.clear()}>
+            <RouterProvider router={router} />
+          </AuthGate>
         </ToastProvider>
       </QueryClientProvider>
     </AppErrorBoundary>

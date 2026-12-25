@@ -48,6 +48,15 @@ const page = await context.newPage();
 const pageErrors = [];
 page.on('pageerror', (error) => pageErrors.push(error.message));
 
+async function resolveAuthHeaders() {
+  const manual = process.env.TESTPILOT_ADMIN_TOKEN;
+  if (manual) return { Authorization: `Bearer ${manual}` };
+  const session = await context.request.get(`${ROOT}api/auth/session`);
+  const data = await session.json().catch(() => ({}));
+  return typeof data.token === 'string' && data.token ? { Authorization: `Bearer ${data.token}` } : {};
+}
+const API_AUTH = await resolveAuthHeaders();
+
 const health = await context.request.get(`${ROOT}health`);
 const healthPayload = await health.json().catch(() => ({}));
 console.log(`Backend health: ${health.status()} · llm=${healthPayload.llm_provider} · model=${healthPayload.model}`);
@@ -81,7 +90,7 @@ await page.waitForFunction((id) => window.location.hash.includes(`/runs/${id}`),
 console.log(`  navigated to ${page.url()}`);
 
 async function getTask() {
-  const response = await context.request.get(`${API}/tasks/${taskId}`);
+  const response = await context.request.get(`${API}/tasks/${taskId}`, { headers: API_AUTH });
   if (!response.ok()) throw new Error(`GET task failed: ${response.status()}`);
   return response.json();
 }
@@ -144,10 +153,10 @@ await shot(page, 'e2e-05-run-completed');
 
 console.log('\n[5] Verify shared artifacts and report');
 const [casesRes, resultsRes, eventsRes, reportRes] = await Promise.all([
-  context.request.get(`${API}/tasks/${taskId}/cases`),
-  context.request.get(`${API}/tasks/${taskId}/results`),
-  context.request.get(`${API}/tasks/${taskId}/events`),
-  context.request.get(`${API}/tasks/${taskId}/report?format=json`),
+  context.request.get(`${API}/tasks/${taskId}/cases`, { headers: API_AUTH }),
+  context.request.get(`${API}/tasks/${taskId}/results`, { headers: API_AUTH }),
+  context.request.get(`${API}/tasks/${taskId}/events`, { headers: API_AUTH }),
+  context.request.get(`${API}/tasks/${taskId}/report?format=json`, { headers: API_AUTH }),
 ]);
 const cases = await casesRes.json();
 const results = await resultsRes.json();

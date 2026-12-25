@@ -76,7 +76,7 @@ const EMPTY_FORM: TargetFormState = {
   environment: 'testing',
   timeout_s: '15',
   allow_write: false,
-  authorized: true,
+  authorized: false,
 };
 
 function buildAuthConfig(form: TargetFormState): Record<string, unknown> {

@@ -141,7 +141,12 @@ def update_runtime_config_endpoint(payload: RuntimeConfigInput) -> dict:
 
 @router.post("/system/runtimes/test")
 def test_runtime_profile_inline_endpoint(payload: RuntimeTestInput) -> dict:
-    return test_runtime_profile(payload=payload, settings=get_settings())
+    try:
+        return test_runtime_profile(payload=payload, settings=get_settings())
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise _bad_request(exc) from exc
 
 
 @router.post("/system/runtimes/profiles/{name}/test")

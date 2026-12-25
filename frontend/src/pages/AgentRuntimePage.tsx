@@ -431,12 +431,6 @@ export function AgentRuntimePage() {
     onError: (error) => setRuntimeError(describeError(error)),
   });
 
-  const testRuntimeInlineMutation = useMutation({
-    mutationFn: (payload: RuntimeProfileInput) => api.system.testRuntimeInline(payload),
-    onSuccess: (result) => setRuntimeTest(result),
-    onError: (error) => setRuntimeTest({ ok: false, profile: runtimeForm.name || 'draft', kind: runtimeForm.kind, latency_ms: 0, detail: describeError(error) }),
-  });
-
   const testSavedRuntimeMutation = useMutation({
     mutationFn: (name: string) => api.system.testRuntimeProfile(name),
     onSuccess: (result, name) => {
@@ -462,17 +456,26 @@ export function AgentRuntimePage() {
   const inlineTestRuntime = () => {
     setRuntimeError('');
     setRuntimeTest(null);
-    if (editingRuntimeName && runtimeForm.kind === 'builtin') {
+    if (runtimeForm.kind === 'builtin') {
+      testSavedRuntimeMutation.mutate('builtin', {
+        onSuccess: (result) => setRuntimeTest(result),
+      });
+      return;
+    }
+    if (editingRuntimeName) {
+      // Command runtimes are tested from the saved profile only (no inline arbitrary execution).
       testSavedRuntimeMutation.mutate(editingRuntimeName, {
         onSuccess: (result) => setRuntimeTest(result),
       });
       return;
     }
-    try {
-      testRuntimeInlineMutation.mutate(runtimePayload());
-    } catch (error) {
-      setRuntimeError(describeError(error));
-    }
+    setRuntimeTest({
+      ok: false,
+      profile: runtimeForm.name || 'draft',
+      kind: 'command',
+      latency_ms: 0,
+      detail: '出于安全考虑，外部命令 Runtime 必须先保存 Profile，再从列表中执行协议测试。',
+    });
   };
 
   /* ------------------------------------------------------------ bindings & rollback */
@@ -1079,10 +1082,11 @@ export function AgentRuntimePage() {
             <Button
               variant="secondary"
               icon={<Play size={13} />}
-              loading={testRuntimeInlineMutation.isPending || testSavedRuntimeMutation.isPending}
+              loading={testSavedRuntimeMutation.isPending}
               onClick={inlineTestRuntime}
+              title={runtimeForm.kind === 'command' && !editingRuntimeName ? '保存后从 Profile 列表执行协议测试' : '测试已保存的 Runtime Profile'}
             >
-              协议测试
+              {runtimeForm.kind === 'command' && editingRuntimeName ? '测试已保存版本' : '协议测试'}
             </Button>
             <Button variant="primary" icon={<Save size={13} />} loading={saveRuntimeMutation.isPending} onClick={() => saveRuntimeMutation.mutate()}>
               保存 Profile

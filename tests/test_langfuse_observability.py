@@ -1,5 +1,6 @@
 """Stage 2 observability tests: Langfuse Trace / Span / Generation mapping."""
 from __future__ import annotations
+from tests.support import ADMIN_HEADERS
 
 import json
 from contextlib import contextmanager
@@ -307,7 +308,7 @@ def test_observability_and_task_trace_api_endpoints(isolated_env, monkeypatch):
     monkeypatch.setattr("backend.api.tasks.get_tracer", lambda settings: _ApiTracer())
     monkeypatch.setattr("backend.api.system.get_tracer", lambda settings: _ApiTracer())
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_HEADERS) as client:
         info = client.get("/api/system/observability")
         assert info.status_code == 200
         assert info.json()["mapping"]["task"] == "trace"

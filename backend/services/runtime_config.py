@@ -42,6 +42,8 @@ class RuntimeProfileInput(BaseModel):
     args: list[str] = Field(default_factory=list)
     timeout_s: float = Field(default=180.0, ge=1.0, le=1800.0)
     env: dict[str, str] = Field(default_factory=dict)
+    env_from: list[str] = Field(default_factory=list)
+    max_output_bytes: int = Field(default=1_000_000, ge=4096, le=20_000_000)
     working_dir: str | None = Field(default=None, max_length=500)
     append_task_file: bool = True
 
@@ -85,6 +87,8 @@ def _masked_profile(name: str, profile: dict[str, Any]) -> dict[str, Any]:
                 "timeout_s": float(profile.get("timeout_s") or 180.0),
                 "env": {str(k): _HIDDEN for k in env.keys()},
                 "env_keys": sorted(str(k) for k in env.keys()),
+                "env_from": list(profile.get("env_from") or []),
+                "max_output_bytes": int(profile.get("max_output_bytes") or 1_000_000),
                 "working_dir": profile.get("working_dir") or None,
                 "append_task_file": bool(profile.get("append_task_file", True)),
             }
@@ -113,7 +117,7 @@ def _validate_profile(name: str, data: dict[str, Any], existing: dict[str, Any] 
     raw = {
         k: v
         for k, v in data.items()
-        if k in {"command", "args", "timeout_s", "working_dir", "append_task_file"}
+        if k in {"command", "args", "timeout_s", "working_dir", "append_task_file", "env_from", "max_output_bytes"}
     }
     raw["env"] = merged_env
     try:
@@ -126,6 +130,8 @@ def _validate_profile(name: str, data: dict[str, Any], existing: dict[str, Any] 
             "args": cfg.args,
             "timeout_s": cfg.timeout_s,
             "env": cfg.env,
+            "env_from": cfg.env_from,
+            "max_output_bytes": cfg.max_output_bytes,
             "working_dir": cfg.working_dir,
             "append_task_file": cfg.append_task_file,
         }
@@ -282,6 +288,10 @@ def test_runtime_profile(
             return {"ok": False, "profile": profile_name, "kind": data.get("kind", "command"), "latency_ms": 0.0, "detail": str(exc)}
         if not name and profile_name == "builtin":
             profile["kind"] = "builtin"
+        if profile.get("kind") == "command" and not name:
+            # Defense in depth: arbitrary commands must be saved through the authenticated
+            # control plane first; inline HTTP testing of unsaved command profiles is forbidden.
+            raise PermissionError("外部命令 Runtime 不支持未保存的内联协议测试；请先保存 Profile，再在列表中执行协议测试")
     else:
         profile_name = name or "builtin"
         profile = existing or {"name": "builtin", "kind": "builtin"}
@@ -304,7 +314,7 @@ def test_runtime_profile(
     message = ""
     details: dict[str, Any] = {}
     try:
-        runtime = CommandRuntime({"type": "command", **{k: v for k, v in profile.items() if k in {"command", "args", "timeout_s", "env", "working_dir", "append_task_file"}}})
+        runtime = CommandRuntime({"type": "command", **{k: v for k, v in profile.items() if k in {"command", "args", "timeout_s", "env", "env_from", "max_output_bytes", "working_dir", "append_task_file"}}})
         task = AgentTask(
             role="protocol_test",
             node="protocol_test",

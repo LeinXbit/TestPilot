@@ -61,6 +61,110 @@ export interface RequestOptions {
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
+const TOKEN_STORAGE_KEY = 'testpilot.adminToken';
+export const AUTH_REQUIRED_EVENT = 'testpilot:auth-required';
+
+let adminToken = '';
+
+function readStoredToken(): string {
+  try {
+    return window.sessionStorage.getItem(TOKEN_STORAGE_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function storeToken(token: string): void {
+  try {
+    if (token) window.sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
+    else window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+  } catch {
+    // sessionStorage may be unavailable in hardened browsers; memory token still works.
+  }
+}
+
+export function getAdminToken(): string {
+  return adminToken;
+}
+
+export function setAdminToken(token: string): void {
+  adminToken = token.trim();
+  storeToken(adminToken);
+}
+
+export interface AuthSessionState {
+  authenticated: boolean;
+  mode: 'environment-token' | 'local-token-file' | 'unknown';
+  authRequired: boolean;
+}
+
+/** Resolve the browser session: reuse stored token or bootstrap a loopback local token. */
+export async function refreshAuthSession(): Promise<AuthSessionState> {
+  if (!adminToken) adminToken = readStoredToken();
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (adminToken) headers.Authorization = `Bearer ${adminToken}`;
+  let response: Response;
+  try {
+    response = await fetch('/api/auth/session', { headers, credentials: 'same-origin' });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new ApiError({ kind: 'network', detail: `无法连接后端服务：${message}`, path: '/api/auth/session' });
+  }
+  if (!response.ok) {
+    throw new ApiError({
+      status: response.status,
+      kind: 'http',
+      detail: `获取认证会话失败（HTTP ${response.status}）`,
+      path: '/api/auth/session',
+    });
+  }
+  const data = (await response.json()) as {
+    authenticated?: boolean;
+    bootstrap?: boolean;
+    token?: string;
+    mode?: string;
+    auth_required?: boolean;
+  };
+  const mode = data.mode === 'environment-token' ? 'environment-token' : data.mode === 'local-token-file' ? 'local-token-file' : 'unknown';
+  if (data.authenticated && adminToken) {
+    return { authenticated: true, mode, authRequired: data.auth_required !== false };
+  }
+  if (data.bootstrap && typeof data.token === 'string' && data.token) {
+    setAdminToken(data.token);
+    return { authenticated: true, mode, authRequired: true };
+  }
+  if (adminToken) setAdminToken('');
+  return { authenticated: false, mode, authRequired: data.auth_required !== false };
+}
+
+/** Verify and store a user-supplied admin token (environment-token deployments). */
+export async function loginWithAdminToken(token: string): Promise<void> {
+  const candidate = token.trim();
+  if (!candidate) throw new ApiError({ status: 400, kind: 'http', detail: '请输入管理员访问令牌', path: '/api/auth/login' });
+  const response = await fetch('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ token: candidate }),
+    credentials: 'same-origin',
+  });
+  let payload: unknown = undefined;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = undefined;
+  }
+  if (!response.ok) {
+    throw new ApiError({
+      status: response.status,
+      kind: 'http',
+      detail: normalizeDetail(payload, `登录失败（HTTP ${response.status}）`),
+      method: 'POST',
+      path: '/api/auth/login',
+      payload,
+    });
+  }
+  setAdminToken(candidate);
+}
 
 /** FastAPI returns `{detail: string}` or Pydantic's `{detail: [{loc, msg, ...}]}`. */
 export function normalizeDetail(payload: unknown, fallback: string): string {
@@ -146,6 +250,9 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   const method = (options.method ?? 'GET').toUpperCase();
   const url = buildUrl(path, options.query, options.root === true);
   const headers: Record<string, string> = { Accept: 'application/json' };
+  if (url.startsWith('/api') && adminToken && !url.startsWith('/api/auth/')) {
+    headers.Authorization = `Bearer ${adminToken}`;
+  }
   let body: BodyInit | undefined;
 
   if (options.formData) {
@@ -192,6 +299,9 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   if (!response.ok) {
     const fallback = `请求失败（HTTP ${response.status}）`;
     const detail = normalizeDetail(payload, fallback);
+    if (response.status === 401 && !path.startsWith('/auth/')) {
+      window.dispatchEvent(new CustomEvent(AUTH_REQUIRED_EVENT, { detail: { path: url } }));
+    }
     throw new ApiError({
       status: response.status,
       detail,

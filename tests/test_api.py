@@ -1,4 +1,5 @@
 from __future__ import annotations
+from tests.support import ADMIN_HEADERS
 
 from fastapi.testclient import TestClient
 
@@ -10,7 +11,7 @@ def test_full_api_flow(isolated_env, mock_server, monkeypatch):
     from backend.main import app
 
     sample = (PROJECT_ROOT / "sample_docs" / "order_requirement.md").read_text(encoding="utf-8")
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_HEADERS) as client:
         health = client.get("/health")
         assert health.status_code == 200
         assert health.json()["llm_mode"] == "offline"
@@ -93,7 +94,7 @@ def test_full_api_flow(isolated_env, mock_server, monkeypatch):
 def test_task_creation_validation_and_missing_document(isolated_env, mock_server):
     from backend.main import app
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_HEADERS) as client:
         missing_doc = client.post("/api/tasks", json={"title": "x", "document_id": 99999})
         assert missing_doc.status_code == 400
         empty = client.post("/api/tasks", json={"title": "x"})
@@ -104,7 +105,7 @@ def test_task_creation_validation_and_missing_document(isolated_env, mock_server
 def test_upload_rejects_unsupported_and_empty(isolated_env, mock_server):
     from backend.main import app
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_HEADERS) as client:
         bad_type = client.post("/api/documents", files={"file": ("a.exe", b"xx", "application/octet-stream")})
         assert bad_type.status_code == 400
         empty = client.post("/api/documents", files={"file": ("a.txt", b"", "text/plain")})
@@ -115,7 +116,7 @@ def test_bug_mode_api_flow_reports_defects(isolated_env, mock_server, monkeypatc
     monkeypatch.setenv("MOCK_BUG_MODE", "1")
     from backend.main import app
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=ADMIN_HEADERS) as client:
         created = client.post(
             "/api/tasks",
             json={

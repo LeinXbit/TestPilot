@@ -9,11 +9,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from backend.api import control, documents, evaluations, system, targets, tasks
+from backend.api import auth, control, documents, evaluations, system, targets, tasks
 from backend.config import PROJECT_ROOT, get_settings
 from backend.database.session import init_db
 from backend.observability import get_tracer, shutdown_tracers
 from backend.rag.ingest import ensure_kb_indexed
+from backend.security.admin_auth import AdminAuthMiddleware
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("testpilot")
@@ -57,13 +58,17 @@ app = FastAPI(
     description="API-first Testing Platform with Agentic RAG, pluggable Agent Runtime and MCP integration",
     lifespan=lifespan,
 )
+settings = get_settings()
+# Auth middleware is added first so CORS stays outermost and can stamp headers on 401s.
+app.add_middleware(AdminAuthMiddleware)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=settings.cors_origins,
     allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Accept", "X-TestPilot-Token", "X-Config-Version"],
 )
+app.include_router(auth.router)
 app.include_router(documents.router)
 app.include_router(tasks.router)
 app.include_router(targets.router)
@@ -119,5 +124,6 @@ def health() -> dict:
         "observability_degraded": bool(info.get("degraded")),
         "observability_degraded_reason": info.get("degraded_reason"),
         "local_trace_enabled": bool(info.get("local_trace_enabled")),
+        "auth_required": True,
         "ui": "/ui/" if _DIST_DIR.exists() else None,
     }

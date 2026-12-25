@@ -97,7 +97,7 @@ def _command_config_from_profile(profile: dict[str, Any]) -> dict[str, Any]:
     raw = {
         k: v
         for k, v in profile.items()
-        if k in {"command", "args", "timeout_s", "env", "working_dir", "append_task_file"}
+        if k in {"command", "args", "timeout_s", "env", "env_from", "max_output_bytes", "working_dir", "append_task_file"}
     }
     cfg = CommandRuntimeConfig.model_validate({"type": "command", **raw})
     return cfg.model_dump()

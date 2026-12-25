@@ -112,6 +112,23 @@ class Settings(BaseSettings):
     allowed_target_hosts: str = "127.0.0.1,localhost"
     mock_bug_mode: bool = False
 
+    # ---------------------------------------------------------------- control-plane security
+    # Explicit admin token for HTTP API access. When blank, a random token is generated
+    # on first use and stored in admin_token_file (default: data/admin_token, chmod 600).
+    # The local browser console can bootstrap the token from loopback only.
+    admin_api_token: str = ""
+    admin_token_file: Path = Path("./data/admin_token")
+    admin_allow_local_bootstrap: bool = True
+    cors_allow_origins: str = (
+        "http://127.0.0.1:8000,http://localhost:8000,"
+        "http://127.0.0.1:5173,http://localhost:5173"
+    )
+    # At-rest encryption key for API keys and target credentials. Blank = auto-generated
+    # in data/secret.key (chmod 600); override with TESTPILOT_SECRET_KEY in production.
+    secret_encryption_key: str = ""
+    secret_key_file: Path = Path("./data/secret.key")
+    runtime_max_output_bytes: int = 1_000_000
+
     llm_temperature: float = 0.1
     max_repair: int = 2
     requirement_chunk_chars: int = 450
@@ -123,7 +140,7 @@ class Settings(BaseSettings):
     request_timeout_s: float = 8.0
     suite_timeout_s: int = 120
 
-    @field_validator("knowledge_dir", "reports_dir", "runs_dir", mode="after")
+    @field_validator("knowledge_dir", "reports_dir", "runs_dir", "admin_token_file", "secret_key_file", mode="after")
     @classmethod
     def _resolve_dir(cls, value: Path) -> Path:
         return _abs_path(value)
@@ -131,6 +148,10 @@ class Settings(BaseSettings):
     @property
     def allowed_hosts(self) -> set[str]:
         return {h.strip().lower() for h in self.allowed_target_hosts.split(",") if h.strip()}
+
+    @property
+    def cors_origins(self) -> list[str]:
+        return [item.strip().rstrip("/") for item in self.cors_allow_origins.split(",") if item.strip() and item.strip() != "*"]
 
     @property
     def sqlite_path(self) -> Path:
