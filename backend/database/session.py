@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from contextlib import contextmanager
 from typing import Iterator
 
@@ -7,12 +8,17 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from backend.config import get_settings
-from backend.database.models import Base
+from backend.config import PROJECT_ROOT, get_settings
 
 _engine: Engine | None = None
 _session_factory: sessionmaker | None = None
 _override_url: str | None = None
+_migrated_engine_identity: int | None = None
+_migration_lock = threading.Lock()
+
+
+class DatabaseMigrationError(RuntimeError):
+    """Raised when Alembic cannot bring the configured database to head."""
 
 
 def _make_engine(url: str) -> Engine:
@@ -51,86 +57,68 @@ def get_session_factory() -> sessionmaker:
     return _session_factory
 
 
-def _ensure_sqlite_columns(engine: Engine) -> None:
-    """Tiny forward-only migration for existing local SQLite databases."""
-    if engine.dialect.name != "sqlite":
-        return
-    additions = {
-        "tasks": {
-            "target_key": "VARCHAR(60) DEFAULT 'mock_shop'",
-            "model_name": "VARCHAR(120)",
-            "target_id": "VARCHAR(36)",
-            "model_override": "VARCHAR(160)",
-            "trace_id": "VARCHAR(64)",
-            "trace_url": "VARCHAR(1000)",
-            "trace_backend": "VARCHAR(32)",
-        },
-        "test_cases": {
-            "review_json": "JSON DEFAULT '{}'",
-        },
-        "test_targets": {
-            "authorized_scope_json": "JSON",
-        },
-        "executions": {
-            "request_excerpt": "TEXT DEFAULT ''",
-        },
-        "background_jobs": {
-            "active_key": "VARCHAR(36)",
-            "lease_owner": "VARCHAR(200)",
-            "lease_expires_at": "DATETIME",
-        },
-    }
-    with engine.begin() as conn:
-        for table, columns in additions.items():
-            existing = {row[1] for row in conn.exec_driver_sql(f"PRAGMA table_info({table})").fetchall()}
-            if not existing:
-                continue
-            for name, ddl in columns.items():
-                if name not in existing:
-                    conn.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
-        if conn.exec_driver_sql("SELECT name FROM sqlite_master WHERE type='table' AND name='background_jobs'").fetchone():
-            # Backfill the active-key of jobs created by older versions. Keeping only
-            # the newest active job per task mirrors the previous UI/service behaviour
-            # and lets the unique active-job index be created safely.
-            active = conn.exec_driver_sql(
-                "SELECT id, task_id FROM background_jobs WHERE status IN ('queued','running') "
-                "ORDER BY task_id, created_at DESC, attempt DESC"
-            ).fetchall()
-            seen: set[str] = set()
-            for job_id, task_id in active:
-                if task_id in seen:
-                    conn.exec_driver_sql(
-                        "UPDATE background_jobs SET active_key = NULL, status = 'interrupted', "
-                        "error = '旧的重复活动任务在升级时被标记为中断', finished_at = CURRENT_TIMESTAMP "
-                        "WHERE id = ?",
-                        (job_id,),
-                    )
-                else:
-                    seen.add(task_id)
-                    conn.exec_driver_sql(
-                        "UPDATE background_jobs SET active_key = ? WHERE id = ?",
-                        (task_id, job_id),
-                    )
-            conn.exec_driver_sql(
-                "CREATE UNIQUE INDEX IF NOT EXISTS ux_background_jobs_active_key "
-                "ON background_jobs(active_key) WHERE active_key IS NOT NULL"
-            )
+def _alembic_config(url: str):
+    from alembic.config import Config
+
+    cfg = Config(str(PROJECT_ROOT / "alembic.ini"))
+    cfg.set_main_option("script_location", str(PROJECT_ROOT / "migrations"))
+    cfg.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
+    return cfg
+
+
+def migrate_database(url: str | None = None) -> None:
+    """Run ``alembic upgrade head`` programmatically with a clear failure message."""
+    from alembic import command
+
+    target = url or _override_url or get_settings().database_url
+    try:
+        command.upgrade(_alembic_config(target), "head")
+    except Exception as exc:  # noqa: BLE001 - wrap with actionable migration context
+        raise DatabaseMigrationError(
+            f"database migration failed for {target}: {type(exc).__name__}: {exc}"
+        ) from exc
+
+
+def current_migration_revision(url: str | None = None) -> str | None:
+    """Return the database's current Alembic revision (or None on an empty DB)."""
+    from alembic.runtime.migration import MigrationContext
+
+    if url:
+        engine = _make_engine(url)
+        dispose = True
+    else:
+        engine = get_engine()
+        dispose = False
+    try:
+        with engine.connect() as connection:
+            return MigrationContext.configure(connection).get_current_revision()
+    finally:
+        if dispose:
+            engine.dispose()
 
 
 def init_db() -> None:
+    """Ensure the configured database is migrated to Alembic head (cached per engine)."""
+    global _migrated_engine_identity
     engine = get_engine()
-    Base.metadata.create_all(bind=engine)
-    _ensure_sqlite_columns(engine)
+    if _migrated_engine_identity == id(engine):
+        return
+    with _migration_lock:
+        if _migrated_engine_identity == id(engine):
+            return
+        migrate_database(_override_url or get_settings().database_url)
+        _migrated_engine_identity = id(engine)
 
 
 def reset_engine(url: str | None = None) -> None:
     """Dispose current engine. Used by tests and maintenance scripts."""
-    global _engine, _session_factory, _override_url
+    global _engine, _session_factory, _override_url, _migrated_engine_identity
     if _engine is not None:
         _engine.dispose()
     _engine = None
     _session_factory = None
     _override_url = url
+    _migrated_engine_identity = None
 
 
 @contextmanager

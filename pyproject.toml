@@ -7,7 +7,7 @@ build-backend = "setuptools.build_meta"
 # auto-discovery in a flat layout rejects multiple top-level packages, so list packages explicitly.
 where = ["."]
 include = ["backend*", "mock_api*"]
-exclude = ["tests*", "frontend*", "data*", "runs*", "reports*", "knowledge_base*", "sample_docs*", "scripts*"]
+exclude = ["tests*", "frontend*", "data*", "runs*", "reports*", "knowledge_base*", "sample_docs*", "scripts*", "migrations*"]
 namespaces = false
 
 [tool.setuptools.package-data]
@@ -28,6 +28,7 @@ dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
     "sqlalchemy>=2.0",
+    "alembic>=1.13",
     "pydantic>=2.7",
     "pydantic-settings>=2.4",
     "langgraph>=0.2",

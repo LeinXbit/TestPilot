@@ -14,7 +14,9 @@ from pathlib import Path
 from typing import Any
 
 from backend.config import Settings, get_settings
-from backend.core import state
+from backend.core import job_control, state
+from backend.core.workers import design_worker as _design_worker
+from backend.core.workers import run_worker as _run_worker
 from backend.core.contract import analyze_contract
 from backend.core.errors import (
     ApprovalRequired,
@@ -166,48 +168,6 @@ def get_project_status(project_id: str, settings: Settings | None = None) -> dic
 # ---------------------------------------------------------- contract analysis
 # ------------------------------------------------------- requirement analysis
 # ----------------------------------------------------------- test case design
-def _design_worker(job_id: str, project_id: str, settings: Settings) -> None:
-    try:
-        with monitor_job(job_id, settings=settings) as monitor:
-            if not monitor.claimed:
-                return
-            if monitor.cancel_reason():
-                reason = monitor.cancel_reason()
-                status = "failed" if reason == "timeout" else "cancelled"
-                message = "任务已超时" if reason == "timeout" else "任务已取消"
-                update_task(project_id, status=status, error=message, finished_at=utcnow())
-                finish_job(job_id, status, error=message)
-                log_event(project_id, "system", "cancelled", {"job_id": job_id, "reason": reason})
-                return
-            result = run_task(project_id, resume=False, settings=settings, job_id=job_id)
-            task_status = str(result.get("status") or "failed")
-            error = str(result.get("error") or "")
-            if task_status == "cancelled":
-                finish_job(job_id, "cancelled", error=error or "任务已取消", result={"task_status": task_status})
-            elif task_status == "failed":
-                finish_job(job_id, "failed", error=error or "workflow failed", result={"task_status": task_status})
-            else:
-                finish_job(job_id, "completed", result={"task_status": task_status, "task_id": project_id})
-            try:
-                log_event(
-                    project_id,
-                    "mcp",
-                    "generation_finished",
-                    {"status": task_status, "error": error[:500], "job_id": job_id},
-                )
-            except Exception:  # noqa: BLE001
-                pass
-    except Exception as exc:  # noqa: BLE001
-        message = f"{type(exc).__name__}: {exc}"[:2000]
-        try:
-            transition_task(project_id, "failed", allowed_from={"running"}, error=message, finished_at=utcnow())
-        except Exception:  # noqa: BLE001
-            pass
-        finish_job(job_id, "failed", error=message)
-    finally:
-        _DESIGN_THREADS.pop(project_id, None)
-
-
 def generate_test_cases(project_id: str, settings: Settings | None = None) -> dict[str, Any]:
     settings = settings or get_settings()
     settings.ensure_dirs()
@@ -448,48 +408,6 @@ def approve_cases(
 
 
 # -------------------------------------------------------------------- execution
-def _run_worker(job_id: str, project_id: str, settings: Settings) -> None:
-    try:
-        with monitor_job(job_id, settings=settings) as monitor:
-            if not monitor.claimed:
-                return
-            reason = monitor.cancel_reason()
-            if reason:
-                status = "failed" if reason == "timeout" else "cancelled"
-                message = "任务已超时" if reason == "timeout" else "任务已取消"
-                update_task(project_id, status=status, error=message, finished_at=utcnow())
-                finish_job(job_id, status, error=message)
-                log_event(project_id, "system", "cancelled", {"job_id": job_id, "reason": reason})
-                return
-            result = run_task(project_id, resume=True, settings=settings, job_id=job_id)
-            task_status = str(result.get("status") or "failed")
-            error = str(result.get("error") or "")
-            if task_status == "cancelled":
-                finish_job(job_id, "cancelled", error=error or "任务已取消", result={"task_status": task_status})
-            elif task_status == "failed":
-                finish_job(job_id, "failed", error=error or "execution failed", result={"task_status": task_status})
-            else:
-                finish_job(job_id, "completed", result={"task_status": task_status, "task_id": project_id})
-            try:
-                log_event(
-                    project_id,
-                    "mcp",
-                    "execution_finished",
-                    {"status": task_status, "error": error[:500], "job_id": job_id},
-                )
-            except Exception:  # noqa: BLE001
-                pass
-    except Exception as exc:  # noqa: BLE001
-        message = f"{type(exc).__name__}: {exc}"[:2000]
-        try:
-            transition_task(project_id, "failed", allowed_from={"running"}, error=message, finished_at=utcnow())
-        except Exception:  # noqa: BLE001
-            pass
-        finish_job(job_id, "failed", error=message)
-    finally:
-        _RUN_THREADS.pop(project_id, None)
-
-
 def run_api_tests(project_id: str, settings: Settings | None = None) -> dict[str, Any]:
     settings = settings or get_settings()
     settings.ensure_dirs()
@@ -615,174 +533,30 @@ def start_workflow_job(
     source: str = "web",
 ) -> dict[str, Any]:
     """Start (or resume) the LangGraph workflow as a persisted background job."""
-    settings = settings or get_settings()
-    settings.ensure_dirs()
-    init_db()
-    with _LOCK:
-        task = _require_project(project_id, settings)
-        current_status = str(task.get("status") or "created")
-        active = latest_active_job(project_id)
-        if active is not None:
-            active = reconcile_job_if_stale(active, settings)
-            if active.get("status") in {"queued", "running"}:
-                return {
-                    "status": "running",
-                    "project_id": project_id,
-                    "job_id": active["id"],
-                    "message": "workflow is already running",
-                }
-        if latest_job(project_id, "requirement_analysis") and _analysis_running(project_id, settings):
-            raise InvalidOperation("requirement analysis is still running; wait before starting the workflow")
-        if resume:
-            if current_status not in {"waiting_review", "running", "failed", "cancelled", "interrupted"}:
-                raise InvalidOperation(f"project status is {current_status}; workflow cannot be resumed")
-        elif current_status not in {"created", "failed", "cancelled", "interrupted"}:
-            raise InvalidOperation(f"project status is {current_status}; workflow cannot be started")
-        kind = "execution" if resume else "design"
-        allowed_from = (
-            {"waiting_review", "running", "failed", "cancelled", "interrupted"}
-            if resume
-            else {"created", "failed", "cancelled", "interrupted"}
-        )
-        moved = transition_task(
-            project_id,
-            "running",
-            allowed_from=allowed_from,
-            error=None,
-            current_node="execute_tests" if resume else "load_context",
-            finished_at=None,
-        )
-        if not moved:
-            raced = latest_active_job(project_id)
-            if raced is not None and raced.get("status") in {"queued", "running"}:
-                return {
-                    "status": "running",
-                    "project_id": project_id,
-                    "job_id": raced["id"],
-                    "message": "workflow is already running",
-                }
-            raise InvalidOperation("project status changed concurrently; refresh and retry")
-        try:
-            job = create_job(project_id, kind, payload={"resume": bool(resume), "source": source}, settings=settings)
-        except ActiveJobExists as exc:
-            existing = exc.existing or {}
-            return {
-                "status": "running",
-                "project_id": project_id,
-                "job_id": existing.get("id"),
-                "message": "workflow is already running",
-            }
-        log_event(project_id, source, "run_requested" if resume else "generation_requested", {"job_id": job["id"], "resume": bool(resume)})
-        worker = _run_worker if resume else _design_worker
-        thread = threading.Thread(
-            target=worker,
-            args=(job["id"], project_id, settings),
-            daemon=True,
-            name=f"testpilot-{'run' if resume else 'design'}-{project_id[:8]}",
-        )
-        if resume:
-            _RUN_THREADS[project_id] = thread
-        else:
-            _DESIGN_THREADS[project_id] = thread
-        thread.start()
-        return {
-            "status": "running",
-            "project_id": project_id,
-            "job_id": job["id"],
-            "message": "workflow resumed" if resume else "design workflow started",
-        }
+    return job_control.start_workflow_job(
+        project_id,
+        resume=resume,
+        settings=settings,
+        source=source,
+        design_worker=_design_worker,
+        run_worker=_run_worker,
+    )
 
 
 def cancel_task(project_id: str, *, reason: str = "user", settings: Settings | None = None) -> dict[str, Any]:
-    """Request cancellation of the active background job (or mark an idle task cancelled)."""
-    settings = settings or get_settings()
-    init_db()
-    task = _require_project(project_id, settings)
-    active = latest_active_job(project_id)
-    if active is not None:
-        active = reconcile_job_if_stale(active, settings)
-        if active.get("status") in {"queued", "running"}:
-            job = request_cancel(job_id=active["id"], reason=reason)
-            assert job is not None
-            if job.get("status") == "cancelled":
-                task_status = "failed" if reason == "timeout" else "cancelled"
-                message = "任务执行超时" if reason == "timeout" else "任务已取消"
-                if job.get("kind") in {"design", "execution"}:
-                    transition_task(
-                        project_id,
-                        task_status,
-                        allowed_from={"created", "running", "waiting_review"},
-                        error=message,
-                        finished_at=utcnow(),
-                    )
-                log_event(project_id, "api", "cancelled", {"job_id": job["id"], "reason": reason})
-                return {"status": task_status, "project_id": project_id, "job": job}
-            log_event(project_id, "api", "cancel_requested", {"job_id": job["id"], "reason": reason})
-            return {"status": "cancelling", "project_id": project_id, "job": job}
-    status = str(task.get("status") or "")
-    if status == "cancelled":
-        return {"status": "cancelled", "project_id": project_id, "job": None}
-    if can_cancel(status):
-        transition_task(project_id, "cancelled", allowed_from={"created", "waiting_review"}, error="任务已取消", finished_at=utcnow())
-        log_event(project_id, "api", "cancelled", {"reason": reason})
-        return {"status": "cancelled", "project_id": project_id, "job": None}
-    raise InvalidOperation(f"project status is {status}; nothing active to cancel")
+    return job_control.cancel_task(project_id, reason=reason, settings=settings)
 
 
 def retry_task(project_id: str, *, settings: Settings | None = None) -> dict[str, Any]:
-    """Resume from checkpoint when execution already started, otherwise restart design."""
-    settings = settings or get_settings()
-    init_db()
-    with _LOCK:
-        task = _require_project(project_id, settings)
-        active = latest_active_job(project_id)
-        if active is not None:
-            active = reconcile_job_if_stale(active, settings)
-            if active.get("status") in {"queued", "running"}:
-                return {"status": "running", "project_id": project_id, "job_id": active["id"], "message": "workflow is already running"}
-        status = str(task.get("status") or "")
-        if status not in RETRYABLE_TASK_STATUSES:
-            raise InvalidOperation(
-                f"project status is {status}; only {', '.join(sorted(RETRYABLE_TASK_STATUSES))} projects can be retried"
-            )
-        # Recover checkpoint state; analysis jobs can be retried via analyze_requirements first.
-        if latest_job(project_id, "requirement_analysis") and _analysis_running(project_id, settings):
-            raise InvalidOperation("requirement analysis is still running")
-        graph = build_graph(settings)
-        snapshot = graph.get_state({"configurable": {"thread_id": project_id}})
-        values = getattr(snapshot, "values", None) or {}
-        next_nodes = set(getattr(snapshot, "next", None) or ())
-        approved = list(values.get("approved_case_ids") or []) if isinstance(values, dict) else []
-        if approved and next_nodes and "human_review" not in next_nodes:
-            return start_workflow_job(project_id, resume=True, settings=settings, source="retry")
-        if "human_review" in next_nodes and values.get("test_cases"):
-            approval = load_approval(settings, project_id)
-            if approval and approval.get("approved_case_ids"):
-                return start_workflow_job(project_id, resume=True, settings=settings, source="retry")
-            if not transition_task(
-                project_id,
-                "waiting_review",
-                allowed_from=set(RETRYABLE_TASK_STATUSES),
-                current_node="human_review",
-                error=None,
-                finished_at=None,
-            ):
-                raise InvalidOperation("project status changed concurrently; refresh and retry")
-            log_event(project_id, "api", "retry", {"resumed_at": "human_review"})
-            return {"status": "waiting_review", "project_id": project_id}
-        return start_workflow_job(project_id, resume=False, settings=settings, source="retry")
+    return job_control.retry_task(
+        project_id,
+        settings=settings,
+        start_workflow=lambda *args, **kwargs: start_workflow_job(*args, **kwargs),
+    )
 
 
 def get_task_jobs(project_id: str, *, settings: Settings | None = None, limit: int = 30) -> dict[str, Any]:
-    settings = settings or get_settings()
-    _require_project(project_id, settings)
-    jobs: list[dict[str, Any]] = []
-    for job in list_jobs(project_id, limit=limit):
-        if job.get("status") in {"queued", "running"}:
-            job = reconcile_job_if_stale(job, settings)
-        jobs.append(job)
-    active = next((j for j in jobs if j.get("status") in {"queued", "running"}), None)
-    return {"project_id": project_id, "active_job": active, "jobs": jobs}
+    return job_control.get_task_jobs(project_id, settings=settings, limit=limit)
 
 
 # ----------------------------------------------------------------------- report
