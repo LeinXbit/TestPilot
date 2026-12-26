@@ -773,10 +773,20 @@ def execute_tests_node(state: TestState) -> dict[str, Any]:
                     assertion_message=res.assertion_message,
                 )
             )
+    # Authorization/scope failures are environment gates, not product defects: fail fast
+    # instead of running defect analysis/report over synthetic per-case errors.
+    access_error = next(
+        (
+            str(r.assertion_message)
+            for r in results
+            if r.status == "error" and str(r.assertion_message or "").startswith("ENV_TARGET_NOT_ALLOWED")
+        ),
+        None,
+    )
     return {
         "execution_results": [r.model_dump() for r in results],
         "approved_case_ids": approved_keys,
-        "error": None,
+        "error": access_error[:1200] if access_error else None,
     }
 
 

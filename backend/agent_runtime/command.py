@@ -84,6 +84,23 @@ _SAFE_ENV_KEYS = (
 )
 
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# Dynamic-loader / interpreter startup hooks can inject code into the child process even
+# when argv has no shell. They are never accepted from runtime profile environment config.
+_FORBIDDEN_ENV_NAMES = {
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "LD_AUDIT",
+    "DYLD_INSERT_LIBRARIES",
+    "DYLD_LIBRARY_PATH",
+    "DYLD_FRAMEWORK_PATH",
+    "NODE_OPTIONS",
+    "PYTHONSTARTUP",
+    "PYTHONINSPECT",
+    "PYTHONHOME",
+    "BASH_ENV",
+    "ENV",
+}
+_FORBIDDEN_ENV_PREFIXES = ("TESTPILOT_",)
 
 
 def _split_csv(raw: str) -> list[str]:
@@ -187,6 +204,25 @@ def _resolve_runtime_workdir(working_dir: str | None, settings: Any) -> Path | N
     return resolved
 
 
+def _validate_env_name(name: str, *, field: str) -> None:
+    if not _ENV_NAME_RE.match(name):
+        raise ValueError(f"{field} 环境变量名不合法：{name}")
+    upper = name.upper()
+    if upper in _FORBIDDEN_ENV_NAMES:
+        raise ValueError(f"{field} 不允许设置危险/注入类环境变量：{name}")
+    if upper.startswith(_FORBIDDEN_ENV_PREFIXES):
+        raise ValueError(f"{field} 不允许占用平台保留变量：{name}")
+
+
+def _validate_env_value(name: str, value: Any) -> str:
+    text = str(value)
+    if any(ch in text for ch in ("\x00", "\r", "\n")):
+        raise ValueError(f"环境变量 {name} 的值不能包含 NUL 或换行控制字符")
+    if len(text) > 8192:
+        raise ValueError(f"环境变量 {name} 的值过长")
+    return text
+
+
 class CommandRuntimeConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -218,9 +254,8 @@ class CommandRuntimeConfig(BaseModel):
         clean: dict[str, str] = {}
         for key, raw in (value or {}).items():
             name = str(key)
-            if not _ENV_NAME_RE.match(name):
-                raise ValueError(f"环境变量名不合法：{name}")
-            clean[name] = str(raw)
+            _validate_env_name(name, field="env")
+            clean[name] = _validate_env_value(name, raw)
         return clean
 
     @field_validator("env_from")
@@ -229,9 +264,8 @@ class CommandRuntimeConfig(BaseModel):
         clean: list[str] = []
         for raw in value or []:
             name = str(raw).strip()
-            if not _ENV_NAME_RE.match(name):
-                raise ValueError(f"env_from 变量名不合法：{raw}")
-            if name.startswith("TESTPILOT_") or is_sensitive_key(name):
+            _validate_env_name(name, field="env_from")
+            if is_sensitive_key(name):
                 raise ValueError(
                     f"env_from 不允许继承敏感变量 {name}；如确需传递请使用 profile 的 env 字段（加密存储）"
                 )

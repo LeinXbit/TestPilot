@@ -11,6 +11,7 @@
   - 外部命令 Runtime 边界：可执行文件白名单（`RUNTIME_ALLOWED_EXECUTABLES`）+ 可信目录（PATH/项目虚拟环境/`RUNTIME_ALLOWED_BIN_DIRS`）、`working_dir` 限制在项目根或 `RUNTIME_ALLOWED_WORK_DIRS`；保存 Runtime Profile 时即校验并写入含可执行文件/工作目录的审计摘要；POSIX 资源限制增加内存/文件描述符上限；仍明确“命令白名单≠OS 沙箱”。
   - 敏感信息回归保护：请求/响应证据、LLM 原始输出、本地 Trace JSONL、Langfuse 观测、任务事件统一脱敏（Bearer/Basic、Provider/Langfuse Key、JWT、URL 凭据、敏感字段与查询参数）；请求头不再保留真实凭据片段。
 - `tests/test_security_phase1.py` 覆盖授权绕过、范围固定、DNS 越界、特殊地址、OpenAPI 路径/重定向/大小/YAML、Runtime 白名单与脱敏。
+- 阶段一补充验收：Runtime 环境变量拒绝 `TESTPILOT_*` 平台保留变量、动态加载器/解释器注入变量（`LD_PRELOAD`、`NODE_OPTIONS`、`PYTHONSTARTUP` 等）以及含 NUL/换行的值（保存与执行双重阻断）；授权撤销后已暂停在人工审批的任务经 Web/MCP 恢复执行时由执行器再次复核并以 `ENV_TARGET_NOT_ALLOWED` 快速失败，不再进入缺陷分析/报告；新增 `tests/test_security_phase1_paths.py`。
 - 管理接口认证（`backend/security/admin_auth.py`）：所有 `/api/*` 控制面接口默认要求管理员认证，支持 `Authorization: Bearer`、HttpOnly 会话 Cookie、`POST /api/auth/login` 与登录限流；本机回环浏览器可通过 loopback bootstrap 自动建立会话，远端/共享部署使用显式 `ADMIN_API_TOKEN`。前端新增 `AuthGate` 登录/引导界面。
 - 密钥加密落库（`backend/security/secrets.py`）：模型 API Key、目标凭据/请求头、Runtime 环境变量使用 Fernet（`SECRET_ENCRYPTION_KEY` 或 0600 权限自动生成密钥文件）加密；启动时幂等迁移旧明文；删除 Provider/Runtime 时清理历史配置版本中的旧密钥；历史版本与回滚不回显明文。
 - 配置乐观并发：配置保存/回滚支持 `expected_version`，版本冲突返回 HTTP 409；平台配置写入使用跨进程文件锁。

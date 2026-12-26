@@ -271,7 +271,7 @@ def test_runtime_executable_and_workdir_boundaries(isolated_env, tmp_path, monke
         assert "允许列表" in resp.text or "不合法" in resp.text
 
 
-def test_secret_redaction_for_trace_excerpts_and_raw_outputs(tmp_path):
+def test_secret_redaction_for_trace_excerpts_and_raw_outputs(tmp_path, isolated_env):
     secret = "sk-live-SUPERSECRET123456"
     bearer = "Bearer abcdefghijklmnop123456"
     text = f"Authorization: {bearer} api_key={secret} https://user:pass@example.com/x"
@@ -327,3 +327,55 @@ def test_secret_redaction_for_trace_excerpts_and_raw_outputs(tmp_path):
     assert "abcdefghijklmnop" not in excerpt and "login-password" not in excerpt and "querysecret" not in excerpt and secret not in excerpt
     response = _redact_response(json.dumps({"token": "issued-token-value", "data": {"refresh_token": "refresh-value"}}))
     assert "issued-token-value" not in response and "refresh-value" not in response
+
+    from backend.agents.llm import LLMClient
+
+    client = LLMClient(isolated_env, task_id="raw-task")
+    client._save_raw("test_design_agent", 1, f"model echoed {secret} and {bearer}")
+    raw_file = isolated_env.runs_dir / "raw-task" / "raw" / "test_design_agent.attempt1.txt"
+    saved = raw_file.read_text(encoding="utf-8")
+    assert secret not in saved and "abcdefghijklmnop" not in saved
+
+
+def test_invalid_runtime_environment_cannot_be_saved_or_executed(isolated_env, tmp_path):
+    from fastapi.testclient import TestClient
+    from pydantic import ValidationError
+
+    from backend.main import app
+    from tests.support import ADMIN_HEADERS
+
+    settings = isolated_env
+    base = {"type": "command", "command": [sys.executable, "-c", "pass"], "append_task_file": False}
+    bad_configs = [
+        {**base, "env": {"BAD-NAME": "x"}},
+        {**base, "env": {"TESTPILOT_AGENT_ROLE": "spoof"}},
+        {**base, "env": {"LD_PRELOAD": "/tmp/evil.so"}},
+        {**base, "env": {"PYTHONPATH": "ok\x00evil"}},
+        {**base, "env": {"PYTHONPATH": "line1\nline2"}},
+        {**base, "env_from": ["OPENAI_API_KEY"]},
+        {**base, "env_from": ["TESTPILOT_AGENT_TASK_FILE"]},
+        {**base, "env_from": ["LD_PRELOAD"]},
+        {**base, "env_from": ["BAD-NAME"]},
+    ]
+    for cfg in bad_configs:
+        with pytest.raises((RuntimeConfigurationError, ValidationError)):
+            CommandRuntime(cfg)
+
+    # Legitimate sensitive literal values stay allowed (encrypted at rest), custom vars and PYTHONPATH too.
+    ok = CommandRuntime({**base, "env": {"API_TOKEN": "literal-secret", "PYTHONPATH": str(PROJECT_ROOT)}, "env_from": ["LLM_MODE"]})
+    assert ok.describe()["env_from"] == ["LLM_MODE"]
+
+    with TestClient(app, headers=ADMIN_HEADERS) as client:
+        for env, env_from in [
+            ({"TESTPILOT_AGENT_ROLE": "spoof"}, []),
+            ({"LD_PRELOAD": "/tmp/evil.so"}, []),
+            ({}, ["OPENAI_API_KEY"]),
+            ({}, ["LD_PRELOAD"]),
+        ]:
+            resp = client.post(
+                "/api/system/runtimes/profiles",
+                json={"name": "bad-env-runtime", "kind": "command", "command": [sys.executable, "-c", "pass"], "env": env, "env_from": env_from},
+            )
+            assert resp.status_code in {400, 422}, resp.text
+        profiles = client.get("/api/system/runtimes").json()
+        assert all(p.get("name") != "bad-env-runtime" for p in profiles.get("profiles") or [])
