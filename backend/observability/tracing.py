@@ -68,6 +68,25 @@ class _NullObservation:
 _NULL_OBSERVATION = _NullObservation()
 
 
+def normalize_langfuse_usage(usage: dict[str, Any]) -> dict[str, Any]:
+    """Map common LLM token names to Langfuse's standard input/output/total keys."""
+    aliases = {
+        "prompt_tokens": "input",
+        "completion_tokens": "output",
+        "total_tokens": "total",
+        "input_tokens": "input",
+        "output_tokens": "output",
+    }
+    normalized: dict[str, Any] = {}
+    for key, value in usage.items():
+        if value is None:
+            continue
+        normalized[aliases.get(key, key)] = value
+    if "total" not in normalized and isinstance(normalized.get("input"), (int, float)) and isinstance(normalized.get("output"), (int, float)):
+        normalized["total"] = normalized["input"] + normalized["output"]
+    return normalized
+
+
 class _SafeObservation:
     """Wrapper that never lets a Langfuse/OTel error break business code."""
 
@@ -77,6 +96,8 @@ class _SafeObservation:
     def update(self, **kwargs: Any) -> None:
         try:
             payload = {k: v for k, v in kwargs.items() if v is not None}
+            if isinstance(payload.get("usage_details"), dict):
+                payload["usage_details"] = normalize_langfuse_usage(payload["usage_details"])
             if payload:
                 self._observation.update(**payload)
         except Exception:  # noqa: BLE001 - observability must be best-effort
@@ -102,8 +123,61 @@ class LangfuseTracer:
         self.settings = settings or get_settings()
         self._client = client
         self._client_failed = False
+        self.auth_checked = False
+        self.degraded_reason: str | None = None
+        self.auth_error = ""
         # An explicitly injected client is always active (used by tests / custom wiring).
         self.enabled = client is not None or self.settings.langfuse_configured
+
+    def _safe_text(self, value: Any, limit: int = 240) -> str:
+        text = str(value)
+        for secret in (self.settings.langfuse_secret_key, self.settings.langfuse_public_key):
+            if secret:
+                text = text.replace(secret, "***")
+        return text[:limit]
+
+    def verify_connection(self) -> bool:
+        """Authenticate once against Langfuse; on failure mark this tracer degraded.
+
+        The workflow never depends on Langfuse, so an invalid key, wrong host or
+        unreachable cloud endpoint must fall back to the local JSONL backend with
+        an explicit ``degraded_reason`` instead of silently dropping spans.
+        """
+        if not self.enabled:
+            return False
+        client = self.client
+        if client is None:
+            self.enabled = False
+            self.degraded_reason = self.degraded_reason or "langfuse_sdk_unavailable"
+            return False
+        probe = getattr(client, "auth_check", None)
+        if not callable(probe):
+            self.auth_checked = True
+            return True
+        try:
+            ok = bool(probe())
+        except Exception as exc:  # noqa: BLE001 - network/auth failures must never break startup
+            self.enabled = False
+            self.auth_checked = False
+            self.degraded_reason = "langfuse_unreachable"
+            self.auth_error = self._safe_text(f"{type(exc).__name__}: {exc}")
+            logger.warning(
+                "Langfuse auth probe failed (%s); falling back to local JSONL tracing: %s",
+                self.degraded_reason,
+                self._safe_text(exc),
+            )
+            return False
+        if not ok:
+            self.enabled = False
+            self.auth_checked = False
+            self.degraded_reason = "langfuse_auth_failed"
+            self.auth_error = "Langfuse rejected the configured public/secret key"
+            logger.warning("Langfuse rejected the configured credentials; falling back to local JSONL tracing")
+            return False
+        self.auth_checked = True
+        self.degraded_reason = None
+        self.auth_error = ""
+        return True
 
     # ------------------------------------------------------------------ client
     @property
@@ -130,6 +204,7 @@ class LangfuseTracer:
                 logger.warning("Langfuse client initialisation failed; tracing disabled: %s", exc)
                 self._client_failed = True
                 self.enabled = False
+                self.degraded_reason = "langfuse_sdk_unavailable"
         return self._client
 
     def describe(self) -> dict[str, Any]:
@@ -142,6 +217,8 @@ class LangfuseTracer:
             "provider": "langfuse",
             "enabled": bool(self.enabled),
             "configured": configured,
+            "auth_checked": self.auth_checked,
+            "degraded_reason": self.degraded_reason,
             "host": self.settings.langfuse_host,
             "environment": self.settings.langfuse_environment,
             "release": self.settings.langfuse_effective_release,
@@ -251,7 +328,15 @@ class LangfuseTracer:
                 input=input,
                 metadata=meta,
             ) as observation:
-                yield TraceHandle(enabled=True, trace_id=trace_id, observation=observation)
+                # get_trace_url uses the SDK's cached project id (no per-task network call).
+                url = self.trace_url(trace_id)
+                yield TraceHandle(
+                    enabled=True,
+                    trace_id=trace_id,
+                    url=url,
+                    observation=observation,
+                    provider="langfuse",
+                )
         except BaseException:
             exc_info = sys.exc_info()
             raise
@@ -664,13 +749,15 @@ class ObservabilityTracer:
             )
             if langfuse_ready:
                 candidate = LangfuseTracer(self.settings, client=langfuse_client)
+                if candidate.enabled and langfuse_client is None and self.settings.langfuse_auth_check:
+                    candidate.verify_connection()
+                self._langfuse = candidate
                 if candidate.enabled:
-                    self._langfuse = candidate
                     self.effective_mode = "langfuse"
                 else:
                     self.effective_mode = "local"
                     self.degraded = True
-                    self.degraded_reason = "langfuse_unavailable"
+                    self.degraded_reason = candidate.degraded_reason or "langfuse_unavailable"
             else:
                 self.effective_mode = "local"
                 self.degraded = True
@@ -714,6 +801,8 @@ class ObservabilityTracer:
                 "effective_mode": effective,
                 "degraded": degraded,
                 "degraded_reason": reason,
+                "auth_checked": bool(getattr(self._langfuse, "auth_checked", False)),
+                "auth_check_enabled": bool(self.settings.langfuse_auth_check),
                 "local_trace_enabled": bool(self.enabled and self._local is not None),
                 "local_trace": "runs/{task_id}/trace.jsonl" if (self.enabled and self._local is not None) else None,
                 "local_mirror_enabled": bool(self.enabled and self._local is not None),
@@ -862,6 +951,7 @@ def _settings_key(settings: Settings) -> tuple[Any, ...]:
         settings.normalized_observability_mode,
         str(settings.runs_dir),
         settings.langfuse_enabled,
+        settings.langfuse_auth_check,
         settings.langfuse_public_key,
         settings.langfuse_secret_key,
         settings.langfuse_host,

@@ -3,7 +3,9 @@ from __future__ import annotations
 from tests.support import ADMIN_HEADERS
 
 import json
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -216,6 +218,80 @@ def test_auto_with_keys_uses_langfuse_and_keeps_local_mirror(tmp_path):
     assert {event["name"] for event in local_events} == {"task.run", "node.test_design_agent"}
 
 
+def test_langfuse_auth_probe_failure_degrades_to_local_without_leaking_keys(tmp_path, monkeypatch):
+    secret = "sk-lf-super-secret-value"
+    public = "pk-lf-public-value"
+
+    class _RejectingClient:
+        def auth_check(self):
+            return False
+
+    class _UnreachableClient:
+        def auth_check(self):
+            raise ConnectionError(f"cannot reach host with key {secret} / {public}")
+
+    settings = _settings(
+        tmp_path,
+        observability_mode="langfuse",
+        langfuse_public_key=public,
+        langfuse_secret_key=secret,
+        langfuse_host="https://langfuse.invalid",
+    )
+
+    rejected = LangfuseTracer(settings, client=_RejectingClient())
+    assert rejected.verify_connection() is False
+    assert rejected.enabled is False
+    assert rejected.degraded_reason == "langfuse_auth_failed"
+    assert rejected.auth_checked is False
+
+    unreachable = LangfuseTracer(settings, client=_UnreachableClient())
+    assert unreachable.verify_connection() is False
+    assert unreachable.enabled is False
+    assert unreachable.degraded_reason == "langfuse_unreachable"
+    assert secret not in unreachable.auth_error and public not in unreachable.auth_error
+    assert "***" in unreachable.auth_error
+
+    # The facade must select the local fallback and surface the precise degradation reason.
+    monkeypatch.setattr(LangfuseTracer, "client", property(lambda self: _RejectingClient()))
+    tracer = ObservabilityTracer(settings)
+    info = tracer.describe()
+    assert info["mode"] == "langfuse"
+    assert info["effective_mode"] == "local"
+    assert info["provider"] == "local"
+    assert info["degraded"] is True
+    assert info["degraded_reason"] == "langfuse_auth_failed"
+    assert info["auth_checked"] is False
+    assert info["local_fallback"] is True
+    with tracer.task_context("task-auth-degraded") as handle:
+        assert handle.provider == "local"
+    assert len(tracer.local_trace_events("task-auth-degraded")) == 1
+
+
+def test_langfuse_task_handle_exposes_trace_url_when_client_provides_it(tmp_path, monkeypatch):
+    class _ObsCM:
+        def __enter__(self):
+            return SimpleNamespace(update=lambda **kwargs: None)
+
+        def __exit__(self, *exc):
+            return False
+
+    class _UrlClient:
+        def get_trace_url(self, trace_id=None):
+            return f"https://langfuse.example/project/p1/traces/{trace_id}"
+
+        def start_as_current_observation(self, **kwargs):
+            return _ObsCM()
+
+    monkeypatch.setattr("langfuse.propagate_attributes", lambda **kwargs: nullcontext())
+    settings = _settings(tmp_path, observability_mode="langfuse")
+    tracer = LangfuseTracer(settings, client=_UrlClient())
+    task_id = "task-url-001"
+    expected = f"https://langfuse.example/project/p1/traces/{trace_id_for_task(task_id)}"
+    with tracer.task_context(task_id) as handle:
+        assert handle.provider == "langfuse"
+        assert handle.url == expected
+
+
 def test_auto_with_langfuse_disabled_is_off_legacy_compatible(tmp_path):
     settings = _settings(tmp_path, observability_mode="auto", langfuse_enabled=False)
     tracer = ObservabilityTracer(settings)
@@ -224,6 +300,57 @@ def test_auto_with_langfuse_disabled_is_off_legacy_compatible(tmp_path):
     assert info["effective_mode"] == "off"
     assert info["provider"] == "none"
     assert tracer.enabled is False
+
+
+def test_trace_endpoint_does_not_overwrite_recorded_langfuse_backend(isolated_env, monkeypatch):
+    from backend.api import tasks as tasks_api
+    from backend.schemas.task import TaskCreate
+    from backend.services.events import update_task
+    from backend.services.tasks import create_task
+
+    settings = isolated_env
+    task = create_task(
+        TaskCreate(
+            title="Langfuse backend regression",
+            requirement_text="用户只能查询自己的订单，已发货订单不能取消。",
+            target_base_url=settings.mock_api_base_url,
+        ),
+        settings=settings,
+    )
+    trace_dir = Path(settings.runs_dir) / task["id"]
+    trace_dir.mkdir(parents=True, exist_ok=True)
+    (trace_dir / "trace.jsonl").write_text(json.dumps({"name": "task.run"}) + "\n", encoding="utf-8")
+    trace_id = trace_id_for_task(task["id"])
+    update_task(task["id"], trace_id=trace_id, trace_backend="langfuse", trace_url="https://langfuse.example/trace/x")
+
+    class _FakeLangfuseTracer:
+        enabled = True
+
+        def describe(self):
+            return {
+                "provider": "langfuse",
+                "mode": "langfuse",
+                "effective_mode": "langfuse",
+                "degraded": False,
+                "degraded_reason": None,
+                "auth_checked": True,
+            }
+
+        def trace_id_for(self, value):
+            return trace_id_for_task(value)
+
+        def trace_url(self, value):
+            return f"https://langfuse.example/trace/{value}"
+
+    monkeypatch.setattr(tasks_api, "get_tracer", lambda _settings: _FakeLangfuseTracer())
+    payload = tasks_api.task_trace_endpoint(task["id"])
+    assert payload["provider"] == "langfuse"
+    assert payload["trace_url"] == "https://langfuse.example/trace/x"
+    assert payload["local_trace_available"] is True
+
+    from backend.services.tasks import get_task
+
+    assert get_task(task["id"])["trace_provider"] == "langfuse"
 
 
 def test_workflow_api_exposes_local_trace_and_health_when_degraded(isolated_env, monkeypatch):

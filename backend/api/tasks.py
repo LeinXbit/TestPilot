@@ -172,7 +172,8 @@ def task_trace_endpoint(task_id: str) -> dict:
             update_task(task_id, trace_url=trace_url)
     local_path = Path(settings.runs_dir) / task_id / "trace.jsonl"
     local_available = local_path.exists()
-    if local_available and not task.get("trace_backend"):
+    # get_task() exposes trace_backend as trace_provider; never overwrite a recorded Langfuse backend.
+    if local_available and str(task.get("trace_provider") or "none") == "none":
         update_task(task_id, trace_backend="local")
     return {
         "task_id": task_id,

@@ -1,6 +1,7 @@
 """Application configuration loaded from environment / .env."""
 from __future__ import annotations
 
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -36,7 +37,9 @@ def _abs_path(value: str | Path) -> Path:
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=str(PROJECT_ROOT / ".env"),
+        # TESTPILOT_ENV_FILE lets tests/deployments point at a specific env file;
+        # automated tests set it to a nonexistent path so local developer secrets are never loaded.
+        env_file=(os.environ.get("TESTPILOT_ENV_FILE") or str(PROJECT_ROOT / ".env")),
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,
@@ -83,6 +86,10 @@ class Settings(BaseSettings):
     # Optional Langfuse observability (task -> Trace, LangGraph node -> Span, LLM call -> Generation).
     # Tracing is disabled automatically when public/secret keys are blank; the core workflow never depends on it.
     langfuse_enabled: bool = True
+    # Run one blocking auth/connectivity probe when Langfuse is selected for the first time.
+    # On failure tracing degrades to local JSONL instead of claiming Langfuse is active.
+    # Set false to trust configured credentials without a network probe (air-gapped/offline dev).
+    langfuse_auth_check: bool = True
     langfuse_public_key: str = ""
     langfuse_secret_key: str = ""
     langfuse_host: str = "http://127.0.0.1:3000"

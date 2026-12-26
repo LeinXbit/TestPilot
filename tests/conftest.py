@@ -14,8 +14,17 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-# Ensure real network LLM is never called during the default test run.
+# Ensure real network LLM / observability backends are never called during the default test run.
+# Point Settings at a nonexistent env file so a developer's local .env (real keys/hosts) is not loaded.
+os.environ.setdefault("TESTPILOT_ENV_FILE", str(PROJECT_ROOT / ".env.test-isolated"))
 os.environ.setdefault("LLM_MODE", "offline")
+os.environ["OBSERVABILITY_MODE"] = "auto"
+os.environ["LANGFUSE_ENABLED"] = "true"
+os.environ["LANGFUSE_PUBLIC_KEY"] = ""
+os.environ["LANGFUSE_SECRET_KEY"] = ""
+os.environ["LANGFUSE_HOST"] = "http://127.0.0.1:3000"
+os.environ["LANGFUSE_ENVIRONMENT"] = "test"
+os.environ["LANGFUSE_AUTH_CHECK"] = "true"
 
 
 def _free_port() -> int:

@@ -14,6 +14,9 @@
 
 ### Changed
 
+- Langfuse 集成加固：首次启用时通过 `auth_check()` 探测凭据与连通性（`LANGFUSE_AUTH_CHECK`，默认开启）；Key 被拒绝、服务不可达或 SDK 初始化失败时优雅降级到本地 JSONL，并给出精确 `degraded_reason`（`langfuse_auth_failed` / `langfuse_unreachable`），探测错误文本会脱敏 Key。
+- 任务启动时即解析并持久化 Langfuse `trace_url`，控制台可直接跳转对应 Trace；`/health` 增加 `langfuse_auth_checked`。
+- 测试隔离：`TESTPILOT_ENV_FILE` 可指定配置文件路径，自动化测试指向不存在的环境文件，避免读取开发者本地 `.env` 中的真实密钥或向外部 Langfuse 发送测试 Trace。
 - 外部命令 Runtime 安全加固：环境变量白名单继承、`env_from` 拒绝敏感变量与 `TESTPILOT_*`、输出字节上限、进程树终止、未保存的命令 Runtime 内联测试返回 403。
 - 安全默认值收紧：新建测试目标默认未授权（`authorized=false`）；目标鉴权信息、敏感请求头在 API 响应中脱敏；CORS 默认只允许控制台来源，忽略通配符配置。
 - `docker-compose.yml` 的 MySQL root 密码改为必须由环境变量 `MYSQL_ROOT_PASSWORD` 注入，不再硬编码默认密码。

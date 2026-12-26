@@ -41,6 +41,25 @@ class _FakeLLMTracer:
 
 
 # --------------------------------------------------------------------------- tests
+def test_usage_details_are_normalized_for_langfuse_standard_keys():
+    assert tracing.normalize_langfuse_usage({"prompt_tokens": 12, "completion_tokens": 4}) == {
+        "input": 12,
+        "output": 4,
+        "total": 16,
+    }
+    assert tracing.normalize_langfuse_usage({"input_tokens": 7, "output_tokens": 3, "total_tokens": 10}) == {
+        "input": 7,
+        "output": 3,
+        "total": 10,
+    }
+    assert tracing.normalize_langfuse_usage({"input": 2, "output": 1, "custom": 5}) == {
+        "input": 2,
+        "output": 1,
+        "total": 3,
+        "custom": 5,
+    }
+
+
 def test_trace_id_is_deterministic_and_matches_langfuse_seed():
     from langfuse import Langfuse
 

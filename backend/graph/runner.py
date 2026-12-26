@@ -103,6 +103,11 @@ def run_task(
             input=trace_input,
             metadata={"task_id": task_id, "title": task.title[:160], "resume": bool(resume)},
         ) as task_trace:
+            if task_trace.url:
+                try:
+                    update_task(task_id, trace_url=task_trace.url)
+                except Exception:  # noqa: BLE001 - trace URL persistence is best-effort
+                    logger.debug("failed to persist trace_url for task %s", task_id, exc_info=True)
             cancelled = False
             if job_id and is_cancel_requested(job_id):
                 cancelled = True

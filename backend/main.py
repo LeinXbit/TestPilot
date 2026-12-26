@@ -147,6 +147,7 @@ def health() -> dict:
         "observability_provider": info.get("provider"),
         "observability_degraded": bool(info.get("degraded")),
         "observability_degraded_reason": info.get("degraded_reason"),
+        "langfuse_auth_checked": bool(info.get("auth_checked")),
         "local_trace_enabled": bool(info.get("local_trace_enabled")),
         "auth_required": True,
         "ui": "/ui/" if _DIST_DIR.exists() else None,

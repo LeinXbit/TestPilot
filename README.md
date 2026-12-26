@@ -187,12 +187,14 @@ Runtime 配置默认通过控制台或上述 REST API 管理。`AGENT_RUNTIMES_J
 | --- | --- |
 | `auto`（默认） | 配置了 Langfuse Key 时启用 Langfuse 并写入本地 JSONL 镜像；未配置时自动降级为本地 JSONL，标记 `degraded=true` |
 | `local` | 只写 `runs/{task_id}/trace.jsonl`，不加载 Langfuse SDK |
-| `langfuse` | 优先 Langfuse；Key 缺失或 SDK 不可用时降级到本地 JSONL |
+| `langfuse` | 优先 Langfuse；Key 缺失、SDK 不可用、认证失败或服务不可达时降级到本地 JSONL，并给出 `degraded_reason`（`langfuse_not_configured` / `langfuse_auth_failed` / `langfuse_unreachable`） |
 | `off` | 关闭追踪 |
 
-- **任务 → Trace**：`trace_id = sha256(task_id)[:16]`，持久化 `trace_id`、`trace_url`、`trace_backend`。
+- **Langfuse 云配置**：`LANGFUSE_HOST` 填项目所在区域地址（EU `https://cloud.langfuse.com`，US `https://us.cloud.langfuse.com`），并设置 `LANGFUSE_PUBLIC_KEY`、`LANGFUSE_SECRET_KEY`、`LANGFUSE_ENVIRONMENT`（如 `developer`）。密钥只放在本地 `.env` 或部署环境变量中，不进入仓库。
+- **启动探测与降级**：`LANGFUSE_AUTH_CHECK=true`（默认）会在首次使用时用 `auth_check()` 校验凭据与连通性；失败时自动切换本地 JSONL，健康检查与 `/api/system/observability` 会显示实际生效模式和降级原因，测试主链路不受影响。离线环境可设 `LANGFUSE_AUTH_CHECK=false` 跳过网络探测。
+- **任务 → Trace**：`trace_id = sha256(task_id)[:16]`，任务运行时即持久化 `trace_id`、`trace_url`、`trace_backend`；控制台可直接跳转 Langfuse Trace 页面。
 - **节点 → Span / 模型调用 → Generation**：记录节点耗时、模型、Prompt 版本、尝试序号与 Token；离线桩不产生 Generation。
-- **查看方式**：控制台 **可观测性** 或运行详情的 **Trace 与日志** 查看时间线、事件日志、节点级成本与 JSON 详情。
+- **查看方式**：控制台 **可观测性** 或运行详情的 **Trace 与日志** 查看时间线、事件日志、节点级成本与 JSON 详情；本地 JSONL 始终作为镜像/回退保留。
 
 ## Golden Dataset 与系统评估
 
