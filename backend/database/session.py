@@ -68,6 +68,9 @@ def _ensure_sqlite_columns(engine: Engine) -> None:
         "test_cases": {
             "review_json": "JSON DEFAULT '{}'",
         },
+        "test_targets": {
+            "authorized_scope_json": "JSON",
+        },
         "executions": {
             "request_excerpt": "TEXT DEFAULT ''",
         },

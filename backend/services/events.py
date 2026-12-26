@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 
 from backend.database.models import Task, TaskEvent, utcnow
 from backend.database.session import session_scope
+from backend.security.redaction import redact_payload
 
 
 def log_event(
@@ -23,7 +24,7 @@ def log_event(
             seq=int(max_seq) + 1,
             node=node,
             event_type=event_type,
-            payload_json=payload or {},
+            payload_json=redact_payload(payload or {}),
             duration_ms=duration_ms,
         )
         session.add(event)

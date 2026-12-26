@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from backend.config import Settings, get_settings, normalize_observability_mode
+from backend.security.redaction import redact_payload, redact_secrets
 
 logger = logging.getLogger("testpilot.tracing")
 
@@ -96,6 +97,7 @@ class _SafeObservation:
     def update(self, **kwargs: Any) -> None:
         try:
             payload = {k: v for k, v in kwargs.items() if v is not None}
+            payload = redact_payload(payload)
             if isinstance(payload.get("usage_details"), dict):
                 payload["usage_details"] = normalize_langfuse_usage(payload["usage_details"])
             if payload:
@@ -262,6 +264,10 @@ class LangfuseTracer:
             return
         cm = None
         observation = None
+        # Redact before either local persistence or remote Langfuse export.
+        for field_name in ("input", "output", "metadata", "model_parameters", "status_message"):
+            if kwargs.get(field_name) is not None:
+                kwargs[field_name] = redact_payload(kwargs[field_name])
         try:
             cm = client.start_as_current_observation(**kwargs)
             observation = cm.__enter__()
@@ -443,7 +449,9 @@ class LocalTraceStore:
         try:
             path = self.path_for(task_id)
             path.parent.mkdir(parents=True, exist_ok=True)
-            line = json.dumps(record, ensure_ascii=False, default=str)
+            # Final safety net: no secret reaches trace.jsonl even if a caller forgot to redact.
+            safe_record = redact_payload(record)
+            line = json.dumps(safe_record, ensure_ascii=False, default=str)
             with self._lock:
                 with path.open("a", encoding="utf-8") as handle:
                     handle.write(line + "\n")
@@ -487,6 +495,7 @@ class _LocalObservation:
         with self._lock:
             if self._closed:
                 return
+            kwargs = redact_payload(kwargs)
             for key, value in kwargs.items():
                 if value is None:
                     continue
@@ -586,17 +595,17 @@ class LocalTracer:
             "type": as_type,
             "name": name,
             "started_at": _utc_iso(),
-            "input": input,
-            "output": output,
-            "metadata": meta,
+            "input": redact_payload(input),
+            "output": redact_payload(output),
+            "metadata": redact_payload(meta),
             "status": "ok",
         }
         if model:
             record["model"] = model
         if model_parameters:
-            record["model_parameters"] = model_parameters
+            record["model_parameters"] = redact_payload(model_parameters)
         if usage_details:
-            record["usage"] = usage_details
+            record["usage"] = redact_payload(usage_details)
         if version:
             record["version"] = version
         started = time.perf_counter()

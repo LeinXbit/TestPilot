@@ -119,6 +119,21 @@ class Settings(BaseSettings):
     allowed_target_hosts: str = "127.0.0.1,localhost"
     mock_bug_mode: bool = False
 
+    # ---------------------------------------------------------------- outbound safety (Phase 1)
+    # Special-use ranges (link-local/metadata, multicast, unspecified, reserved) are denied
+    # even for explicitly authorized targets unless this escape hatch is enabled.
+    target_allow_special_ips: bool = False
+    # Local OpenAPI spec files may only be read from these directories (comma separated,
+    # relative paths resolve against PROJECT_ROOT). Blank = project root only.
+    openapi_allowed_dirs: str = ""
+    openapi_max_bytes: int = 2 * 1024 * 1024
+    # External command Agent Runtime policy. Only listed executable basenames may run and
+    # explicit executable paths must live in PATH, the project venv or runtime_allowed_bin_dirs.
+    runtime_allowed_executables: str = "python,python3,node,npx,codex,claude,uv,uvx"
+    runtime_allowed_bin_dirs: str = ""
+    # Working directories for external runtimes must stay inside these roots (comma separated).
+    runtime_allowed_work_dirs: str = ""
+
     # ---------------------------------------------------------------- control-plane security
     # Explicit admin token for HTTP API access. When blank, a random token is generated
     # on first use and stored in admin_token_file (default: data/admin_token, chmod 600).

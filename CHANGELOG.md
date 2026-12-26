@@ -4,6 +4,13 @@
 
 ### Added
 
+- 阶段一安全基线加固（SEC-01～SEC-06）：
+  - 统一 Target 授权入口 `backend/services/target_access.py`：REST / MCP / CLI / Core 创建任务与执行前复核共用同一解析器，修复 `target_key="tgt:<id>"` 绕过授权、`target_id` 与 `target_key` 冲突以及仅按 hostname 匹配导致端口/Scheme 绕过的问题；目标变更地址自动撤销授权，需重新确认。
+  - 目标授权范围固定 `Scheme/Host/Port/Resolved IP`（`TestTarget.authorized_scope_json`，SQLite 自动补列），执行前与 Inspector 校验 DNS 解析不超出授权范围；重定向统一禁止跟随；链路本地/元数据、组播、未指定、保留地址默认拒绝，显式授权的 localhost/内网/Docker 目标保持可用。
+  - OpenAPI 导入安全：本地文档仅限 `OPENAPI_ALLOWED_DIRS`（默认项目根目录）且拒绝路径穿越与符号链接；URL 下载限制内网同源/主机白名单、大小上限 `OPENAPI_MAX_BYTES`、超时且不跟随重定向；YAML 禁止锚点/别名；补齐 `PyYAML` 依赖声明。
+  - 外部命令 Runtime 边界：可执行文件白名单（`RUNTIME_ALLOWED_EXECUTABLES`）+ 可信目录（PATH/项目虚拟环境/`RUNTIME_ALLOWED_BIN_DIRS`）、`working_dir` 限制在项目根或 `RUNTIME_ALLOWED_WORK_DIRS`；保存 Runtime Profile 时即校验并写入含可执行文件/工作目录的审计摘要；POSIX 资源限制增加内存/文件描述符上限；仍明确“命令白名单≠OS 沙箱”。
+  - 敏感信息回归保护：请求/响应证据、LLM 原始输出、本地 Trace JSONL、Langfuse 观测、任务事件统一脱敏（Bearer/Basic、Provider/Langfuse Key、JWT、URL 凭据、敏感字段与查询参数）；请求头不再保留真实凭据片段。
+- `tests/test_security_phase1.py` 覆盖授权绕过、范围固定、DNS 越界、特殊地址、OpenAPI 路径/重定向/大小/YAML、Runtime 白名单与脱敏。
 - 管理接口认证（`backend/security/admin_auth.py`）：所有 `/api/*` 控制面接口默认要求管理员认证，支持 `Authorization: Bearer`、HttpOnly 会话 Cookie、`POST /api/auth/login` 与登录限流；本机回环浏览器可通过 loopback bootstrap 自动建立会话，远端/共享部署使用显式 `ADMIN_API_TOKEN`。前端新增 `AuthGate` 登录/引导界面。
 - 密钥加密落库（`backend/security/secrets.py`）：模型 API Key、目标凭据/请求头、Runtime 环境变量使用 Fernet（`SECRET_ENCRYPTION_KEY` 或 0600 权限自动生成密钥文件）加密；启动时幂等迁移旧明文；删除 Provider/Runtime 时清理历史配置版本中的旧密钥；历史版本与回滚不回显明文。
 - 配置乐观并发：配置保存/回滚支持 `expected_version`，版本冲突返回 HTTP 409；平台配置写入使用跨进程文件锁。

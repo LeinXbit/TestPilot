@@ -71,6 +71,8 @@ class TestTarget(Base):
     timeout_s: Mapped[float] = mapped_column(Float, default=15.0)
     allow_write: Mapped[bool] = mapped_column(Boolean, default=False)
     authorized: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Pinned scheme/host/port/resolved IP scope captured when the target is explicitly authorized.
+    authorized_scope_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 

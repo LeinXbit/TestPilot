@@ -6,8 +6,8 @@ from typing import Any
 from backend.config import Settings, get_settings
 from backend.core.errors import CoreError, CoreValidationError
 from backend.core.views import require_project
+from backend.services.target_access import TargetAccessError, resolve_task_target
 from backend.services.targets import inspect_target
-from backend.targets import get_adapter
 
 
 def analyze_contract(
@@ -28,8 +28,11 @@ def analyze_contract(
         raise CoreValidationError("provide project_id or target_key")
     key = str(target_key)
     try:
-        adapter = get_adapter(key, settings)
+        resolved = resolve_task_target(target_key=key, settings=settings)
+        adapter = resolved.adapter
         profile = adapter.profile(settings)
+    except TargetAccessError as exc:
+        raise CoreValidationError(str(exc)) from exc
     except ValueError as exc:
         raise CoreValidationError(str(exc)) from exc
     except Exception as exc:  # noqa: BLE001

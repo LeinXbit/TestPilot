@@ -21,6 +21,7 @@ from backend.database.models import (
 from backend.database.session import session_scope
 from backend.schemas.task import TaskCreate
 from backend.services.events import serialize_event
+from backend.services.target_access import resolve_task_target
 from backend.targets import get_adapter
 
 
@@ -40,33 +41,17 @@ def create_task(payload: TaskCreate, settings: Settings | None = None) -> dict[s
         if not requirement_text:
             raise ValueError("需求文本不能为空")
 
-        target_key = (payload.target_key or "").strip() or None
-        target_id = (payload.target_id or "").strip() or None
-        supplied_base = (payload.target_base_url or "").rstrip("/")
-        raw_target: dict[str, Any] | None = None
-        if target_id:
-            from backend.services.targets import get_target
-
-            raw_target = get_target(target_id, settings, raw=True)
-            if raw_target is None:
-                raise ValueError(f"target {target_id} not found")
-            if not raw_target.get("authorized"):
-                raise ValueError(f"target {target_id} 尚未授权，请先在测试目标中确认授权")
-            target_key = f"tgt:{target_id}"
-            supplied_base = supplied_base or str(raw_target.get("base_url") or "").rstrip("/")
-        if not target_key:
-            if not supplied_base:
-                raise ValueError("请显式选择测试目标（已配置目标 target_id、内置示例 target_key 或显式 base_url）")
-            if supplied_base == settings.mock_api_base_url.rstrip("/"):
-                target_key = "mock_shop"
-            elif supplied_base == settings.gin_vue_admin_base_url.rstrip("/"):
-                target_key = "gin_vue_admin"
-            else:
-                raise ValueError("使用自定义 base_url 时必须同时提供 target_key（如 tgt:<id>）或 target_id，避免隐含默认适配器")
-        adapter = get_adapter(target_key, settings)
-        explicit_base = supplied_base or adapter.default_base_url
-        if not explicit_base:
-            raise ValueError(f"target {target_key} has no base URL")
+        # Single authorization gate shared by REST, MCP, CLI and internal callers.
+        resolved = resolve_task_target(
+            target_key=payload.target_key,
+            target_id=payload.target_id,
+            target_base_url=payload.target_base_url,
+            settings=settings,
+        )
+        adapter = resolved.adapter
+        explicit_base = resolved.base_url
+        target_key = resolved.adapter_key
+        target_id = resolved.target_id
 
         model_override = (payload.model_override or "").strip() or None
         if model_override:

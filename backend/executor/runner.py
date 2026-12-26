@@ -91,9 +91,20 @@ def _parse_observations(path: Path) -> dict[str, dict[str, Any]]:
 
 
 def _host_allowed(target_base_url: str, settings: Settings, target_key: str | None = None) -> bool:
-    from backend.services.targets import is_host_allowed
+    """Compatibility helper: allowlisted host or authorized configured target scope."""
+    from backend.services.target_access import is_target_allowed
 
-    return is_host_allowed(target_base_url, settings, target_key)
+    return is_target_allowed(target_base_url, settings, target_key)
+
+
+def _resolve_execution_adapter(target_key: str, target_base_url: str, settings: Settings):
+    """Re-check authorization/scope immediately before any outbound request."""
+    from backend.services.target_access import TargetAccessError, resolve_execution_adapter
+
+    try:
+        return resolve_execution_adapter(target_key, target_base_url, settings), None
+    except (TargetAccessError, ValueError) as exc:
+        return None, f"ENV_TARGET_NOT_ALLOWED: {exc}"
 
 
 def run_suite(
@@ -107,8 +118,9 @@ def run_suite(
     if not cases:
         return []
     original_cases = list(cases)
-    if not _host_allowed(target_base_url, settings, target_key):
-        return _error_results(cases, f"ENV_TARGET_NOT_ALLOWED: {target_base_url} 不在允许的主机白名单中")
+    resolved, access_error = _resolve_execution_adapter(target_key, target_base_url, settings)
+    if resolved is None:
+        return _error_results(cases, access_error or "ENV_TARGET_NOT_ALLOWED")
 
     settings.ensure_dirs()
     run_dir = Path(settings.runs_dir) / task_id
@@ -118,10 +130,8 @@ def run_suite(
         if target.exists():
             target.unlink()
 
+    adapter, target_base_url = resolved
     try:
-        from backend.targets import get_adapter
-
-        adapter = get_adapter(target_key, settings)
         placeholder_map = adapter.prepare_fixtures(target_base_url, settings)
     except Exception as exc:  # noqa: BLE001
         return _error_results(cases, f"ENV_PREPARE: {exc}")

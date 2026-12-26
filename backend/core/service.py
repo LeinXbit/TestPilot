@@ -58,7 +58,6 @@ from backend.services.project_artifacts import (
     requirement_analysis_info,
     save_approval,
 )
-from backend.services.targets import is_host_allowed
 
 logger = logging.getLogger(__name__)
 
@@ -82,14 +81,6 @@ def create_task(payload: TaskCreate, settings: Settings | None = None, *, source
     settings = settings or get_settings()
     settings.ensure_dirs()
     init_db()
-    supplied_base = (payload.target_base_url or "").strip().rstrip("/")
-    if supplied_base:
-        effective_key = payload.target_key or (f"tgt:{payload.target_id}" if payload.target_id else None)
-        if not is_host_allowed(supplied_base, settings, target_key=effective_key):
-            raise CoreValidationError(
-                f"base_url host is not allowed for this integration: {supplied_base}. "
-                "Use a configured built-in target, an authorized target_id, or an allowed local host."
-            )
     try:
         task = task_service.create_task(payload, settings)
     except ValueError as exc:

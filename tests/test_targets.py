@@ -57,8 +57,11 @@ def _spec(tmp_path):
 
 
 def test_openapi_parser_normalizes_endpoints(tmp_path):
+    from backend.config import get_settings
+
     path, doc = _spec(tmp_path)
-    loaded = load_openapi_document(str(path), settings=None)  # type: ignore[arg-type]
+    settings = get_settings().model_copy(update={"openapi_allowed_dirs": str(tmp_path)})
+    loaded = load_openapi_document(str(path), settings=settings)
     endpoints = parse_openapi_endpoints(loaded, allow_write=False)
     assert {(e["method"], e["path"]) for e in endpoints} == {("GET", "/pets"), ("POST", "/pets"), ("GET", "/pets/{id}")}
     post = next(e for e in endpoints if e["method"] == "POST")
@@ -106,6 +109,8 @@ def test_configured_http_target_crud_and_adapter(isolated_env, mock_server):
 
 def test_openapi_target_inspector_ready_and_unauthorized_block(isolated_env, mock_server, tmp_path):
     settings = isolated_env
+    # Local spec files must live inside OPENAPI_ALLOWED_DIRS; tests opt into pytest tmp_path.
+    settings.openapi_allowed_dirs = str(tmp_path)
     path, _ = _spec(tmp_path)
     created = create_target(
         TargetCreate(
@@ -139,15 +144,18 @@ def test_explicit_authorization_allows_registered_host(isolated_env, monkeypatch
         TargetCreate(
             name="Scoped Host",
             adapter_type="http",
-            base_url="http://example.test:8080",
+            base_url="http://localhost:8080",
             endpoints=[EndpointSpec(method="GET", path="/ping")],
             authorized=True,
         ),
         settings,
     )
-    assert is_host_allowed("http://example.test:8080/ping", settings, created["adapter_key"]) is True
+    assert is_host_allowed("http://localhost:8080/ping", settings, created["adapter_key"]) is True
     assert is_host_allowed("http://other.test:8080/ping", settings, created["adapter_key"]) is False
-    assert is_host_allowed("http://example.test:8080/ping", settings) is False
+    assert is_host_allowed("http://localhost:8080/ping", settings) is False
+    # Scheme/port are part of the authorized scope.
+    assert is_host_allowed("http://localhost:8081/ping", settings, created["adapter_key"]) is False
+    assert is_host_allowed("https://localhost:8080/ping", settings, created["adapter_key"]) is False
 
 
 def test_builtin_targets_still_resolve(isolated_env):

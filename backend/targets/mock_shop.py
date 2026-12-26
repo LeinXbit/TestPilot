@@ -24,7 +24,9 @@ class MockShopAdapter(TargetAdapter):
 
     @property
     def default_base_url(self) -> str:
-        return "http://127.0.0.1:8001"
+        from backend.config import get_settings
+
+        return get_settings().mock_api_base_url
 
     def endpoints(self, settings: Settings) -> list[dict[str, Any]]:
         return API_OPERATIONS

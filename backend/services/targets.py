@@ -14,8 +14,16 @@ from backend.config import Settings, get_settings
 from backend.database.models import TestTarget
 from backend.database.session import session_scope
 from backend.schemas.target import TargetCreate, TargetUpdate
+from backend.security.network import NetworkPolicyError, inspect_url, parse_http_url
 from backend.security.redaction import is_sensitive_key, mask_mapping, merge_masked_mapping
 from backend.security.secrets import decrypt_sensitive, encrypt_sensitive
+from backend.services.target_access import (
+    TargetAccessError,
+    authorize_scope,
+    is_target_allowed,
+    validate_target_url,
+    verify_configured_target,
+)
 from backend.targets.configurable import ConfigurableHttpAdapter, build_configured_adapter, load_openapi_document, parse_openapi_endpoints
 
 SECRET_KEYS = {"token", "api_key", "password"}
@@ -67,6 +75,7 @@ def serialize_target(row: TestTarget) -> dict[str, Any]:
         "timeout_s": row.timeout_s,
         "allow_write": row.allow_write,
         "authorized": row.authorized,
+        "authorized_scope": dict(row.authorized_scope_json) if getattr(row, "authorized_scope_json", None) else None,
         "created_at": _iso(row.created_at),
         "updated_at": _iso(row.updated_at),
         "kind": "configured",
@@ -74,13 +83,10 @@ def serialize_target(row: TestTarget) -> dict[str, Any]:
 
 
 def _validate_base_url(base_url: str, settings: Settings) -> str:
-    # The local control plane may register any http/https target the operator owns.
-    # The host allowlist is enforced separately for external MCP base_url overrides.
-    value = (base_url or "").strip().rstrip("/")
-    parsed = urlparse(value)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        raise ValueError("base_url 必须是合法的 http/https 地址")
-    return value
+    try:
+        return validate_target_url(base_url, settings)
+    except TargetAccessError as exc:
+        raise ValueError(str(exc)) from exc
 
 
 def create_target(payload: TargetCreate, settings: Settings | None = None) -> dict[str, Any]:
@@ -91,7 +97,7 @@ def create_target(payload: TargetCreate, settings: Settings | None = None) -> di
     if payload.adapter_type == "openapi":
         if not spec_url:
             raise ValueError("OpenAPI 目标必须提供 spec_url（本地 OpenAPI JSON/YAML 路径或 URL）")
-        doc = load_openapi_document(spec_url, settings, timeout_s=payload.timeout_s)
+        doc = load_openapi_document(spec_url, settings, timeout_s=payload.timeout_s, target_base_url=base_url)
         endpoints = parse_openapi_endpoints(doc, allow_write=payload.allow_write)
         if not endpoints:
             raise ValueError("OpenAPI 文档中没有可导入的接口")
@@ -104,6 +110,12 @@ def create_target(payload: TargetCreate, settings: Settings | None = None) -> di
             raise ValueError(f"接口路径必须以 / 开头：{path}")
         ep["method"] = method
         ep["path"] = path
+    scope: dict[str, Any] | None = None
+    if payload.authorized:
+        try:
+            scope = authorize_scope(base_url, settings)
+        except TargetAccessError as exc:
+            raise ValueError(str(exc)) from exc
     with session_scope() as session:
         row = TestTarget(
             id=str(uuid.uuid4()),
@@ -120,6 +132,7 @@ def create_target(payload: TargetCreate, settings: Settings | None = None) -> di
             timeout_s=payload.timeout_s,
             allow_write=payload.allow_write,
             authorized=payload.authorized,
+            authorized_scope_json=scope,
         )
         session.add(row)
         session.flush()
@@ -142,6 +155,7 @@ def get_target(target_id: str, settings: Settings | None = None, *, raw: bool = 
             # Unmasked values for adapter resolution only; never returned by HTTP handlers.
             data["auth_config"] = _stored_auth(row)
             data["headers"] = _stored_headers(row)
+            data["authorized_scope"] = dict(row.authorized_scope_json) if row.authorized_scope_json else None
             return data
         return serialize_target(row)
 
@@ -153,8 +167,15 @@ def update_target(target_id: str, payload: TargetUpdate, settings: Settings | No
         if row is None:
             raise KeyError(target_id)
         data = payload.model_dump(exclude_unset=True)
-        if "base_url" in data and data["base_url"]:
+        base_changed = bool("base_url" in data and data["base_url"])
+        auth_requested = data.get("authorized") if "authorized" in data else None
+        if base_changed:
             row.base_url = _validate_base_url(str(data["base_url"]), settings)
+            # Changing the destination invalidates prior authorization unless the same update
+            # explicitly re-authorizes the new destination.
+            if auth_requested is None:
+                row.authorized = False
+                row.authorized_scope_json = None
         if "name" in data and data["name"]:
             row.name = str(data["name"]).strip()
         if "adapter_type" in data and data["adapter_type"]:
@@ -181,9 +202,22 @@ def update_target(target_id: str, payload: TargetUpdate, settings: Settings | No
             row.authorized = bool(data["authorized"])
         if data.get("endpoints") is not None:
             row.endpoints_json = [e.model_dump() if hasattr(e, "model_dump") else dict(e) for e in data["endpoints"]]
+        if row.authorized:
+            if base_changed or auth_requested is True or not row.authorized_scope_json:
+                try:
+                    row.authorized_scope_json = authorize_scope(row.base_url, settings)
+                except TargetAccessError as exc:
+                    raise ValueError(str(exc)) from exc
+        else:
+            row.authorized_scope_json = None
         # Re-import OpenAPI spec whenever type/spec/write scope changes.
         if row.adapter_type == "openapi" and ({"spec_url", "adapter_type", "allow_write"} & set(data.keys())):
-            doc = load_openapi_document(str(row.spec_url or ""), settings, timeout_s=float(row.timeout_s or 10))
+            doc = load_openapi_document(
+                str(row.spec_url or ""),
+                settings,
+                timeout_s=float(row.timeout_s or 10),
+                target_base_url=row.base_url,
+            )
             row.endpoints_json = parse_openapi_endpoints(doc, allow_write=row.allow_write)
         if row.adapter_type == "http" and not (row.endpoints_json or []):
             raise ValueError("HTTP 目标至少需要配置一个接口")
@@ -217,21 +251,8 @@ def target_adapter_public(raw: dict[str, Any], settings: Settings) -> Configurab
 
 
 def is_host_allowed(target_base_url: str, settings: Settings, target_key: str | None = None) -> bool:
-    """Explicit host allowlist OR a user-authorized configured target with matching host."""
-    parsed = urlparse(target_base_url)
-    if parsed.scheme not in {"http", "https"}:
-        return False
-    host = (parsed.hostname or "").lower()
-    from backend.services.system_config import effective_allowed_hosts
-
-    if host in effective_allowed_hosts(settings):
-        return True
-    if target_key and target_key.startswith("tgt:"):
-        raw = get_target(target_key.split(":", 1)[1], settings, raw=True)
-        if raw and raw.get("authorized"):
-            target_parsed = urlparse(str(raw.get("base_url") or ""))
-            return (target_parsed.hostname or "").lower() == host
-    return False
+    """Check explicit host allowlist or a user-authorized configured target (scheme/host/port/IP)."""
+    return is_target_allowed(target_base_url, settings, target_key)
 
 
 # ------------------------------------------------------------------ Environment Inspector
@@ -239,15 +260,23 @@ def _check(check_id: str, label: str, status: str, detail: str = "", blocking: b
     return {"id": check_id, "label": label, "status": status, "detail": detail, "blocking": blocking}
 
 
-def _reachability(base_url: str, timeout_s: float) -> tuple[bool, str]:
+def _reachability(base_url: str, timeout_s: float, settings: Settings | None = None) -> tuple[bool, str]:
+    settings = settings or get_settings()
     try:
-        with httpx.Client(timeout=timeout_s) as client:
+        inspect_url(base_url, allow_special=settings.target_allow_special_ips, label="base_url")
+    except NetworkPolicyError as exc:
+        return False, f"网络策略拒绝：{exc}"
+    try:
+        # Never follow redirects: an authorized target must not bounce probes elsewhere.
+        with httpx.Client(timeout=timeout_s, follow_redirects=False) as client:
             response = client.get(base_url)
+        if 300 <= response.status_code < 400:
+            return True, f"HTTP {response.status_code}（重定向被安全策略阻止，未跟随）"
         return True, f"HTTP {response.status_code}（服务可访问）"
     except Exception as exc:  # noqa: BLE001
         try:
-            parsed = urlparse(base_url)
-            with socket.create_connection((parsed.hostname or "", parsed.port or 80), timeout=min(timeout_s, 3.0)):
+            parsed = parse_http_url(base_url)
+            with socket.create_connection((parsed.host, parsed.port), timeout=min(timeout_s, 3.0)):
                 return True, "TCP 端口可连接（HTTP 探测失败，可能仅允许特定路径）"
         except Exception:
             return False, f"无法连接：{type(exc).__name__}: {str(exc)[:160]}"
@@ -287,57 +316,78 @@ def inspect_target(target_key: str, settings: Settings | None = None) -> dict[st
         auth_type = str(raw.get("auth_type") or "none")
         timeout_s = float(raw.get("timeout_s") or 10)
         checks.append(_check("authorization", "目标授权", "pass" if authorized else "fail", "用户已确认测试目标与范围" if authorized else "目标尚未明确授权，禁止启动测试"))
-        reachable, detail = _reachability(base_url, timeout_s)
-        checks.append(_check("connectivity", "目标服务连接", "pass" if reachable else "fail", detail))
-        try:
-            endpoints = adapter.endpoints(settings)
-            checks.append(_check("discovery", "接口发现", "pass" if endpoints else "fail", f"发现 {len(endpoints)} 个接口（{raw.get('adapter_type')}）"))
-        except Exception as exc:  # noqa: BLE001
-            checks.append(_check("discovery", "接口发现", "fail", str(exc)[:200]))
-        if raw.get("adapter_type") == "openapi":
+        scope_ok = False
+        if authorized:
             try:
-                doc = load_openapi_document(str(raw.get("spec_url") or ""), settings, timeout_s=timeout_s)
-                ops = sum(1 for item in (doc.get("paths") or {}).values() if isinstance(item, dict) for m in item if m.lower() in {"get", "post", "put", "patch", "delete"})
-                checks.append(_check("openapi", "OpenAPI 文档解析", "pass", f"解析成功，共 {ops} 个操作"))
+                verify_configured_target(raw, base_url, settings)
+                scope_ok = True
+                checks.append(_check("access_scope", "目标访问范围", "pass", "Scheme / Host / Port / Resolved IP 与授权范围一致，重定向不跟随"))
+            except (TargetAccessError, ValueError) as exc:
+                checks.append(_check("access_scope", "目标访问范围", "fail", str(exc)[:240]))
+        if authorized and scope_ok:
+            reachable, detail = _reachability(base_url, timeout_s, settings)
+            checks.append(_check("connectivity", "目标服务连接", "pass" if reachable else "fail", detail))
+            try:
+                endpoints = adapter.endpoints(settings)
+                checks.append(_check("discovery", "接口发现", "pass" if endpoints else "fail", f"发现 {len(endpoints)} 个接口（{raw.get('adapter_type')}）"))
             except Exception as exc:  # noqa: BLE001
-                checks.append(_check("openapi", "OpenAPI 文档解析", "fail", str(exc)[:200]))
-        if auth_type == "none":
-            checks.append(_check("auth", "身份认证", "pass", "目标声明无需鉴权"))
-        else:
-            configured = any(bool(raw.get("auth_config", {}).get(k)) for k in SECRET_KEYS)
-            checks.append(_check("auth", "身份认证", "pass" if configured else "fail", "鉴权凭据已配置（执行器准备夹具时使用）" if configured else f"auth_type={auth_type} 但未配置凭据"))
+                checks.append(_check("discovery", "接口发现", "fail", str(exc)[:200]))
+            if raw.get("adapter_type") == "openapi":
+                try:
+                    doc = load_openapi_document(str(raw.get("spec_url") or ""), settings, timeout_s=timeout_s, target_base_url=base_url)
+                    ops = sum(1 for item in (doc.get("paths") or {}).values() if isinstance(item, dict) for m in item if m.lower() in {"get", "post", "put", "patch", "delete"})
+                    checks.append(_check("openapi", "OpenAPI 文档解析", "pass", f"解析成功，共 {ops} 个操作"))
+                except Exception as exc:  # noqa: BLE001
+                    checks.append(_check("openapi", "OpenAPI 文档解析", "fail", str(exc)[:200]))
+            if auth_type == "none":
+                checks.append(_check("auth", "身份认证", "pass", "目标声明无需鉴权"))
+            else:
+                configured = any(bool(raw.get("auth_config", {}).get(k)) for k in SECRET_KEYS)
+                checks.append(_check("auth", "身份认证", "pass" if configured else "fail", "鉴权凭据已配置（执行器准备夹具时使用）" if configured else f"auth_type={auth_type} 但未配置凭据"))
         checks.append(_check("safety", "测试范围与写操作", "fail" if (environment == "production" and allow_write) else ("warn" if allow_write else "pass"), "生产环境禁止写操作" if (environment == "production" and allow_write) else ("已允许写操作（请谨慎）" if allow_write else "只读/安全探测模式"), blocking=environment == "production" and allow_write))
     else:
-        key = target_key or "gin_vue_admin"
+        key = target_key or "mock_shop"
         base_url = settings.gin_vue_admin_base_url if key == "gin_vue_admin" else settings.mock_api_base_url
         name = "Gin-Vue-Admin" if key == "gin_vue_admin" else "Mock Shop"
         checks.append(_check("authorization", "目标授权", "pass", "内置本地开发目标，已由本地配置授权"))
-        reachable, detail = _reachability(base_url, 8.0)
-        checks.append(_check("connectivity", "目标服务连接", "pass" if reachable else "fail", detail))
+        builtin_ok = True
         try:
-            from backend.targets import get_adapter
+            from backend.services.target_access import _verify_builtin_base
+            from backend.targets import get_adapter as _get_builtin_adapter
 
-            adapter = get_adapter(key, settings)
-            endpoints = adapter.endpoints(settings)
-            checks.append(_check("discovery", "接口发现", "pass" if endpoints else "fail", f"发现 {len(endpoints)} 个接口"))
-            discovery = adapter.discover(settings)
-            if discovery.get("available"):
-                checks.append(_check("openapi", "OpenAPI/Swagger 校验", "pass", f"已校验 {len(discovery.get('verified') or [])} 个端点，missing={len(discovery.get('missing') or [])}"))
-            else:
-                checks.append(_check("openapi", "OpenAPI/Swagger 校验", "warn", str(discovery.get("error") or "使用静态接口目录"), blocking=False))
-            if key == "gin_vue_admin":
-                try:
-                    fixtures = adapter.prepare_fixtures(base_url, settings)
-                    checks.append(_check("auth", "身份认证", "pass" if fixtures.get("token:admin") else "fail", "管理员预登录成功，验证码夹具就绪" if fixtures.get("token:admin") else "未获得管理员 token"))
-                except Exception as exc:  # noqa: BLE001
-                    checks.append(_check("auth", "身份认证", "fail", str(exc)[:200]))
-                ok, redis_detail = _redis_reachable(settings.redis_url)
-                checks.append(_check("dependencies", "依赖服务（Redis 缓存）", "pass" if ok else "warn", redis_detail, blocking=False))
-            else:
-                checks.append(_check("auth", "身份认证", "pass", "Mock Shop 使用内置夹具账号"))
-            checks.append(_check("safety", "测试范围与写操作", "pass", "仅本地 Mock/开发目标，写操作受夹具白名单约束"))
+            builtin_adapter = _get_builtin_adapter(key, settings)
+            _verify_builtin_base(builtin_adapter, base_url, settings)
+            checks.append(_check("access_scope", "目标访问范围", "pass", "内置目标地址与本地配置一致"))
         except Exception as exc:  # noqa: BLE001
-            checks.append(_check("adapter", "适配器准备", "fail", str(exc)[:200]))
+            builtin_ok = False
+            checks.append(_check("access_scope", "目标访问范围", "fail", str(exc)[:240]))
+        if builtin_ok:
+            reachable, detail = _reachability(base_url, 8.0, settings)
+            checks.append(_check("connectivity", "目标服务连接", "pass" if reachable else "fail", detail))
+            try:
+                from backend.targets import get_adapter
+
+                adapter = get_adapter(key, settings)
+                endpoints = adapter.endpoints(settings)
+                checks.append(_check("discovery", "接口发现", "pass" if endpoints else "fail", f"发现 {len(endpoints)} 个接口"))
+                discovery = adapter.discover(settings)
+                if discovery.get("available"):
+                    checks.append(_check("openapi", "OpenAPI/Swagger 校验", "pass", f"已校验 {len(discovery.get('verified') or [])} 个端点，missing={len(discovery.get('missing') or [])}"))
+                else:
+                    checks.append(_check("openapi", "OpenAPI/Swagger 校验", "warn", str(discovery.get("error") or "使用静态接口目录"), blocking=False))
+                if key == "gin_vue_admin":
+                    try:
+                        fixtures = adapter.prepare_fixtures(base_url, settings)
+                        checks.append(_check("auth", "身份认证", "pass" if fixtures.get("token:admin") else "fail", "管理员预登录成功，验证码夹具就绪" if fixtures.get("token:admin") else "未获得管理员 token"))
+                    except Exception as exc:  # noqa: BLE001
+                        checks.append(_check("auth", "身份认证", "fail", str(exc)[:200]))
+                    ok, redis_detail = _redis_reachable(settings.redis_url)
+                    checks.append(_check("dependencies", "依赖服务（Redis 缓存）", "pass" if ok else "warn", redis_detail, blocking=False))
+                else:
+                    checks.append(_check("auth", "身份认证", "pass", "Mock Shop 使用内置夹具账号"))
+                checks.append(_check("safety", "测试范围与写操作", "pass", "仅本地 Mock/开发目标，写操作受夹具白名单约束"))
+            except Exception as exc:  # noqa: BLE001
+                checks.append(_check("adapter", "适配器准备", "fail", str(exc)[:200]))
 
     ready = not any(c["status"] == "fail" and c.get("blocking", True) for c in checks)
     return {

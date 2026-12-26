@@ -13,10 +13,23 @@ from typing import Any
 
 import httpx
 
-from backend.config import PROJECT_ROOT, Settings
+from backend.config import PROJECT_ROOT, Settings, get_settings
+from backend.security.network import NetworkPolicyError, host_in_allowlist, inspect_url, parse_http_url
 from backend.targets.base import FixturePreparationError, TargetAdapter
 
 HTTP_METHODS = ("get", "post", "put", "patch", "delete")
+
+
+def _allowed_spec_roots(settings: Settings) -> list[Path]:
+    raw = (settings.openapi_allowed_dirs or "").strip()
+    entries = [item.strip() for item in raw.split(",") if item.strip()] if raw else ["."]
+    roots: list[Path] = []
+    for entry in entries:
+        path = Path(entry)
+        if not path.is_absolute():
+            path = PROJECT_ROOT / path
+        roots.append(path.resolve())
+    return roots
 
 
 def _resolve_spec_location(spec_url: str, settings: Settings) -> Path | None:
@@ -24,35 +37,141 @@ def _resolve_spec_location(spec_url: str, settings: Settings) -> Path | None:
         return None
     if spec_url.startswith(("http://", "https://")):
         return None
-    path = Path(spec_url)
-    if not path.is_absolute():
-        path = PROJECT_ROOT / path
-    return path
+    if "\x00" in spec_url:
+        raise ValueError("OpenAPI 文档路径包含非法字符")
+    raw_path = Path(spec_url)
+    candidate = raw_path if raw_path.is_absolute() else (PROJECT_ROOT / raw_path)
+    resolved = candidate.resolve(strict=False)
+    roots = _allowed_spec_roots(settings)
+    matched_root: Path | None = None
+    for root in roots:
+        if resolved == root or root in resolved.parents:
+            matched_root = root
+            break
+    if matched_root is None:
+        raise ValueError(
+            "OpenAPI 本地文档只能从允许目录读取（OPENAPI_ALLOWED_DIRS，默认项目根目录）；"
+            f"拒绝路径：{spec_url}"
+        )
+    # Reject symlinks anywhere under the allowed root so a link cannot escape the directory.
+    probe = matched_root
+    for part in resolved.relative_to(matched_root).parts:
+        probe = probe / part
+        if probe.is_symlink():
+            raise ValueError(f"OpenAPI 文档路径不允许包含符号链接：{spec_url}")
+    return resolved
 
 
-def load_openapi_document(spec_url: str, settings: Settings, timeout_s: float | None = None) -> dict[str, Any]:
-    """Load a Swagger/OpenAPI JSON (or YAML) document from file path or HTTP URL."""
+def _effective_allowed_hosts(settings: Settings) -> set[str]:
+    try:
+        from backend.services.system_config import effective_allowed_hosts
+
+        return set(effective_allowed_hosts(settings))
+    except Exception:  # noqa: BLE001
+        return set(settings.allowed_hosts)
+
+
+def _fetch_openapi_url(url: str, settings: Settings, timeout_s: float | None, target_base_url: str | None) -> str:
+    try:
+        parsed, rows = inspect_url(url, allow_special=settings.target_allow_special_ips, label="spec_url")
+    except NetworkPolicyError as exc:
+        raise ValueError(str(exc)) from exc
+    categories = {row["category"] for row in rows}
+    if categories & {"private", "loopback"}:
+        same_origin = False
+        if target_base_url:
+            try:
+                same_origin = parse_http_url(target_base_url).origin == parsed.origin
+            except NetworkPolicyError:
+                same_origin = False
+        if not same_origin and not host_in_allowlist(parsed, _effective_allowed_hosts(settings)):
+            raise ValueError(
+                "spec_url 指向内网/回环地址，仅允许与目标 base_url 同源或在 allowed_target_hosts 白名单中的主机"
+            )
+    max_bytes = max(1024, int(settings.openapi_max_bytes))
+    limit_s = min(float(timeout_s or 10.0), 15.0)
+    try:
+        with httpx.Client(timeout=limit_s, follow_redirects=False) as client:
+            with client.stream("GET", url) as response:
+                if 300 <= response.status_code < 400:
+                    raise ValueError("spec_url 返回重定向，已按安全策略拒绝跟随")
+                response.raise_for_status()
+                declared = response.headers.get("content-length")
+                if declared and declared.isdigit() and int(declared) > max_bytes:
+                    raise ValueError(f"OpenAPI 文档超过下载大小限制（{max_bytes} bytes）")
+                chunks: list[bytes] = []
+                total = 0
+                for chunk in response.iter_bytes():
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise ValueError(f"OpenAPI 文档超过下载大小限制（{max_bytes} bytes）")
+                    chunks.append(chunk)
+                data = b"".join(chunks)
+    except ValueError:
+        raise
+    except httpx.TimeoutException as exc:
+        raise ValueError(f"OpenAPI 文档下载超时：{limit_s}s") from exc
+    except httpx.HTTPError as exc:
+        raise ValueError(f"OpenAPI 文档下载失败：{type(exc).__name__}: {str(exc)[:160]}") from exc
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ValueError("OpenAPI 文档不是有效的 UTF-8 文本") from exc
+
+
+def _load_yaml_no_aliases(text: str) -> Any:
+    try:
+        import yaml  # type: ignore[import-untyped]
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError(f"解析 YAML 需要 PyYAML 依赖：{exc}") from exc
+
+    class _NoAliasSafeLoader(yaml.SafeLoader):
+        pass
+
+    original_compose = _NoAliasSafeLoader.compose_node
+
+    def compose_node(self: Any, parent: Any, index: Any) -> Any:
+        if self.check_event(yaml.events.AliasEvent):
+            raise ValueError("OpenAPI YAML 不允许使用锚点/别名（防止别名展开攻击）")
+        return original_compose(self, parent, index)
+
+    _NoAliasSafeLoader.compose_node = compose_node  # type: ignore[assignment]
+    try:
+        return yaml.load(text, Loader=_NoAliasSafeLoader)
+    except ValueError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError(f"YAML 解析失败：{exc}") from exc
+
+
+def load_openapi_document(
+    spec_url: str,
+    settings: Settings | None = None,
+    timeout_s: float | None = None,
+    *,
+    target_base_url: str | None = None,
+) -> dict[str, Any]:
+    """Load a Swagger/OpenAPI JSON (or YAML) document from an allowed file path or HTTP URL."""
+    settings = settings or get_settings()
     if not spec_url:
         raise ValueError("OpenAPI 目标需要 spec_url（文件路径或 URL）")
     if spec_url.startswith(("http://", "https://")):
-        with httpx.Client(timeout=timeout_s or 10.0) as client:
-            response = client.get(spec_url)
-        response.raise_for_status()
-        text = response.text
+        text = _fetch_openapi_url(spec_url, settings, timeout_s, target_base_url)
     else:
         path = _resolve_spec_location(spec_url, settings)
-        if path is None or not path.exists():
+        if path is None or not path.exists() or not path.is_file():
             raise ValueError(f"OpenAPI 文档不存在：{spec_url}")
-        text = path.read_text(encoding="utf-8")
+        max_bytes = max(1024, int(settings.openapi_max_bytes))
+        if path.stat().st_size > max_bytes:
+            raise ValueError(f"OpenAPI 文档超过大小限制（{max_bytes} bytes）")
+        try:
+            text = path.read_text(encoding="utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise ValueError("OpenAPI 文档不是有效的 UTF-8 文本") from exc
     try:
         doc = json.loads(text)
     except json.JSONDecodeError:
-        try:
-            import yaml  # type: ignore[import-untyped]
-
-            doc = yaml.safe_load(text)
-        except Exception as exc:  # noqa: BLE001
-            raise ValueError(f"OpenAPI 文档既不是 JSON 也不是 YAML：{exc}") from exc
+        doc = _load_yaml_no_aliases(text)
     if not isinstance(doc, dict) or not (doc.get("paths") or doc.get("openapi") or doc.get("swagger")):
         raise ValueError("文档不包含 OpenAPI/Swagger 的 paths 字段")
     return doc
@@ -276,7 +395,12 @@ class ConfigurableHttpAdapter(TargetAdapter):
         adapter_type = str(self.target.get("adapter_type") or "http")
         if adapter_type == "openapi":
             try:
-                doc = load_openapi_document(str(self.target.get("spec_url") or ""), settings, timeout_s=float(self.target.get("timeout_s") or 10))
+                doc = load_openapi_document(
+                    str(self.target.get("spec_url") or ""),
+                    settings,
+                    timeout_s=float(self.target.get("timeout_s") or 10),
+                    target_base_url=self._base_url,
+                )
                 self._endpoints_cache = parse_openapi_endpoints(doc, allow_write=bool(self.target.get("allow_write")))
             except Exception:
                 self._endpoints_cache = []
@@ -361,7 +485,12 @@ class ConfigurableHttpAdapter(TargetAdapter):
         adapter_type = str(self.target.get("adapter_type") or "http")
         if adapter_type == "openapi":
             try:
-                doc = load_openapi_document(str(self.target.get("spec_url") or ""), settings, timeout_s=float(self.target.get("timeout_s") or 10))
+                doc = load_openapi_document(
+                    str(self.target.get("spec_url") or ""),
+                    settings,
+                    timeout_s=float(self.target.get("timeout_s") or 10),
+                    target_base_url=self._base_url,
+                )
                 paths = doc.get("paths") or {}
                 operations = sum(1 for item in paths.values() if isinstance(item, dict) for m in item if m.lower() in HTTP_METHODS)
                 endpoints = self.endpoints(settings)

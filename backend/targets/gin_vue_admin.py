@@ -239,7 +239,7 @@ class GinVueAdminAdapter(TargetAdapter):
         base_url = base_url.rstrip("/")
         headers = {"User-Agent": "TestPilot-Fixture/0.2"}
         try:
-            with httpx.Client(base_url=base_url, timeout=max(settings.request_timeout_s, 10.0), headers=headers) as client:
+            with httpx.Client(base_url=base_url, timeout=max(settings.request_timeout_s, 10.0), headers=headers, follow_redirects=False) as client:
                 token = self._login(client, settings.gin_vue_admin_username, settings.gin_vue_admin_password, settings)
                 fresh: list[tuple[str, str]] = []
                 for _ in range(8):

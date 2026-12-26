@@ -20,6 +20,7 @@ from pydantic import BaseModel, ValidationError
 from backend.config import Settings, get_settings
 from backend.llm import resolve_model
 from backend.observability import tracing
+from backend.security.redaction import redact_secrets
 from backend.services.events import add_tokens, log_event, update_task
 
 logger = logging.getLogger(__name__)
@@ -188,7 +189,8 @@ class LLMClient:
             raw_dir = self.settings.runs_dir / self.task_id / "raw"
             raw_dir.mkdir(parents=True, exist_ok=True)
             path = raw_dir / f"{node}.attempt{attempt}.txt"
-            path.write_text(raw or "", encoding="utf-8")
+            # Raw model output is kept for debugging but never with credential-like text.
+            path.write_text(redact_secrets(raw or ""), encoding="utf-8")
         except Exception:  # noqa: BLE001
             logger.debug("raw response save failed", exc_info=True)
 

@@ -23,6 +23,7 @@ if PROJECT_ROOT and PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 from backend.executor.assertions import evaluate_assertions  # noqa: E402
+from backend.security.redaction import redact_payload, redact_secrets  # noqa: E402
 
 SUITE_PATH = Path(os.environ["TESTPILOT_SUITE"])
 RESULTS_PATH = Path(os.environ["TESTPILOT_RESULTS"])
@@ -53,25 +54,42 @@ def _redact_headers(headers: dict) -> dict:
     redacted = {}
     for key, value in (headers or {}).items():
         text = str(value)
-        if str(key).lower() in SENSITIVE_HEADERS and len(text) > 16:
-            # Keep placeholder names / scheme prefix visible but never persist a real secret.
-            redacted[key] = text[:8] + "***" + text[-2:] if not text.startswith("{{") else text
-        elif str(key).lower() in SENSITIVE_HEADERS and len(text) > 10:
-            redacted[key] = text[:6] + "***"
+        if str(key).lower() in SENSITIVE_HEADERS:
+            if text.startswith("{{"):
+                redacted[key] = text  # unresolved placeholder name is not a secret
+            else:
+                scheme = text.split(" ", 1)[0] if " " in text and text.split(" ", 1)[0].lower() in {"bearer", "basic"} else ""
+                redacted[key] = f"{scheme} ***" if scheme else "***"
         else:
-            redacted[key] = text
+            redacted[key] = redact_secrets(text)
     return redacted
 
 
+def _redact_response(text: str) -> str:
+    """Persist response excerpts without credentials even when JSON fields echo tokens."""
+    try:
+        parsed = json.loads(text)
+    except (ValueError, TypeError):
+        return redact_secrets(text)[:EXCERPT_LIMIT]
+    return json.dumps(redact_payload(parsed), ensure_ascii=False, default=str)[:EXCERPT_LIMIT]
+
+
 def _request_excerpt(request: dict) -> str:
+    safe_params = redact_payload(request.get("params"))
+    safe_json = redact_payload(request.get("json"))
+    # Embedded raw JSON strings (rare) also pass through pattern redaction.
+    if isinstance(safe_params, str):
+        safe_params = redact_secrets(safe_params)
+    if isinstance(safe_json, str):
+        safe_json = redact_secrets(safe_json)
     payload = {
         "method": request.get("method"),
-        "path": request.get("path"),
+        "path": redact_secrets(str(request.get("path") or "")),
         "headers": _redact_headers(request.get("headers") or {}),
-        "params": request.get("params"),
-        "json": request.get("json"),
+        "params": safe_params,
+        "json": safe_json,
     }
-    return json.dumps(payload, ensure_ascii=False, default=str)[:REQUEST_EXCERPT_LIMIT]
+    return redact_secrets(json.dumps(payload, ensure_ascii=False, default=str))[:REQUEST_EXCERPT_LIMIT]
 
 
 def _run_case(case: dict) -> None:
@@ -114,7 +132,7 @@ def _run_case(case: dict) -> None:
 
     record["duration_ms"] = round((time.perf_counter() - started) * 1000, 2)
     record["http_status"] = response.status_code
-    record["response_excerpt"] = response.text[:EXCERPT_LIMIT]
+    record["response_excerpt"] = _redact_response(response.text)
     record["status"] = "failed"
 
     expected_status = expected["status_code"]

@@ -52,7 +52,7 @@ def allowed_placeholder_keys() -> set[str]:
 def reset_mock_state(settings: Settings, base_url: str | None = None) -> None:
     base = (base_url or settings.mock_api_base_url).rstrip("/")
     try:
-        with httpx.Client(base_url=base, timeout=settings.request_timeout_s) as client:
+        with httpx.Client(base_url=base, timeout=settings.request_timeout_s, follow_redirects=False) as client:
             response = client.post("/api/admin/reset")
             if response.status_code >= 400:
                 raise FixtureError(f"mock reset failed: HTTP {response.status_code}")
@@ -64,7 +64,7 @@ def reset_mock_state(settings: Settings, base_url: str | None = None) -> None:
 
 def _login(settings: Settings, username: str, password: str, base_url: str | None = None) -> str:
     base = (base_url or settings.mock_api_base_url).rstrip("/")
-    with httpx.Client(base_url=base, timeout=settings.request_timeout_s) as client:
+    with httpx.Client(base_url=base, timeout=settings.request_timeout_s, follow_redirects=False) as client:
         response = client.post("/api/login", json={"username": username, "password": password})
         if response.status_code != 200:
             raise FixtureError(f"pre-login failed for {username}: HTTP {response.status_code} {response.text[:200]}")

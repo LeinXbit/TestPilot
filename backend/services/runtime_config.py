@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import re
 import time
+from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 
-from backend.agent_runtime.base import AGENT_TASK_PROTOCOL, AgentContext, AgentRuntimeError, AgentTask
+from backend.agent_runtime.base import AGENT_TASK_PROTOCOL, AgentContext, AgentRuntimeError, AgentTask, RuntimeConfigurationError
 from backend.agent_runtime.command import CommandRuntime, CommandRuntimeConfig
 from backend.agent_runtime.registry import (
     describe_runtimes,
@@ -128,7 +129,9 @@ def _validate_profile(name: str, data: dict[str, Any], existing: dict[str, Any] 
     raw["env"] = merged_env
     try:
         cfg = CommandRuntimeConfig.model_validate({"type": "command", **raw})
-    except ValidationError as exc:
+        # Enforce executable allowlist + working_dir boundary at save time, not only at run time.
+        CommandRuntime({"type": "command", **cfg.model_dump(exclude={"type"})})
+    except (ValidationError, RuntimeConfigurationError) as exc:
         raise ValueError(f"Runtime Profile 配置不合法：{exc}") from exc
     profile.update(
         {
@@ -195,10 +198,15 @@ def save_runtime_profile(payload: RuntimeProfileInput, settings: Settings | None
     profile = _validate_profile(name, data, existing)
     profiles[name] = profile
     config["profiles"] = profiles
+    executable = str(profile.get("command", [""])[0] if profile.get("command") else "")
+    summary = (
+        f"{'更新' if existing else '新增'} Runtime Profile：{name}"
+        f"（可执行文件：{Path(executable).name or executable}，工作目录：{profile.get('working_dir') or '默认'}）"
+    )
     meta = save_config_version(
         "runtimes",
         config,
-        f"{'更新' if existing else '新增'} Runtime Profile：{name}",
+        summary,
         expected_version=payload.expected_version,
     )
     return {"status": "ok", "profile": _masked_profile(name, profile), "version": meta["version"]}

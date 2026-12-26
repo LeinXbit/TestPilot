@@ -30,8 +30,10 @@ import math
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -49,6 +51,7 @@ from backend.agent_runtime.base import (
     RuntimeConfigurationError,
 )
 from backend.agents.llm import _extract_json
+from backend.config import PROJECT_ROOT, get_settings
 from backend.security.redaction import is_sensitive_key
 
 _SAFE_ENV_KEYS = (
@@ -81,6 +84,107 @@ _SAFE_ENV_KEYS = (
 )
 
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _split_csv(raw: str) -> list[str]:
+    return [item.strip() for item in str(raw or "").split(",") if item.strip()]
+
+
+def _executable_stem(path: Path) -> str:
+    name = path.name.lower()
+    for suffix in (".exe", ".cmd", ".bat", ".com"):
+        if name.endswith(suffix):
+            return name[: -len(suffix)]
+    return name
+
+
+def _allowed_executable_names(settings: Any) -> set[str]:
+    names = {item.lower() for item in _split_csv(getattr(settings, "runtime_allowed_executables", ""))}
+    if not names:
+        # Even an empty override must not silently allow every binary.
+        names = {"python", "python3", "node", "npx", "codex", "claude", "uv", "uvx"}
+    return names
+
+
+def _trusted_executable_dirs(settings: Any) -> list[Path]:
+    dirs: list[Path] = []
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if entry.strip():
+            try:
+                dirs.append(Path(entry.strip()).resolve())
+            except OSError:
+                continue
+    for extra in (Path(sys.executable).resolve().parent, PROJECT_ROOT / ".venv" / "Scripts", PROJECT_ROOT / ".venv" / "bin"):
+        dirs.append(extra.resolve())
+    for entry in _split_csv(getattr(settings, "runtime_allowed_bin_dirs", "")):
+        path = Path(entry)
+        if not path.is_absolute():
+            path = PROJECT_ROOT / path
+        dirs.append(path.resolve())
+    unique: list[Path] = []
+    for item in dirs:
+        if item not in unique:
+            unique.append(item)
+    return unique
+
+
+def _resolve_runtime_executable(command0: str, settings: Any) -> Path:
+    raw = str(command0 or "").strip()
+    if not raw or "\x00" in raw:
+        raise RuntimeConfigurationError("Runtime 可执行文件不能为空或包含非法字符")
+    explicit = Path(raw).is_absolute() or os.sep in raw or (os.altsep and os.altsep in raw)
+    if explicit:
+        candidate = Path(raw)
+        if not candidate.is_absolute():
+            raise RuntimeConfigurationError("Runtime 可执行文件不允许使用相对路径（请使用 PATH 中的命令名或绝对路径）")
+        resolved = candidate.resolve()
+    else:
+        if "/" in raw or "\\" in raw or raw in {".", ".."}:
+            raise RuntimeConfigurationError("Runtime 可执行文件名不合法")
+        found = shutil.which(raw)
+        if not found:
+            raise RuntimeConfigurationError(f"Runtime 可执行文件不在 PATH 中：{raw}")
+        resolved = Path(found).resolve()
+    if not resolved.is_file():
+        raise RuntimeConfigurationError(f"Runtime 可执行文件不存在或不是普通文件：{raw}")
+    stem = _executable_stem(resolved)
+    allowed = _allowed_executable_names(settings)
+    if stem not in allowed:
+        raise RuntimeConfigurationError(
+            f"Runtime 可执行文件 {resolved.name} 不在允许列表（RUNTIME_ALLOWED_EXECUTABLES）中"
+        )
+    trusted = _trusted_executable_dirs(settings)
+    if resolved.parent not in trusted:
+        raise RuntimeConfigurationError(
+            f"Runtime 可执行文件目录不受信任：{resolved.parent}；请安装到 PATH/项目虚拟环境，"
+            "或将其目录加入 RUNTIME_ALLOWED_BIN_DIRS"
+        )
+    return resolved
+
+
+def _resolve_runtime_workdir(working_dir: str | None, settings: Any) -> Path | None:
+    if not working_dir:
+        return None
+    raw = str(working_dir).strip()
+    if "\x00" in raw:
+        raise RuntimeConfigurationError("Runtime working_dir 包含非法字符")
+    candidate = Path(raw).expanduser()
+    if not candidate.is_absolute():
+        candidate = PROJECT_ROOT / candidate
+    resolved = candidate.resolve(strict=False)
+    roots = [PROJECT_ROOT.resolve()]
+    for entry in _split_csv(getattr(settings, "runtime_allowed_work_dirs", "")):
+        path = Path(entry).expanduser()
+        if not path.is_absolute():
+            path = PROJECT_ROOT / path
+        roots.append(path.resolve())
+    if not any(resolved == root or root in resolved.parents for root in roots):
+        raise RuntimeConfigurationError(
+            f"Runtime working_dir 超出允许目录（默认仅项目根目录，可用 RUNTIME_ALLOWED_WORK_DIRS 扩展）：{working_dir}"
+        )
+    if not resolved.is_dir():
+        raise RuntimeConfigurationError(f"Runtime working_dir 不存在或不是目录：{working_dir}")
+    return resolved
 
 
 class CommandRuntimeConfig(BaseModel):
@@ -193,10 +297,18 @@ def _posix_resource_limits(timeout_s: float):
 
     def _apply() -> None:
         resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds + 1))
-        try:
-            resource.setrlimit(resource.RLIMIT_FSIZE, (64 * 1024 * 1024, 64 * 1024 * 1024))
-        except (ValueError, OSError):
-            pass
+        for limit_name, limit_value in (
+            ("RLIMIT_FSIZE", 64 * 1024 * 1024),
+            ("RLIMIT_AS", 1024 * 1024 * 1024),
+            ("RLIMIT_NOFILE", 256),
+        ):
+            limit = getattr(resource, limit_name, None)
+            if limit is None:
+                continue
+            try:
+                resource.setrlimit(limit, (limit_value, limit_value))
+            except (ValueError, OSError):
+                pass
 
     return _apply
 
@@ -209,6 +321,9 @@ class CommandRuntime:
             self.config = config if isinstance(config, CommandRuntimeConfig) else CommandRuntimeConfig.model_validate(config)
         except ValidationError as exc:
             raise RuntimeConfigurationError(f"invalid command runtime config: {exc}") from exc
+        settings = get_settings()
+        self._resolved_executable = _resolve_runtime_executable(self.config.command[0], settings)
+        self._resolved_cwd = _resolve_runtime_workdir(self.config.working_dir, settings)
         executable = Path(self.config.command[0]).name or self.config.command[0]
         self.name = f"command:{executable}"
 
@@ -217,6 +332,7 @@ class CommandRuntime:
             "type": "command",
             "name": self.name,
             "executable": Path(self.config.command[0]).name or self.config.command[0],
+            "executable_path": str(self._resolved_executable),
             "arg_count": len(self.config.command) - 1 + len(self.config.args),
             "timeout_s": self.config.timeout_s,
             "append_task_file": self.config.append_task_file,
@@ -225,6 +341,8 @@ class CommandRuntime:
             "env_from": list(self.config.env_from),
             "max_output_bytes": self.config.max_output_bytes,
             "isolated_environment": True,
+            "executable_policy": "allowlist",
+            "os_sandbox": False,
             "contract": AGENT_TASK_PROTOCOL,
         }
 
@@ -332,16 +450,12 @@ class CommandRuntime:
             "task": task.envelope(),
             "context": context.model_dump(mode="json"),
         }
-        cwd: str | None = None
-        if self.config.working_dir:
-            cwd_path = Path(self.config.working_dir).expanduser()
-            if not cwd_path.is_dir():
-                raise AgentRuntimeError(f"external agent working_dir does not exist or is not a directory: {self.config.working_dir}")
-            cwd = str(cwd_path)
+        cwd: str | None = str(self._resolved_cwd) if self._resolved_cwd is not None else None
         with tempfile.TemporaryDirectory(prefix="testpilot-agent-") as tmp_dir:
             task_file = Path(tmp_dir) / "task.json"
             task_file.write_text(json.dumps(envelope, ensure_ascii=False, indent=2), encoding="utf-8")
             argv = self._argv(task_file)
+            argv[0] = str(self._resolved_executable)
             env = _isolated_environment(self.config)
             env.update(
                 {
