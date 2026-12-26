@@ -28,10 +28,24 @@ if ($Mock) {
 }
 
 Write-Host "启动 TestPilot 后端 + 控制台 :8000 ..."
-Start-Process -FilePath $python -ArgumentList @("-m", "uvicorn", "backend.main:app", "--host", "127.0.0.1", "--port", "8000") -WorkingDirectory $root | Out-Null
-Start-Sleep -Seconds 4
+$server = Start-Process -FilePath $python -ArgumentList @("-m", "uvicorn", "backend.main:app", "--host", "127.0.0.1", "--port", "8000") -WorkingDirectory $root -PassThru
+$ready = $false
+for ($i = 0; $i -lt 30; $i++) {
+    if ($server.HasExited) { break }
+    try {
+        $null = Invoke-RestMethod "http://127.0.0.1:8000/health" -TimeoutSec 2
+        $ready = $true
+        break
+    } catch {
+        Start-Sleep -Seconds 1
+    }
+}
 
 Write-Host ""
+if (-not $ready) {
+    Write-Host "后端启动失败或等待超时。请检查 8000 端口是否被占用，或手动运行 uvicorn backend.main:app --host 127.0.0.1 --port 8000 查看错误。"
+    exit 1
+}
 Write-Host "已启动："
 Write-Host "  TestPilot 控制台 : http://127.0.0.1:8000/ui/"
 Write-Host "  FastAPI 文档     : http://127.0.0.1:8000/docs"
