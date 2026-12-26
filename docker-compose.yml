@@ -1,8 +1,38 @@
-# TestPilot local middleware for development.
-# Core app works without these services (local SQLite + local hash embeddings);
-# start Redis when running gin-vue-admin with Redis-backed captcha/cache, and
-# start Qdrant when switching VECTOR_BACKEND=qdrant.
+# TestPilot deployment and optional middleware.
+# Core app: `docker compose up -d --build` (SQLite + local embeddings by default).
+# Optional middleware: Redis (captcha fixture/cache), Qdrant (vector backend), MySQL (gin-vue-admin).
 services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: testpilot:local
+    container_name: testpilot-app
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: sqlite:////app/data/testpilot.db
+      KNOWLEDGE_DIR: /app/knowledge_base
+      REPORTS_DIR: /app/reports
+      RUNS_DIR: /app/runs
+      ADMIN_TOKEN_FILE: /app/data/admin_token
+      SECRET_KEY_FILE: /app/data/secret.key
+    ports:
+      - "8000:8000"
+    volumes:
+      - testpilot_data:/app/data
+      - testpilot_runs:/app/runs
+      - testpilot_reports:/app/reports
+      - testpilot_kb_custom:/app/knowledge_base/custom
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
   redis:
     image: redis:7-alpine
     container_name: testpilot-redis
@@ -17,7 +47,6 @@ services:
       retries: 10
 
   qdrant:
-    &qdrant
     image: qdrant/qdrant:latest
     container_name: testpilot-qdrant
     profiles: ["vector"]
@@ -35,7 +64,8 @@ services:
     profiles: ["mysql"]
     environment:
       # Never commit real credentials: export MYSQL_ROOT_PASSWORD before `docker compose --profile mysql up`.
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD must be set in your environment}
+      # Empty default keeps unrelated `docker compose up` working; MySQL itself refuses to start without it.
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-}
       MYSQL_DATABASE: gva
     ports:
       - "3307:3306"
@@ -44,5 +74,9 @@ services:
     restart: unless-stopped
 
 volumes:
+  testpilot_data:
+  testpilot_runs:
+  testpilot_reports:
+  testpilot_kb_custom:
   testpilot_qdrant:
   testpilot_mysql:

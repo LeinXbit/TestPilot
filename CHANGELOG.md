@@ -22,6 +22,12 @@
   - Worker 租约与心跳：新增 `lease_owner`（`hostname:pid:instance`）与 `lease_expires_at`；心跳按 `JOB_HEARTBEAT_TIMEOUT_S` 续租，只有当前持有者可以续租/完成。租约过期、同机 owner 进程退出或心跳超时后，读取状态或启动核对会把作业标记为 `interrupted`、对应任务标记为 `interrupted` 并记录审计事件；API Server 重启不会误判其他健康 Worker（含远端持有有效租约的 Worker）的任务。
   - 恢复原则明确为“持久化不等于自动恢复”：中断任务不自动重放（可能已发出有副作用的 HTTP 请求），保留原作业记录与检查点，需用户显式点击重试，由状态机与唯一活动约束保证重复重试幂等；取消、审批与终态均保持幂等/不可逆语义。
   - 补充 `tests/test_task_lifecycle_stage2.py`，并调整 `tests/test_reliability_jobs.py` 以模拟旧进程租约；前端任务状态、运行详情与需求用例页支持显示和重试 `interrupted` 任务。
+- 阶段三工程验收与可维护性收尾：
+  - Alembic 数据库迁移：新增 `alembic.ini`、`migrations/`（`0001_initial`）与旧库兼容补齐模块 `backend/database/legacy.py`；启动时自动升级到 head，旧库补齐缺失表/列/索引并保留已有数据，迁移失败抛出明确错误；提供手动 `alembic upgrade head` / `alembic current`，并新增全新库与旧库升级测试 `tests/test_migrations_stage3.py`。
+  - 后端职责拆分：`backend/core/service.py` 拆出后台 worker 循环（`workers.py`）与任务取消/重试/作业查询（`job_control.py`）；`backend/services/targets.py` 拆出连通性探测（`target_probes.py`）与 Environment Inspector（`target_inspector.py`），保留原入口薄封装与测试替换点。
+  - 前端页面拆分：`RunDetailPage` 抽出概览面板与执行证据弹窗；`AgentRuntimePage` 抽出 Runtime Profile 卡片、角色绑定与降级策略、协议与安全边界、生效矩阵、测试记录组件。
+  - Docker 部署与恢复：新增多阶段 `Dockerfile` 与启动入口，构建前端静态产物，容器启动时先执行迁移并校验版本；`docker-compose.yml` 增加 `app` 服务、健康检查以及 SQLite/运行产物/报告/自定义知识库持久化卷，重启或替换容器后数据保留。
+  - CI 完整验收：干净环境 `pip install -e ".[dev]"` + 全量 pytest + Alembic 全新库迁移冒烟 + 前端 typecheck/unit/build + Docker 镜像构建与容器健康检查。
 - 控制台运行详情页支持取消确认、重试/从检查点继续与后台任务记录面板；测试运行列表增加已取消筛选。
 - Core Service 按职责拆分：`backend/core/` 新增 `state.py`、`views.py`、`contract.py`、`requirements.py`、`reporting.py`；前端拆出 `components/TargetCards.tsx` 与 `components/runtime/`（共享 helper、模型配置弹窗、运行时配置弹窗）。
 - 测试与工程：`tests/test_security_baseline.py`、`tests/test_security_config.py`、`tests/test_reliability_jobs.py`；前端业务组件测试 `frontend/src/components/business.test.tsx`；GitHub Actions CI 执行后端 pytest 与前端 typecheck/test/build；E2E `console-smoke.mjs` 在干净数据库上自动通过公共 API 准备已完成任务，不依赖库中历史数据；`.env.example` 补充认证、密钥、CORS 与任务超时配置说明。

@@ -90,6 +90,32 @@ docker compose up -d redis
 
 服务默认仅监听 `127.0.0.1:8000`。不要将未配置 `ADMIN_API_TOKEN` 的实例直接暴露到公网；如需跨主机访问，请显式配置强 Token 与反向代理 HTTPS，并调整 `CORS_ALLOW_ORIGINS`。
 
+### 3.1 Docker 部署
+
+镜像内置前端静态产物，容器启动时先执行 `alembic upgrade head`，迁移失败会直接退出，不会带着不一致的数据库对外提供服务。SQLite 数据库、运行产物、报告和自定义知识库通过命名卷持久化；镜像不包含 `.env` 与本机数据。
+
+```powershell
+# 可选：准备 .env；远程访问请设置强随机 ADMIN_API_TOKEN
+Copy-Item .env.example .env
+docker compose up -d --build
+# 健康检查与数据库版本
+Invoke-RestMethod http://127.0.0.1:8000/health
+docker compose exec app python -m alembic current
+```
+
+升级镜像或重启后，命名卷中的数据、任务与报告保留；重启前仍在排队/运行的后台任务会恢复为 `interrupted`，在运行详情页显式重试，不会自动重复执行。只启动可选中间件时使用 `docker compose up -d redis` 或对应的 profile。网络访问默认 PyPI 较慢时，可在构建时通过 `--build-arg PIP_INDEX_URL=<镜像源地址>` 指定可用的 PyPI 源。
+
+### 3.2 数据库迁移
+
+数据库结构由 Alembic 管理（默认继续使用 SQLite）。全新环境与已有数据库都在启动时自动升级到最新版本；也可手动执行：
+
+```powershell
+.\.venv\Scripts\python.exe -m alembic upgrade head
+.\.venv\Scripts\python.exe -m alembic current
+```
+
+旧版（尚未接入 Alembic）数据库首次升级时会补齐缺失的表、列与索引，已有数据保留；迁移失败会返回明确错误并指向当前数据库，不会静默跳过。
+
 ### 4. 首次使用流程
 
 1. **总览 → 开始使用**：引导完成「配置模型 Provider → 接入测试目标 → 创建测试项目 → 审核并执行」，已完成的步骤自动跳过。
@@ -251,7 +277,7 @@ $env:PYTHONIOENCODING='utf-8'
 - 控制面与 MCP 请求需要管理员 Token；自动化测试通过 `ADMIN_API_TOKEN` 注入固定测试 Token。配置写接口支持 `expected_version`，版本过期返回 HTTP 409。
 - 其余测试覆盖模型路由、Agent Runtime 协议、Core Service 全链路、MCP stdio 端到端、可观测性降级、Golden Dataset 评估与测试目标适配。
 - 前端 `frontend/src/**/*.test.{ts,tsx}` 使用 Vitest 覆盖 API 错误归一化、格式化工具、目标卡片与 Agent Runtime 表单/脱敏逻辑；`frontend/e2e/console-smoke.mjs` 不依赖库中已有历史任务：没有 completed 任务时通过公共 API 自动创建一个隔离任务再验证只读视图；`frontend/e2e/full-flow.mjs` 从 Web 完成「显式选择目标 → 创建 → 生成 → 审批 → 执行 → 报告」真实闭环（需真实模型与可选的 Mock Shop 夹具）。
-- CI（`.github/workflows/ci.yml`）执行后端 pytest 与前端 typecheck / unit test / production build。
+- CI（`.github/workflows/ci.yml`）在干净环境安装依赖并执行后端 pytest、Alembic 全新库迁移冒烟、前端 typecheck / unit test / production build，以及 Docker 镜像构建与容器健康检查。
 
 ## 目录
 
@@ -261,7 +287,7 @@ backend/
   agents/         专业 Agent、Prompt 模板、LLM 客户端、校验器
   api/            tasks / targets / system / control / documents / evaluations 路由
   core/           共享 Core Service 门面（项目、契约、需求任务、设计、审批、执行、报告）；views / contract / requirements / reporting / state 分模块
-  database/       SQLAlchemy 模型与会话（含 forward-only SQLite 迁移、background_jobs 持久化任务）
+  database/       SQLAlchemy 模型、会话与旧库兼容补齐（结构变更由 Alembic 管理，background_jobs 持久化任务）
   evaluation/     Golden Dataset、确定性指标、阈值门禁、版本对比与评估 CLI
   executor/       HTTPX 执行器、占位符夹具、断言、suite builder
   graph/          LangGraph 状态、节点、工作流、runner
@@ -283,7 +309,9 @@ sample_docs/      示例需求文档
 scripts/          start.ps1 等启动脚本
 docs/             ARCHITECTURE.md
 .github/          CI 工作流（后端测试 + 前端类型检查/单测/构建）
-docker-compose.yml  Redis / Qdrant / MySQL 可选中间件（MySQL 密码必须由环境变量注入）
+migrations/       Alembic 迁移脚本与旧库接入引导
+Dockerfile        多阶段构建：前端产物 + 后端运行时，启动前自动执行迁移
+docker-compose.yml 应用服务（含持久化卷与健康检查）及 Redis / Qdrant / MySQL 可选中间件
 ```
 
 ---
