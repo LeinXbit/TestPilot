@@ -1,0 +1,6 @@
+# Shell scripts and container recipes must stay LF on every platform; CRLF would
+# break the shebang inside Linux images after a Windows checkout.
+docker/*.sh text eol=lf
+Dockerfile text eol=lf
+.dockerignore text eol=lf
+docker-compose.yml text eol=lf
