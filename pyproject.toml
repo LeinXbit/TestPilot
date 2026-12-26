@@ -1,3 +1,23 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+# The repository root also contains frontend/, docs/, tests/ and runtime data directories;
+# auto-discovery in a flat layout rejects multiple top-level packages, so list packages explicitly.
+where = ["."]
+include = ["backend*", "mock_api*"]
+exclude = ["tests*", "frontend*", "data*", "runs*", "reports*", "knowledge_base*", "sample_docs*", "scripts*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+backend = [
+    "agents/prompts/*.md",
+    "evaluation/datasets/*.json",
+    "evaluation/datasets/*/*.md",
+    "reporting/templates/*",
+]
+
 [project]
 name = "testpilot"
 version = "0.9.0"

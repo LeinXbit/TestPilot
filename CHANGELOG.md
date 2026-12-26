@@ -23,6 +23,10 @@
 - `gin_vue_admin_swagger_path` 默认值改为通用相对路径，启动脚本提示不再包含特定机器目录。
 - 依赖新增 `cryptography`。
 
+### Fixed
+
+- 修复 `pyproject.toml` 缺少 `[build-system]` 与显式包发现配置导致 CI 中 `pip install -e ".[dev]"` 失败的问题：使用 setuptools 显式发现 `backend*` 与 `mock_api*`，排除 `tests`、`frontend` 及运行时数据目录，并声明 Prompt、评估数据集和报告模板等包内资源。
+
 ## v0.9.0 — 可写控制面、显式目标与中文多主题控制台
 
 ### Added
