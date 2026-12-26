@@ -46,6 +46,7 @@
 ### Fixed
 
 - 修复 `pyproject.toml` 缺少 `[build-system]` 与显式包发现配置导致 CI 中 `pip install -e ".[dev]"` 失败的问题：使用 setuptools 显式发现 `backend*` 与 `mock_api*`，排除 `tests`、`frontend` 及运行时数据目录，并声明 Prompt、评估数据集和报告模板等包内资源。
+- 修复 Python 3.11 CI 下 Runtime/安全测试的三处失败：测试夹具使用显式 `python` 包装器指向当前测试解释器并隔离 Runtime 白名单环境变量，不修改生产白名单；未保存的内联命令 Runtime 测试在配置校验之前即返回 403；OpenAPI 本地导入在 `resolve()` 前检查允许目录树中的符号链接并返回明确拒绝信息。
 
 ## v0.9.0 — 可写控制面、显式目标与中文多主题控制台
 

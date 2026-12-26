@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import socket
 import sys
 import threading
@@ -31,6 +32,41 @@ def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         return int(sock.getsockname()[1])
+
+
+@pytest.fixture(autouse=True)
+def _runtime_test_interpreter(tmp_path, monkeypatch):
+    """Keep Runtime tests hermetic across Windows and POSIX Python installs.
+
+    The production command-runtime allowlist deliberately permits stable command
+    names (``python`` / ``python3``), not arbitrary versioned binaries.  On CI
+    (and many POSIX installs) ``sys.executable`` resolves to ``python3.11``, so
+    running it directly would exercise a name the production policy must reject.
+    Point the tests at a tiny ``python`` wrapper that execs the current test
+    interpreter, and explicitly trust only that wrapper directory.
+    """
+    monkeypatch.setenv("RUNTIME_ALLOWED_EXECUTABLES", "python,python3,node,npx,codex,claude,uv,uvx")
+    monkeypatch.setenv("RUNTIME_ALLOWED_BIN_DIRS", "")
+
+    real_python = Path(sys.executable).resolve()
+    stem = real_python.name.lower()
+    for suffix in (".exe", ".cmd", ".bat", ".com"):
+        if stem.endswith(suffix):
+            stem = stem[: -len(suffix)]
+            break
+    if stem in {"python", "python3"}:
+        return
+
+    bin_dir = tmp_path / "runtime-test-bin"
+    bin_dir.mkdir()
+    wrapper = bin_dir / "python"
+    wrapper.write_text(
+        f"#!/bin/sh\nexec {shlex.quote(str(real_python))} \"$@\"\n",
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("RUNTIME_ALLOWED_BIN_DIRS", str(bin_dir))
+    monkeypatch.setattr(sys, "executable", str(wrapper))
 
 
 @pytest.fixture(scope="session")

@@ -76,6 +76,18 @@ def test_inline_command_runtime_test_forbidden_even_authenticated(isolated_env):
         assert inline.status_code == 403
         assert "保存" in inline.json()["detail"]
 
+        # Policy check must win even when the draft command would fail allowlist validation.
+        invalid_inline = client.post(
+            "/api/system/runtimes/test",
+            json={
+                "name": "draft",
+                "kind": "command",
+                "command": ["python3.11", "-c", "print('{}')"],
+            },
+        )
+        assert invalid_inline.status_code == 403, invalid_inline.text
+        assert "保存" in invalid_inline.json()["detail"]
+
         # Unsaved builtin draft probing stays safe and allowed.
         builtin = client.post(
             "/api/system/runtimes/test",

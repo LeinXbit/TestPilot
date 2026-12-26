@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +33,33 @@ def _allowed_spec_roots(settings: Settings) -> list[Path]:
     return roots
 
 
+def _lexical_spec_roots(settings: Settings) -> list[Path]:
+    """Configured roots without resolving symlinks (for link checks before read)."""
+    raw = (settings.openapi_allowed_dirs or "").strip()
+    entries = [item.strip() for item in raw.split(",") if item.strip()] if raw else ["."]
+    roots: list[Path] = []
+    for entry in entries:
+        path = Path(entry)
+        if not path.is_absolute():
+            path = PROJECT_ROOT / path
+        roots.append(Path(os.path.abspath(path)))
+    return roots
+
+
+def _reject_symlinks_in_allowed_tree(raw_candidate: Path, settings: Settings, spec_url: str) -> None:
+    """Inspect the path before resolve() so a link is reported as a link, not merely
+    as an out-of-root target after it has already been dereferenced."""
+    candidate = Path(os.path.abspath(raw_candidate))
+    for root in _lexical_spec_roots(settings):
+        if candidate == root or root in candidate.parents:
+            probe = root
+            for part in candidate.relative_to(root).parts:
+                probe = probe / part
+                if probe.is_symlink():
+                    raise ValueError(f"OpenAPI 文档路径不允许包含符号链接：{spec_url}")
+            return
+
+
 def _resolve_spec_location(spec_url: str, settings: Settings) -> Path | None:
     if not spec_url:
         return None
@@ -41,6 +69,8 @@ def _resolve_spec_location(spec_url: str, settings: Settings) -> Path | None:
         raise ValueError("OpenAPI 文档路径包含非法字符")
     raw_path = Path(spec_url)
     candidate = raw_path if raw_path.is_absolute() else (PROJECT_ROOT / raw_path)
+    # Follow no symlinks: reject links by their configured-tree path before dereferencing.
+    _reject_symlinks_in_allowed_tree(candidate, settings, spec_url)
     resolved = candidate.resolve(strict=False)
     roots = _allowed_spec_roots(settings)
     matched_root: Path | None = None

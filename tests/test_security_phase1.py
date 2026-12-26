@@ -200,6 +200,14 @@ def test_openapi_import_path_url_size_and_yaml_safety(isolated_env, tmp_path):
         if link is not None:
             with pytest.raises(ValueError, match="符号链接"):
                 load_openapi_document(str(link), settings)
+            inside_link = allowed / "inside-link.json"
+            try:
+                os.symlink(good, inside_link)
+            except (OSError, NotImplementedError):
+                inside_link = None
+            if inside_link is not None:
+                with pytest.raises(ValueError, match="符号链接"):
+                    load_openapi_document(str(inside_link), settings)
 
     # YAML aliases / anchor bombs are rejected; plain YAML still works.
     alias = allowed / "alias.yaml"

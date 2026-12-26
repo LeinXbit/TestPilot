@@ -323,16 +323,16 @@ def test_runtime_profile(
     if payload is not None:
         data = payload.model_dump()
         profile_name = name or payload.name
+        if not name and data.get("kind") == "command":
+            # Policy check precedes config validation: unsaved inline command tests are
+            # forbidden regardless of whether the draft executable would pass the allowlist.
+            raise PermissionError("外部命令 Runtime 不支持未保存的内联协议测试；请先保存 Profile，再在列表中执行协议测试")
         try:
             profile = _validate_profile(profile_name, data, existing)
         except ValueError as exc:
             return {"ok": False, "profile": profile_name, "kind": data.get("kind", "command"), "latency_ms": 0.0, "detail": str(exc)}
         if not name and profile_name == "builtin":
             profile["kind"] = "builtin"
-        if profile.get("kind") == "command" and not name:
-            # Defense in depth: arbitrary commands must be saved through the authenticated
-            # control plane first; inline HTTP testing of unsaved command profiles is forbidden.
-            raise PermissionError("外部命令 Runtime 不支持未保存的内联协议测试；请先保存 Profile，再在列表中执行协议测试")
     else:
         profile_name = name or "builtin"
         profile = existing or {"name": "builtin", "kind": "builtin"}
