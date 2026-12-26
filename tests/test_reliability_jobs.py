@@ -13,6 +13,7 @@ from backend.database.session import session_scope
 from backend.graph.runner import run_task
 from backend.services.events import update_task
 from backend.services.jobs import (
+    WORKER_HOSTNAME,
     create_job,
     finish_job,
     get_job,
@@ -171,14 +172,15 @@ def test_restart_reconciliation_and_stale_heartbeat(isolated_env):
     with session_scope() as session:
         row = session.get(BackgroundJob, running_job["id"])
         assert row is not None
-        row.worker_pid = os.getpid()
         row.heartbeat_at = utcnow() - timedelta(seconds=settings.job_heartbeat_timeout_s + 60)
     stale = reconcile_job_if_stale(get_job(running_job["id"]), settings)
     assert stale["status"] == "interrupted"
     assert "心跳超时" in stale["error"] or "已退出" in stale["error"]
     assert "心跳超时" in get_project_status(project_id, settings=settings)["task"]["error"]
+    assert get_project_status(project_id, settings=settings)["task"]["status"] == "interrupted"
 
-    # Startup reconciliation: active jobs from a previous process become interrupted and retryable.
+    # Startup reconciliation: an active job owned by a dead previous worker is
+    # interrupted and becomes retryable; no new job is replayed automatically.
     project2 = create_project(
         ProjectCreateInput(name="重启恢复2", requirement_text=SAMPLE_REQUIREMENT, target_key="mock_shop"),
         settings=settings,
@@ -186,17 +188,24 @@ def test_restart_reconciliation_and_stale_heartbeat(isolated_env):
     )
     project2_id = project2["project_id"]
     job2 = create_job(project2_id, "execution", settings=settings)
-    mark_running(job2["id"])
+    mark_running(job2["id"], worker_id=f"{WORKER_HOSTNAME}:999999:old", settings=settings)
     update_task(project2_id, status="running", current_node="execute_tests")
+    with session_scope() as session:
+        row2 = session.get(BackgroundJob, job2["id"])
+        assert row2 is not None
+        row2.lease_expires_at = utcnow() - timedelta(seconds=5)
+        row2.heartbeat_at = utcnow() - timedelta(seconds=settings.job_heartbeat_timeout_s + 60)
     recovered = reconcile_interrupted_jobs(settings)
     assert any(item["id"] == job2["id"] for item in recovered)
     stored2 = get_job(job2["id"])
     assert stored2["status"] == "interrupted"
     assert "服务重启" in stored2["error"]
     status2 = get_project_status(project2_id, settings=settings)
-    assert status2["task"]["status"] == "failed"
+    assert status2["task"]["status"] == "interrupted"
     assert "后台任务中断" in status2["task"]["error"]
     assert audit_events_include(project2_id, "job_interrupted")
+    # No automatic replay: still exactly one job record for the task.
+    assert len(list_jobs(project2_id)) == 1
 
 
 def audit_events_include(task_id: str, event_type: str) -> bool:

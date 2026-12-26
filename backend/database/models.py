@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, LargeBinary, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, LargeBinary, String, Text, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.types import JSON
 
@@ -194,8 +194,19 @@ class BackgroundJob(Base):
     """
 
     __tablename__ = "background_jobs"
+    __table_args__ = (
+        Index(
+            "ux_background_jobs_active_key",
+            "active_key",
+            unique=True,
+            sqlite_where=text("active_key IS NOT NULL"),
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    # Equals task_id while the job is active (queued/running); NULL once terminal.
+    # The unique index enforces at most one active job per task in the database.
+    active_key: Mapped[str | None] = mapped_column(String(36), nullable=True)
     task_id: Mapped[str] = mapped_column(String(36), index=True)
     kind: Mapped[str] = mapped_column(String(40), index=True)  # requirement_analysis | design | execution
     status: Mapped[str] = mapped_column(String(20), default="queued", index=True)
@@ -211,6 +222,9 @@ class BackgroundJob(Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Worker identity ("hostname:pid:instance") and its DB-backed lease.
+    lease_owner: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
 

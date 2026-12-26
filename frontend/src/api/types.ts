@@ -6,7 +6,7 @@
  * through `src/api/client.ts` and the resource helpers in `src/api/endpoints.ts`.
  */
 
-export type TaskStatus = 'created' | 'running' | 'waiting_review' | 'completed' | 'failed' | 'cancelled';
+export type TaskStatus = 'created' | 'running' | 'waiting_review' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
 export type NodeStatus = 'pending' | 'running' | 'done' | 'waiting' | 'error' | 'skipped';
 
 export interface TaskStats {

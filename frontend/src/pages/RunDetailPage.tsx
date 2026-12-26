@@ -200,18 +200,18 @@ export function RunDetailPage() {
         </InlineNotice>
       );
     }
-    if (task.status === 'failed') {
+    if (task.status === 'failed' || task.status === 'interrupted') {
       return (
         <InlineNotice
-          tone="danger"
-          title="运行失败"
+          tone={task.status === 'interrupted' ? 'warning' : 'danger'}
+          title={task.status === 'interrupted' ? '任务已中断' : '运行失败'}
           action={
             <Button size="sm" variant="secondary" icon={<RotateCw size={13} />} loading={retryMutation.isPending} onClick={() => retryMutation.mutate()}>
               重试任务
             </Button>
           }
         >
-          {task.error || '任务执行失败，请在「工作流」或「Trace 与日志」中定位失败节点。'}
+          {task.error || (task.status === 'interrupted' ? '后台执行租约已过期或服务重启，任务未自动重跑；请确认后手动重试。' : '任务执行失败，请在「工作流」或「Trace 与日志」中定位失败节点。')}
         </InlineNotice>
       );
     }
@@ -288,7 +288,7 @@ export function RunDetailPage() {
                 启动运行
               </Button>
             )}
-            {(task.status === 'failed' || task.status === 'cancelled') && (
+            {(task.status === 'failed' || task.status === 'cancelled' || task.status === 'interrupted') && (
               <Button variant="primary" icon={<RotateCw size={14} />} loading={retryMutation.isPending} onClick={() => retryMutation.mutate()}>
                 重试任务
               </Button>

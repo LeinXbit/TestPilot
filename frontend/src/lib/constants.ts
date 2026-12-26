@@ -9,6 +9,7 @@ export const TASK_STATUS_TONE: Record<string, Tone> = {
   completed: 'success',
   failed: 'danger',
   cancelled: 'muted',
+  interrupted: 'warning',
 };
 
 export const TASK_STATUS_LABEL: Record<string, string> = {
@@ -18,6 +19,7 @@ export const TASK_STATUS_LABEL: Record<string, string> = {
   completed: '已完成',
   failed: '失败',
   cancelled: '已取消',
+  interrupted: '已中断',
 };
 
 export const JOB_KIND_LABEL: Record<string, string> = {

@@ -67,7 +67,7 @@ def get_task_endpoint(task_id: str) -> dict:
 @router.post("/{task_id}/run", status_code=202)
 def run_task_endpoint(task_id: str) -> dict:
     task = _ensure_task_exists(task_id)
-    if task["status"] not in {"created", "failed", "cancelled"}:
+    if task["status"] not in {"created", "failed", "cancelled", "interrupted"}:
         raise HTTPException(status_code=409, detail=f"task status is {task['status']}, cannot start")
     try:
         result = start_workflow_job(task_id, resume=False, source="web")
@@ -129,7 +129,7 @@ async def stream_events_endpoint(task_id: str, after_seq: int = Query(default=0,
             task = get_task(task_id)
             status = task["status"] if task else "missing"
             yield f"event: task_status\ndata: {json.dumps({'id': task_id, 'status': status, 'current_node': task.get('current_node') if task else None}, ensure_ascii=False)}\n\n"
-            if status in {"completed", "failed", "cancelled"}:
+            if status in {"completed", "failed", "cancelled", "interrupted"}:
                 break
             if time.time() - started > max_seconds:
                 break

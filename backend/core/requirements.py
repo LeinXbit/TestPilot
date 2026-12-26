@@ -17,6 +17,7 @@ from backend.schemas.requirement import RequirementAnalysis
 from backend.services import tasks as task_service
 from backend.services.events import log_event
 from backend.services.jobs import (
+    ActiveJobExists,
     create_job,
     finish_job,
     latest_job,
@@ -92,7 +93,9 @@ def _run_requirement_analysis_worker(job_id: str, project_id: str, settings: Set
     try:
         settings.ensure_dirs()
         init_db()
-        with monitor_job(job_id) as monitor:
+        with monitor_job(job_id, settings=settings) as monitor:
+            if not monitor.claimed:
+                return
             reason = monitor.cancel_reason()
             if reason:
                 status = "failed" if reason == "timeout" else "cancelled"
@@ -209,12 +212,16 @@ def analyze_requirements(project_id: str, *, refresh: bool = False, settings: Se
             "runtime": None,
             "model": None,
         }
-        job_record = create_job(
-            project_id,
-            "requirement_analysis",
-            payload={"refresh": bool(refresh), "source": "mcp"},
-            settings=settings,
-        )
+        try:
+            job_record = create_job(
+                project_id,
+                "requirement_analysis",
+                payload={"refresh": bool(refresh), "source": "mcp"},
+                settings=settings,
+            )
+        except ActiveJobExists as exc:
+            existing = exc.existing or latest_job(project_id, "requirement_analysis") or {"id": None, "status": "running"}
+            return analysis_response(project_id, existing, settings)
         job["job_id"] = job_record["id"]
         save_analysis_job(settings, project_id, job)
         try:

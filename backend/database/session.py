@@ -74,6 +74,11 @@ def _ensure_sqlite_columns(engine: Engine) -> None:
         "executions": {
             "request_excerpt": "TEXT DEFAULT ''",
         },
+        "background_jobs": {
+            "active_key": "VARCHAR(36)",
+            "lease_owner": "VARCHAR(200)",
+            "lease_expires_at": "DATETIME",
+        },
     }
     with engine.begin() as conn:
         for table, columns in additions.items():
@@ -83,6 +88,33 @@ def _ensure_sqlite_columns(engine: Engine) -> None:
             for name, ddl in columns.items():
                 if name not in existing:
                     conn.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+        if conn.exec_driver_sql("SELECT name FROM sqlite_master WHERE type='table' AND name='background_jobs'").fetchone():
+            # Backfill the active-key of jobs created by older versions. Keeping only
+            # the newest active job per task mirrors the previous UI/service behaviour
+            # and lets the unique active-job index be created safely.
+            active = conn.exec_driver_sql(
+                "SELECT id, task_id FROM background_jobs WHERE status IN ('queued','running') "
+                "ORDER BY task_id, created_at DESC, attempt DESC"
+            ).fetchall()
+            seen: set[str] = set()
+            for job_id, task_id in active:
+                if task_id in seen:
+                    conn.exec_driver_sql(
+                        "UPDATE background_jobs SET active_key = NULL, status = 'interrupted', "
+                        "error = '旧的重复活动任务在升级时被标记为中断', finished_at = CURRENT_TIMESTAMP "
+                        "WHERE id = ?",
+                        (job_id,),
+                    )
+                else:
+                    seen.add(task_id)
+                    conn.exec_driver_sql(
+                        "UPDATE background_jobs SET active_key = ? WHERE id = ?",
+                        (task_id, job_id),
+                    )
+            conn.exec_driver_sql(
+                "CREATE UNIQUE INDEX IF NOT EXISTS ux_background_jobs_active_key "
+                "ON background_jobs(active_key) WHERE active_key IS NOT NULL"
+            )
 
 
 def init_db() -> None:

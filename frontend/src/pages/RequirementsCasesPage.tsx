@@ -244,11 +244,11 @@ export function RequirementsCasesPage() {
         </InlineNotice>
       );
     }
-    if (task.status === 'failed') {
+    if (task.status === 'failed' || task.status === 'interrupted') {
       return (
         <InlineNotice
-          tone="danger"
-          title="运行失败"
+          tone={task.status === 'interrupted' ? 'warning' : 'danger'}
+          title={task.status === 'interrupted' ? '任务已中断' : '运行失败'}
           action={
             <Button size="sm" variant="secondary" icon={<Play size={13} />} loading={runMutation.isPending} onClick={() => runMutation.mutate()}>
               重试用例设计

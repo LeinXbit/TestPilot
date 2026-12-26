@@ -116,10 +116,10 @@ def next_actions(phase_name: str, task: dict[str, Any]) -> list[str]:
         return ["Call get_test_report(project_id) to retrieve execution results, defects and the report."]
     if phase_name == "cancelled":
         return ["Task was cancelled. Call retry_project_task(project_id) to resume or restart it if needed."]
-    if phase_name == "failed":
+    if phase_name == "failed" or phase_name == "interrupted":
         return [
             f"Inspect task error: {str(task.get('error') or 'unknown error')[:300]}",
-            "Fix requirement/target/environment and create a new project, or retry generate_test_cases(project_id) if design failed transiently.",
+            "Fix requirement/target/environment and call retry_project_task(project_id) to resume or restart safely; interrupted work is never replayed automatically.",
         ]
     return []
 

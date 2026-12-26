@@ -4,7 +4,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-TaskStatus = Literal["created", "running", "waiting_review", "completed", "failed"]
+TaskStatus = Literal["created", "running", "waiting_review", "completed", "failed", "cancelled", "interrupted"]
 
 
 class TaskCreate(BaseModel):

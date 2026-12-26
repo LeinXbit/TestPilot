@@ -15,7 +15,13 @@
 - 管理接口认证（`backend/security/admin_auth.py`）：所有 `/api/*` 控制面接口默认要求管理员认证，支持 `Authorization: Bearer`、HttpOnly 会话 Cookie、`POST /api/auth/login` 与登录限流；本机回环浏览器可通过 loopback bootstrap 自动建立会话，远端/共享部署使用显式 `ADMIN_API_TOKEN`。前端新增 `AuthGate` 登录/引导界面。
 - 密钥加密落库（`backend/security/secrets.py`）：模型 API Key、目标凭据/请求头、Runtime 环境变量使用 Fernet（`SECRET_ENCRYPTION_KEY` 或 0600 权限自动生成密钥文件）加密；启动时幂等迁移旧明文；删除 Provider/Runtime 时清理历史配置版本中的旧密钥；历史版本与回滚不回显明文。
 - 配置乐观并发：配置保存/回滚支持 `expected_version`，版本冲突返回 HTTP 409；平台配置写入使用跨进程文件锁。
-- 持久化后台任务（`background_jobs`）：需求分析、用例设计、测试执行均记录尝试次数、超时上限、心跳、worker PID 与结果；支持 `POST /api/tasks/{id}/cancel`、`POST /api/tasks/{id}/retry`、`GET /api/tasks/{id}/jobs`；节点间协作式取消、超时中止、服务重启后自动恢复中断任务，并可从检查点重试；新增 `cancelled` 任务状态。
+- 持久化后台任务（`background_jobs`）：需求分析、用例设计、测试执行均记录尝试次数、超时上限、心跳、worker PID 与结果；支持 `POST /api/tasks/{id}/cancel`、`POST /api/tasks/{id}/retry`、`GET /api/tasks/{id}/jobs`；节点间协作式取消、超时中止、服务重启后恢复中断任务，并可从检查点重试；新增 `cancelled` 任务状态。
+- 阶段二任务生命周期与恢复语义（不引入 Celery/Redis/Kafka）：
+  - 统一任务状态机 `backend/services/task_state.py`：保留 `created/running/waiting_review/completed/failed/cancelled` 并新增 `interrupted`；集中定义合法迁移、可重试/可取消/可审批状态，并提供带 `WHERE status IN (...)` 条件更新的 `transition_task()`，避免并发请求把终态任务改回运行或互相覆盖。
+  - 数据库级并发控制：`background_jobs.active_key` 唯一索引（活动任务等于 `task_id`，终态清空）保证每个任务最多一个排队/运行中作业；`mark_running` 使用原子条件更新领取作业；`finish_job` 只允许一次终态写入并校验租约所有者，迟到/重复 worker 无法覆盖取消或中断结果。
+  - Worker 租约与心跳：新增 `lease_owner`（`hostname:pid:instance`）与 `lease_expires_at`；心跳按 `JOB_HEARTBEAT_TIMEOUT_S` 续租，只有当前持有者可以续租/完成。租约过期、同机 owner 进程退出或心跳超时后，读取状态或启动核对会把作业标记为 `interrupted`、对应任务标记为 `interrupted` 并记录审计事件；API Server 重启不会误判其他健康 Worker（含远端持有有效租约的 Worker）的任务。
+  - 恢复原则明确为“持久化不等于自动恢复”：中断任务不自动重放（可能已发出有副作用的 HTTP 请求），保留原作业记录与检查点，需用户显式点击重试，由状态机与唯一活动约束保证重复重试幂等；取消、审批与终态均保持幂等/不可逆语义。
+  - 补充 `tests/test_task_lifecycle_stage2.py`，并调整 `tests/test_reliability_jobs.py` 以模拟旧进程租约；前端任务状态、运行详情与需求用例页支持显示和重试 `interrupted` 任务。
 - 控制台运行详情页支持取消确认、重试/从检查点继续与后台任务记录面板；测试运行列表增加已取消筛选。
 - Core Service 按职责拆分：`backend/core/` 新增 `state.py`、`views.py`、`contract.py`、`requirements.py`、`reporting.py`；前端拆出 `components/TargetCards.tsx` 与 `components/runtime/`（共享 helper、模型配置弹窗、运行时配置弹窗）。
 - 测试与工程：`tests/test_security_baseline.py`、`tests/test_security_config.py`、`tests/test_reliability_jobs.py`；前端业务组件测试 `frontend/src/components/business.test.tsx`；GitHub Actions CI 执行后端 pytest 与前端 typecheck/test/build；E2E `console-smoke.mjs` 在干净数据库上自动通过公共 API 准备已完成任务，不依赖库中历史数据；`.env.example` 补充认证、密钥、CORS 与任务超时配置说明。
