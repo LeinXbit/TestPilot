@@ -1,10 +1,16 @@
 {
   "users": {
     "alice": { "user_id": 1, "username": "alice", "password": "alice123" },
-    "bob": { "user_id": 2, "username": "bob", "password": "bob123" }
+    "bob": { "user_id": 2, "username": "bob", "password": "bob123" },
+    "admin": { "user_id": 3, "username": "admin", "password": "admin123" }
   },
   "wrong_password": "wrong-pass",
   "invalid_token": "invalid-token",
+  "products": {
+    "keyboard": 101,
+    "mouse": 102,
+    "monitor": 103
+  },
   "orders": {
     "alice_paid": 1001,
     "alice_shipped": 1002,

@@ -18,7 +18,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 class MockShopAdapter(TargetAdapter):
     key = "mock_shop"
     name = "Mock Shop API"
-    description = "内置订单系统回归目标（登录 / 查单 / 取消），支持 Bug 模式用于缺陷归因回归。"
+    description = "内置电商验收夹具（商品 / 购物车 / 下单 / 查单 / 取消 / 管理员），支持 Bug 模式用于缺陷归因回归。"
     auth_scheme = "bearer"
     auth_header = "Authorization"
 
@@ -47,6 +47,9 @@ class MockShopAdapter(TargetAdapter):
         # Every Mock Shop case is independent: reset seeded orders/tokens before each request
         # so one case cancelling an order cannot pollute the next case.
         return "/api/admin/reset"
+
+    def idempotency_header(self, settings: Settings) -> str | None:
+        return "Idempotency-Key"
 
     def discover(self, settings: Settings) -> dict[str, Any]:
         return {

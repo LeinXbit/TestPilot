@@ -15,13 +15,13 @@ def test_run_suite_normal_mode_all_passed(isolated_env, mock_server, monkeypatch
     assert all(r.duration_ms >= 0 for r in results)
 
 
-def test_run_suite_bug_mode_surfaces_exactly_two_failures(isolated_env, mock_server, monkeypatch):
+def test_run_suite_bug_mode_surfaces_seeded_defect_failures(isolated_env, mock_server, monkeypatch):
     monkeypatch.setenv("MOCK_BUG_MODE", "1")
     cases = offline.test_design_response({})["test_cases"]
     results = run_suite("exec-bug", cases, mock_server, settings=isolated_env)
     by_key = {r.case_key: r for r in results}
     failed = {r.case_key for r in results if r.status == "failed"}
-    assert failed == {"TC-004", "TC-006"}, [(r.case_key, r.status, r.http_status, r.assertion_message) for r in results]
+    assert failed == {"TC-004", "TC-006", "TC-009", "TC-011"}, [(r.case_key, r.status, r.http_status, r.assertion_message) for r in results]
     assert by_key["TC-004"].http_status == 200
     assert "Expected status 403" in (by_key["TC-004"].assertion_message or "")
     assert by_key["TC-006"].http_status == 200

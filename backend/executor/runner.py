@@ -158,7 +158,16 @@ def run_suite(
         runnable_cases.append(case)
 
     build_errors: list[dict[str, Any]] = []
-    suite = build_suite(cases=runnable_cases, placeholder_map=placeholder_map, default_headers=adapter.default_headers(settings), errors=build_errors)
+    idempotency_header_fn = getattr(adapter, "idempotency_header", None)
+    idempotency_header = idempotency_header_fn(settings) if callable(idempotency_header_fn) else None
+    suite = build_suite(
+        cases=runnable_cases,
+        placeholder_map=placeholder_map,
+        default_headers=adapter.default_headers(settings),
+        errors=build_errors,
+        idempotency_header=idempotency_header,
+        idempotency_scope=task_id,
+    )
     if build_errors:
         error_by_key = {item["case_key"]: item["error"] for item in build_errors}
         for case in runnable_cases:
@@ -239,6 +248,10 @@ def run_suite(
                     status=obs.get("status", "error"),
                     http_status=obs.get("http_status"),
                     duration_ms=float(obs.get("duration_ms") or 0.0),
+                    attempt=int(obs.get("attempt") or 1),
+                    request_state=obs.get("request_state") or "not_sent",
+                    result_unknown=bool(obs.get("result_unknown")),
+                    idempotency_key=str(obs.get("idempotency_key") or ""),
                     request_excerpt=obs.get("request_excerpt") or "",
                     response_excerpt=obs.get("response_excerpt") or "",
                     assertion_message=obs.get("assertion_message"),
@@ -258,7 +271,17 @@ def run_suite(
                 if timed_out
                 else "ENV_ERROR: no execution result recorded for this case"
             )
-            results.append(ExecutionResult(case_key=key, status="error", assertion_message=message))
+            method = str((case.get("request") or {}).get("method") or "GET").upper()
+            unknown = bool(timed_out and method in {"POST", "PUT", "PATCH", "DELETE"})
+            results.append(
+                ExecutionResult(
+                    case_key=key,
+                    status="error",
+                    request_state="unknown" if unknown else "not_sent",
+                    result_unknown=unknown,
+                    assertion_message=message,
+                )
+            )
     combined = blocked_results + results
     order = {case["case_key"]: index for index, case in enumerate(original_cases)}
     return sorted(combined, key=lambda item: order.get(item.case_key, 10**6))

@@ -75,6 +75,7 @@ class TestCaseExpected(BaseModel):
 
     status_code: int = Field(ge=100, le=599)
     json_assertions: list[JsonAssertion] = Field(default_factory=list)
+    max_duration_ms: int | None = Field(default=None, ge=1, le=600000)
 
     @field_validator("status_code", mode="before")
     @classmethod

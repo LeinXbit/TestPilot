@@ -86,7 +86,53 @@ def test_cancel_order_rules_normal_mode(client):
     assert client.get("/api/orders/1001", headers=_auth(alice)).json()["status"] == "CANCELLED"
 
 
-def test_bug_mode_injects_exactly_two_defects(client, monkeypatch):
+def test_acceptance_fixture_business_rules_normal_mode(client):
+    alice = _login(client)
+    admin = _login(client, "admin", "admin123")
+
+    products = client.get("/api/products", headers=_auth(alice))
+    assert products.status_code == 200
+    assert len(products.json()["items"]) >= 1
+
+    cart = client.post("/api/cart", headers=_auth(alice), json={"product_id": 101, "quantity": 1})
+    assert cart.status_code == 201
+    assert cart.json()["status"] == "OPEN"
+    assert client.post("/api/cart", headers=_auth(alice), json={"product_id": 101, "quantity": 0}).status_code == 400
+
+    created = client.post("/api/orders", headers=_auth(alice), json={"product_id": 101, "quantity": 2})
+    assert created.status_code == 201
+    assert created.json()["status"] == "PAID"
+    assert created.json()["quantity"] == 2
+    negative = client.post("/api/orders", headers=_auth(alice), json={"product_id": 101, "quantity": -1})
+    assert negative.status_code == 400
+    assert negative.json()["error_code"] == "INVALID_QUANTITY"
+
+    regular_admin = client.get("/api/admin/users", headers=_auth(alice))
+    assert regular_admin.status_code == 403
+    assert regular_admin.json()["error_code"] == "FORBIDDEN"
+    admin_users = client.get("/api/admin/users", headers=_auth(admin))
+    assert admin_users.status_code == 200
+    assert len(admin_users.json()["items"]) == 3
+
+
+def test_write_endpoints_are_idempotent_when_key_supplied(client):
+    alice = _login(client)
+    headers = {**_auth(alice), "Idempotency-Key": "tp-key-1"}
+    first = client.post("/api/orders", headers=headers, json={"product_id": 101, "quantity": 1})
+    second = client.post("/api/orders", headers=headers, json={"product_id": 101, "quantity": 1})
+    assert first.status_code == second.status_code == 201
+    assert first.json()["order_id"] == second.json()["order_id"]
+    assert second.headers.get("Idempotency-Replayed") == "true"
+    assert len(seed.get_orders()) == 5
+
+    cancel_headers = {**_auth(alice), "Idempotency-Key": "tp-cancel-1"}
+    c1 = client.post("/api/orders/1001/cancel", headers=cancel_headers)
+    c2 = client.post("/api/orders/1001/cancel", headers=cancel_headers)
+    assert c1.status_code == c2.status_code == 200
+    assert c2.headers.get("Idempotency-Replayed") == "true"
+
+
+def test_bug_mode_injects_five_defects(client, monkeypatch):
     monkeypatch.setenv("MOCK_BUG_MODE", "1")
     alice = _login(client)
 
@@ -99,6 +145,21 @@ def test_bug_mode_injects_exactly_two_defects(client, monkeypatch):
     cancelled = client.post("/api/orders/1002/cancel", headers=_auth(alice))
     assert cancelled.status_code == 200
     assert cancelled.json()["status"] == "CANCELLED"
+
+    # BUG-03: missing/invalid token is treated as alice on order detail
+    unauth = client.get("/api/orders/1001")
+    assert unauth.status_code == 200
+    invalid = client.get("/api/orders/1001", headers=_auth("invalid-token"))
+    assert invalid.status_code == 200
+
+    # BUG-04: negative order quantity is accepted
+    negative = client.post("/api/orders", headers=_auth(alice), json={"product_id": 101, "quantity": -1})
+    assert negative.status_code == 201
+    assert negative.json()["quantity"] == -1
+
+    # BUG-05: regular user can access admin endpoint
+    admin_access = client.get("/api/admin/users", headers=_auth(alice))
+    assert admin_access.status_code == 200
 
     # Other rules remain correct
     repeated = client.post("/api/orders/1004/cancel", headers=_auth(alice))

@@ -2,11 +2,11 @@
   "id": "mock_shop_v1",
   "version": "1.0.0",
   "name": "Mock Shop Golden Dataset",
-  "description": "Versioned golden dataset for the Mock Shop target: fixed requirement snapshot, two seeded defects, and reproducible acceptance thresholds.",
+  "description": "Versioned golden dataset for the Mock Shop target: fixed requirement snapshot, three seeded defects, and reproducible acceptance thresholds.",
   "target_key": "mock_shop",
   "requirement_file": "mock_shop_v1/requirement.md",
   "requirement_sha256": "1b82dce1c39206f8d29147507308a2674e926398b3854e8c9e1b6f04597a55d1",
-  "expected_requirements": ["REQ-001", "REQ-002", "REQ-003", "REQ-004"],
+  "expected_requirements": ["REQ-001", "REQ-002", "REQ-003", "REQ-004", "NFR-001", "NFR-002", "NFR-003"],
   "thresholds": {
     "min_valid_case_rate": 0.8,
     "min_requirement_coverage": 0.9,
@@ -28,8 +28,8 @@
     },
     {
       "id": "bug",
-      "name": "Bug mode (two seeded defects)",
-      "description": "Mock Shop with MOCK_BUG_MODE=1: BUG-01 (broken object authorization on order detail) and BUG-02 (SHIPPED order can be cancelled) must both be detected.",
+      "name": "Bug mode (three seeded defects)",
+      "description": "Mock Shop with MOCK_BUG_MODE=1: BUG-01 (broken object authorization on order detail), BUG-02 (SHIPPED order can be cancelled) and BUG-03 (unauthenticated order detail access treated as alice) must all be detected.",
       "base_url": "http://127.0.0.1:8002",
       "bug_mode": true,
       "expected_defects": [
@@ -49,6 +49,15 @@
           "method": "POST",
           "path_regex": "^/api/orders/[^/]+/cancel$",
           "expected_status": 409,
+          "actual_status": 200
+        },
+        {
+          "id": "BUG-03",
+          "title": "Unauthenticated order detail access treated as alice (401 expected, 200 actual)",
+          "category": "target_bug",
+          "method": "GET",
+          "path_regex": "^/api/orders/[^/]+$",
+          "expected_status": 401,
           "actual_status": 200
         }
       ],

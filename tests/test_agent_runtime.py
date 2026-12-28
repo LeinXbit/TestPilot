@@ -139,7 +139,8 @@ def test_command_runtime_envelope_and_schema_validation(isolated_env, tmp_path):
     assert result.mode == "command"
     assert result.attempts == 1
     assert isinstance(result.data, RequirementAnalysis)
-    assert len(result.data.requirements) == 4
+    assert len(result.data.requirements) == 7
+    assert sum(1 for r in result.data.requirements if getattr(r, "kind", "functional") == "non_functional") == 3
     lines = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
     assert len(lines) == 1
     assert lines[0]["protocol"] == "testpilot.agent.v1"
@@ -163,7 +164,7 @@ def test_command_runtime_bounded_repair_sends_previous_error(isolated_env, tmp_p
         context={"requirement_text": SAMPLE_REQUIREMENT},
     )
     assert result.attempts == 2
-    assert len(result.data.requirements) == 4
+    assert len(result.data.requirements) == 7
     lines = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
     assert [line["attempt"] for line in lines] == [1, 2]
     assert lines[0]["previous_error"] is None
@@ -234,7 +235,8 @@ def test_workflow_uses_external_runtime_for_requirement_role(isolated_env, mock_
     result = run_task(task["id"], settings=settings)
     assert result["status"] == "waiting_review", result
     reqs = list_requirements(task["id"])
-    assert len(reqs) == 4
+    assert len(reqs) == 7
+    assert sum(1 for r in reqs if r.get("kind") == "non_functional") == 3
     events = list_events(task["id"])
     runtime_events = [e for e in events if e["event_type"] == "runtime_call"]
     assert runtime_events, "expected runtime_call audit events"

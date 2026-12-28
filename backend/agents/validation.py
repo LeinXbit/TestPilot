@@ -528,6 +528,33 @@ def _validate_error_assertions(
             reasons.append(f"4xx response requires an assertion on $.{field_name} (use the documented error code)")
 
 
+def _validate_success_assertions(
+    dumped: dict[str, Any],
+    contract: dict[str, Any],
+    reasons: list[str],
+    *,
+    text_response: bool = False,
+) -> None:
+    """A successful JSON response must be verified by at least one deterministic assertion.
+
+    Without this gate a case that only expects ``200`` passes whenever any JSON body is
+    returned, which turns real target defects (wrong status/state/field) into green tests
+    and makes the Executor's assertion evidence meaningless.
+    """
+    expected = dumped.get("expected") or {}
+    status = int(expected.get("status_code") or 0)
+    if not (200 <= status < 300) or status in {204, 205}:
+        return
+    if text_response or str(contract.get("response_kind") or "").lower() == "text":
+        return
+    if expected.get("json_assertions"):
+        return
+    reasons.append(
+        f"2xx response {status} requires at least one deterministic json_assertion "
+        "(for empty/text responses declare the operation as text or return 204)"
+    )
+
+
 def _validate_order_fixture_semantics(
     dumped: dict[str, Any],
     allowed_placeholders: set[str],
@@ -843,11 +870,13 @@ def validate_cases(
         if unknown and not any("unknown placeholders" in r for r in reasons):
             reasons.append("unknown placeholders: " + ", ".join(unknown))
 
-        if text_operations and (method, path) in text_operations:
+        is_text_operation = bool(text_operations and (method, path) in text_operations)
+        if is_text_operation:
             dumped["expected"]["json_assertions"] = []
 
         if contract is not None:
             _validate_error_assertions(dumped, contract, allowed_placeholders, error_codes, reasons, actions)
+            _validate_success_assertions(dumped, contract, reasons, text_response=is_text_operation)
             _validate_contract_semantics(dumped, contract, allowed_placeholders, auth_header, reasons)
 
         if not str(dumped.get("title", "")).strip():

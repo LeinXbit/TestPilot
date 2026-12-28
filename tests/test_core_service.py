@@ -103,12 +103,14 @@ def test_core_full_flow_requirements_design_approval_execution_report(isolated_e
     if status_ready["phase"] == "requirement_analysis_failed":
         pytest.fail(f"requirement analysis failed: {status_ready['requirement_analysis']}")
     assert status_ready["requirement_analysis"]["job"]["status"] == "completed"
-    assert len(status_ready["requirements"]) == 4
+    assert len(status_ready["requirements"]) == 7
+    kinds = [r["kind"] for r in status_ready["requirements"]]
+    assert kinds.count("functional") == 4 and kinds.count("non_functional") == 3
     assert len(status_ready["requirement_analysis"]["job"]["summary"]) > 0
 
     cached = analyze_requirements(project_id, settings=settings)
     assert cached["status"] == "completed" and cached["cached"] is True
-    assert len(cached["requirements"]) == 4
+    assert len(cached["requirements"]) == 7
 
     gen = generate_test_cases(project_id, settings=settings)
     assert gen["status"] == "running"
@@ -124,7 +126,12 @@ def test_core_full_flow_requirements_design_approval_execution_report(isolated_e
     assert generated["phase"] == "awaiting_approval"
     assert len(generated["cases"]) == 11
     assert all(c["status"] == "proposed" for c in generated["cases"])
+    assert all(isinstance(c.get("preconditions"), list) and c["preconditions"] for c in generated["cases"])
     assert generated["review"], "review/critic summary should be present"
+    coverage = generated["review"]["coverage"]
+    assert coverage["functional_total"] == 4 and coverage["functional_covered"] == 4
+    assert coverage["nfr_total"] == 3 and coverage["nfr_covered"] == 3
+    assert coverage["nfr_coverage_rate"] == 1.0
     assert generated["review"]["verdict"]
     assert generated["approval"]["recorded"] is False
 

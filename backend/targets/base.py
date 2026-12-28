@@ -52,6 +52,10 @@ class TargetAdapter(ABC):
         """Optional target reset endpoint called before each executed case for isolation."""
         return None
 
+    def idempotency_header(self, settings: Settings) -> str | None:
+        """Header name accepted by the target for idempotent retries, if supported."""
+        return None
+
     def allows_request(self, method: str, path: str, settings: Settings) -> bool:
         """Hard execution-side safety check (e.g. read-only configured targets)."""
         return True

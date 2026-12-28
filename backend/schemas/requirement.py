@@ -25,6 +25,7 @@ class RequirementItem(BaseModel):
     id: str = ""
     title: str
     description: str = ""
+    kind: Literal["functional", "non_functional"] = "functional"
     priority: Literal["P0", "P1", "P2"] = "P1"
     rules: list[Rule] = Field(default_factory=list)
     acceptance_criteria: list[str] = Field(default_factory=list)
@@ -35,6 +36,14 @@ class RequirementItem(BaseModel):
     def _priority(cls, value: Any) -> str:
         text = str(value or "P1").upper().strip()
         return text if text in {"P0", "P1", "P2"} else "P1"
+
+    @field_validator("kind", mode="before")
+    @classmethod
+    def _kind(cls, value: Any) -> str:
+        text = str(value or "functional").strip().lower().replace("-", "_").replace(" ", "_")
+        if text in {"non_functional", "nonfunctional", "nfr", "quality", "quality_attribute"}:
+            return "non_functional"
+        return "functional"
 
     @field_validator("rules", "acceptance_criteria", "ambiguities", mode="before")
     @classmethod
@@ -54,6 +63,8 @@ class RequirementItem(BaseModel):
                 data["title"] = data.get("name") or data.get("description") or "Requirement"
             if "description" not in data:
                 data["description"] = data.get("details") or data.get("title") or ""
+            if "kind" not in data:
+                data["kind"] = data.get("requirement_type") or data.get("type") or data.get("category") or "functional"
         return data
 
 

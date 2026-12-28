@@ -346,7 +346,7 @@ export function RequirementsCasesPage() {
             >
               <div className="stack" style={{ gap: 10 }}>
                 <ProgressBar value={coverage * 100} tone={coverage >= 0.9 ? 'success' : 'warning'} height={7} />
-                <div className="mini-metrics" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }}>
+                <div className="mini-metrics" style={{ gridTemplateColumns: 'repeat(4, 1fr)' }}>
                   <div className="mini-metric">
                     <span>需求数</span>
                     <strong>{totalReqs}</strong>
@@ -354,6 +354,10 @@ export function RequirementsCasesPage() {
                   <div className="mini-metric">
                     <span>已覆盖</span>
                     <strong>{coveredReqs}</strong>
+                  </div>
+                  <div className="mini-metric">
+                    <span>非功能需求</span>
+                    <strong>{Number(stats.nfr_requirements_covered ?? 0)}/{Number(stats.nfr_requirements_total ?? 0)}</strong>
                   </div>
                   <div className="mini-metric">
                     <span>用例数</span>
@@ -694,6 +698,19 @@ export function RequirementsCasesPage() {
               <div className="small" style={{ color: 'var(--text-1)', lineHeight: 1.65 }}>
                 {activeCase.rationale || '—'}
               </div>
+            </div>
+
+            <div className="case-detail-section">
+              <h5>前置条件（{activeCase.preconditions?.length ?? 0}）</h5>
+              {(activeCase.preconditions ?? []).length > 0 ? (
+                <ul className="small" style={{ margin: 0, paddingLeft: 18, color: 'var(--text-1)', lineHeight: 1.65 }}>
+                  {(activeCase.preconditions ?? []).map((item, index) => (
+                    <li key={`${item}-${index}`}>{item}</li>
+                  ))}
+                </ul>
+              ) : (
+                <span className="small dim">未声明前置条件</span>
+              )}
             </div>
 
             <div className="case-detail-section">

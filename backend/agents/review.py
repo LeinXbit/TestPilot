@@ -46,7 +46,7 @@ def review_cases(
         }
     context = {
         "target_key": target_key,
-        "requirements": [{"id": r.get("req_key") or r.get("id"), "title": r.get("title")} for r in requirements],
+        "requirements": [{"id": r.get("req_key") or r.get("id"), "title": r.get("title"), "kind": r.get("kind", "functional")} for r in requirements],
         "cases": compact_cases,
         "coverage": coverage,
         "required_min_cases": required_min_cases,

@@ -89,20 +89,22 @@ def test_workflow_bug_mode_finds_two_product_defects_and_generates_report(isolat
     detail = get_task(task["id"])
     stats = detail["stats"]
     assert stats["executed"] == 11
-    assert stats["passed"] == 9
-    assert stats["failed"] == 2
-    assert stats["defects"] == 2
+    assert stats["passed"] == 7
+    assert stats["failed"] == 4
+    assert stats["defects"] == 4
     assert stats["cases_approved"] == 11
 
     results = list_results(task["id"])
     defect_by_case = {d["case_key"]: d for d in results["defects"]}
-    assert set(defect_by_case) == {"TC-004", "TC-006"}
+    assert set(defect_by_case) == {"TC-004", "TC-006", "TC-009", "TC-011"}
     assert all(d["category"] == "target_bug" for d in defect_by_case.values())
     assert defect_by_case["TC-004"]["severity"] == "critical"
     assert defect_by_case["TC-006"]["severity"] == "high"
+    assert defect_by_case["TC-009"]["severity"] == "critical"
     assert defect_by_case["TC-006"]["evidence"]["rule_ref"]
     assert "ORDER_NOT_CANCELABLE" in defect_by_case["TC-006"]["evidence"]["expected"]
     assert defect_by_case["TC-004"]["evidence"]["actual"].startswith("HTTP 200")
+    assert "未认证" in defect_by_case["TC-009"]["title"]
 
     text = Path(detail["report_path"]).read_text(encoding="utf-8")
     assert "缺陷分析" in text

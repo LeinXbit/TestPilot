@@ -22,6 +22,11 @@ export interface TaskStats {
   requirements_total?: number;
   requirements_covered?: number;
   requirement_coverage?: number;
+  functional_requirements_total?: number;
+  functional_requirements_covered?: number;
+  nfr_requirements_total?: number;
+  nfr_requirements_covered?: number;
+  nfr_coverage?: number;
   [key: string]: unknown;
 }
 
@@ -344,6 +349,7 @@ export interface TestCase {
   request: CaseRequest;
   expected: CaseExpected;
   rationale: string;
+  preconditions?: string[];
   knowledge_refs: string[];
   review?: CaseReview | null;
   status: 'proposed' | 'approved' | 'rejected' | string;
@@ -355,6 +361,10 @@ export interface Execution {
   status: string;
   http_status?: number | null;
   duration_ms?: number | null;
+  attempt?: number;
+  request_state?: 'not_sent' | 'response_received' | 'unknown' | string;
+  result_unknown?: boolean;
+  idempotency_key?: string;
   request_excerpt?: string | null;
   response_excerpt?: string | null;
   assertion_message?: string | null;

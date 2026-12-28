@@ -40,6 +40,13 @@ def placeholder_catalog() -> list[dict[str, str]]:
         "bob_paid": "bob 名下状态 PAID 的订单（alice 访问应被拒绝）",
         "not_exist": "不存在的订单编号",
     }
+    product_meanings = {
+        "keyboard": "机械键盘商品（product_id）",
+        "mouse": "无线鼠标商品（product_id）",
+        "monitor": "27 英寸显示器商品（product_id）",
+    }
+    for product_key in data.get("products", {}):
+        items.append({"placeholder": "{{product:%s}}" % product_key, "meaning": product_meanings.get(product_key, product_key)})
     for order_key in data["orders"]:
         items.append({"placeholder": "{{order:%s}}" % order_key, "meaning": meanings.get(order_key, order_key)})
     return items
@@ -93,6 +100,8 @@ def build_placeholder_map(
     mapping["password:wrong"] = data["wrong_password"]
     mapping["username:notexist"] = "nonexistent_user"
     mapping["token:invalid"] = data["invalid_token"]
+    for product_key, product_id in (data.get("products") or {}).items():
+        mapping[f"product:{product_key}"] = str(product_id)
     for order_key, order_id in data["orders"].items():
         mapping[f"order:{order_key}"] = str(order_id)
     return mapping

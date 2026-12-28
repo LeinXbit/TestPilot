@@ -71,20 +71,25 @@ def split_requirement_sections(text: str, max_chars: int = 700) -> list[dict[str
 
 def _merge_analyses(parts: list[RequirementAnalysis]) -> RequirementAnalysis:
     merged: list[RequirementItem] = []
-    seen_titles: set[str] = set()
+    seen: set[tuple[str, str]] = set()
+    counters = {"functional": 0, "non_functional": 0}
     for part in parts:
         for item in part.requirements:
-            key = re.sub(r"\s+", "", item.title or item.description)[:80]
-            if key in seen_titles:
+            key = (item.kind, re.sub(r"\s+", "", item.title or item.description)[:80])
+            if key in seen:
                 continue
-            seen_titles.add(key)
+            seen.add(key)
+            counters[item.kind] += 1
+            prefix = "REQ" if item.kind == "functional" else "NFR"
+            rule_prefix = "BR" if item.kind == "functional" else "NFR-RULE"
             merged.append(
                 RequirementItem(
-                    id=f"REQ-{len(merged) + 1:03d}",
+                    id=f"{prefix}-{counters[item.kind]:03d}",
                     title=item.title,
                     description=item.description,
+                    kind=item.kind,
                     priority=item.priority,
-                    rules=[rule.model_copy(update={"id": f"BR-{idx:03d}"}) for idx, rule in enumerate(item.rules, start=1)],
+                    rules=[rule.model_copy(update={"id": f"{rule_prefix}-{idx:03d}"}) for idx, rule in enumerate(item.rules, start=1)],
                     acceptance_criteria=item.acceptance_criteria,
                     ambiguities=item.ambiguities,
                 )

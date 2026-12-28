@@ -144,7 +144,7 @@ def test_bug_mode_api_flow_reports_defects(isolated_env, mock_server, monkeypatc
         assert client.post(f"/api/tasks/{task_id}/run").status_code == 202
         detail = _wait_task_status(client, task_id, {"completed", "failed"})
         assert detail["status"] == "completed", detail
-        assert detail["stats"]["failed"] == 2
+        assert detail["stats"]["failed"] == 4
         results = client.get(f"/api/tasks/{task_id}/results").json()
-        assert {d["case_key"] for d in results["defects"]} == {"TC-004", "TC-006"}
+        assert {d["case_key"] for d in results["defects"]} == {"TC-004", "TC-006", "TC-009", "TC-011"}
         assert all(d["category"] == "target_bug" for d in results["defects"])

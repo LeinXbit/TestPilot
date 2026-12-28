@@ -488,7 +488,13 @@ export function RunDetailPage() {
                           {execution.case_key}
                         </td>
                         <td>
-                          <Badge tone={EXEC_STATUS_TONE[execution.status] ?? 'neutral'}>{execution.status}</Badge>
+                          <div className="row" style={{ gap: 4, flexWrap: 'wrap' }}>
+                            <Badge tone={EXEC_STATUS_TONE[execution.status] ?? 'neutral'}>{execution.status}</Badge>
+                            {execution.result_unknown && <Badge tone="danger">结果未知</Badge>}
+                            {!execution.result_unknown && (execution.attempt ?? 1) > 1 && (
+                              <Badge tone="warning">尝试 {(execution.attempt ?? 1)}</Badge>
+                            )}
+                          </div>
                         </td>
                         <td className="num">
                           <span style={{ color: execution.http_status && execution.http_status >= 400 ? 'var(--amber)' : undefined }}>

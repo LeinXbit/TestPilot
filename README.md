@@ -57,10 +57,10 @@ Web 控制台适合人工操作与审阅；MCP 适合让外部 Coding Agent 调�
 
 | 领域 | 能力 |
 | --- | --- |
-| 测试目标 | OpenAPI/Swagger 导入、手工 HTTP 端点配置；显式授权与 scope 固定；Environment Inspector；未授权目标拒绝创建与执行；执行前重新校验授权 |
-| 需求与生成 | 需求文档上传/解析、Requirement Agent、Agentic RAG、Test Design、Review/Critic；需求覆盖统计与用例结构校验 |
-| 质量门 | 确定性 TestCase Validator、重复场景合并、人工审批门、有限修复重试；被驳回用例不会进入 Executor |
-| 执行与缺陷 | 真实 HTTPX 执行、fixture 占位符、确定性状态码/JSON 断言；请求与响应证据留存；确定性失败预分类；缺陷分析与 Markdown/HTML 报告 |
+| 测试目标 | OpenAPI/Swagger 导入、手工 HTTP 端点配置；显式授权与 scope 固定；Environment Inspector；未授权目标拒绝创建与执行；执行前重新校验授权；内置 Mock Shop 可选验收夹具覆盖 7 条业务规则与 5 个可切换预埋缺陷 |
+| 需求与生成 | 需求文档上传/解析、Requirement Agent（区分功能需求与非功能需求 NFR）、Agentic RAG、Test Design、Review/Critic；需求覆盖统计分功能/NFR 展示；`preconditions` 从数据库到 Web/REST/MCP 全链路持久化；用例结构校验 |
+| 质量门 | 确定性 TestCase Validator（含 2xx 正例必须声明确定性断言）、重复场景合并、人工审批门、有限修复重试；被驳回用例不会进入 Executor |
+| 执行与缺陷 | 真实 HTTPX 执行、fixture 占位符、确定性状态码/JSON/最大耗时断言；写请求在目标支持时携带幂等键，未发送允许一次有限重试，已发送结果未知则记录 `request_state=unknown` 且单次执行内不再自动重放；请求与响应证据留存；确定性失败预分类；缺陷分析与 Markdown/HTML 报告 |
 | Web 控制台 | React 18 + TypeScript + Vite；中文界面；浅色/深色/跟随系统主题；项目与目标、需求与用例、运行详情、工作流、缺陷与报告、评估、控制面配置等页面 |
 | MCP 集成 | 本地 stdio Server，9 个业务级工具；异步任务 + 状态轮询；审批门不可绕过；与 Web/REST 共享任务、审批、执行证据和报告 |
 | 控制面 | 模型 Provider 与 Agent Runtime Profile 的新增/修改/删除/连接测试/版本回滚；MCP 配置诊断；知识库管理；系统设置；凭据加密落库与脱敏 |
@@ -72,9 +72,8 @@ Web 控制台适合人工操作与审阅；MCP 适合让外部 Coding Agent 调�
 以下限制来自当前版本的独立验收结果，后续版本会优先补齐：
 
 - 测试用例当前为**单请求独立执行模型**，暂不支持多 API 依赖、响应变量提取与跨请求传递。
-- 用例 `preconditions` 仅在模型层定义，尚未持久化并在用例 API 中返回。
 - OpenAPI 已能识别核心操作与请求体字段，但响应结构、query 参数与错误码值尚未完整透传给 Agent/MCP。
-- 对可写目标（`allow_write=true`）的重试幂等保护尚不完善；在高风险写接口上使用前，请先在隔离环境验证。
+- 写请求结果未知时会记录并在本次执行内禁止自动重放，但人工对账/解除标记的专用交互尚未实现；记录为结果未知的写操作需人工核实后再决定是否重跑，没有服务端幂等键目标的高风险写操作请先在隔离环境验证。
 - 真实云端 LLM 与 Langfuse 云端上报需要用户自行配置凭据；离线桩仅验证系统逻辑，不代表模型生成质量。
 
 ## 快速开始

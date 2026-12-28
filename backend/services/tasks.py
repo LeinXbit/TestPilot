@@ -140,12 +140,18 @@ def _stats(session: Session, task_id: str) -> dict[str, Any]:
     passed = execution_counts.get("passed", 0)
     defects = session.scalar(select(func.count()).select_from(DefectRecord).where(DefectRecord.task_id == task_id)) or 0
     requirements_total = session.scalar(select(func.count()).select_from(Requirement).where(Requirement.task_id == task_id)) or 0
-    req_rows = session.scalars(select(Requirement.req_key).where(Requirement.task_id == task_id)).all()
+    req_rows = session.execute(
+        select(Requirement.req_key, Requirement.kind).where(Requirement.task_id == task_id)
+    ).all()
     case_records = session.scalars(select(TestCaseRecord).where(TestCaseRecord.task_id == task_id)).all()
     covered_req_ids: set[str] = set()
     for case in case_records:
         covered_req_ids.update(case.requirement_ids_json or [])
-    covered = sum(1 for key in req_rows if key in covered_req_ids)
+    covered = sum(1 for key, _kind in req_rows if key in covered_req_ids)
+    functional_keys = [key for key, kind in req_rows if (kind or "functional") != "non_functional"]
+    nfr_keys = [key for key, kind in req_rows if kind == "non_functional"]
+    functional_covered = sum(1 for key in functional_keys if key in covered_req_ids)
+    nfr_covered = sum(1 for key in nfr_keys if key in covered_req_ids)
     severity_rows = session.execute(
         select(DefectRecord.severity, func.count()).where(DefectRecord.task_id == task_id).group_by(DefectRecord.severity)
     ).all()
@@ -163,6 +169,11 @@ def _stats(session: Session, task_id: str) -> dict[str, Any]:
         "requirements_total": int(requirements_total),
         "requirements_covered": int(covered),
         "requirement_coverage": round(covered / int(requirements_total), 4) if requirements_total else 0.0,
+        "functional_requirements_total": len(functional_keys),
+        "functional_requirements_covered": functional_covered,
+        "nfr_requirements_total": len(nfr_keys),
+        "nfr_requirements_covered": nfr_covered,
+        "nfr_coverage": round(nfr_covered / len(nfr_keys), 4) if nfr_keys else 0.0,
     }
 
 
@@ -223,6 +234,7 @@ def replace_requirements(task_id: str, analysis: dict[str, Any]) -> list[dict[st
                     req_key=str(req.get("id") or req.get("req_key") or ""),
                     title=str(req.get("title") or ""),
                     description=str(req.get("description") or ""),
+                    kind=str(req.get("kind") or "functional"),
                     priority=str(req.get("priority") or "P1"),
                     rules_json=list(req.get("rules") or []),
                     acceptance_json=list(req.get("acceptance_criteria") or []),
@@ -240,6 +252,7 @@ def list_requirements(task_id: str) -> list[dict[str, Any]]:
                 "req_key": r.req_key,
                 "title": r.title,
                 "description": r.description,
+                "kind": getattr(r, "kind", None) or "functional",
                 "priority": r.priority,
                 "rules": r.rules_json or [],
                 "acceptance_criteria": r.acceptance_json or [],
@@ -266,6 +279,7 @@ def list_cases(task_id: str) -> list[dict[str, Any]]:
                 "request": c.request_json or {},
                 "expected": c.expected_json or {},
                 "rationale": c.rationale,
+                "preconditions": getattr(c, "preconditions_json", None) or [],
                 "knowledge_refs": c.knowledge_refs_json or [],
                 "review": getattr(c, "review_json", None) or {},
                 "status": c.status,
@@ -290,6 +304,10 @@ def list_results(task_id: str) -> dict[str, Any]:
                     "status": e.status,
                     "http_status": e.http_status,
                     "duration_ms": e.duration_ms,
+                    "attempt": getattr(e, "attempt", 1) or 1,
+                    "request_state": getattr(e, "request_state", None) or "not_sent",
+                    "result_unknown": bool(getattr(e, "result_unknown", False)),
+                    "idempotency_key": getattr(e, "idempotency_key", "") or "",
                     "request_excerpt": e.request_excerpt,
                     "response_excerpt": e.response_excerpt,
                     "assertion_message": e.assertion_message,

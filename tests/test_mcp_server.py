@@ -121,8 +121,9 @@ async def _run_mcp_flow(settings) -> None:
             assert created["status"] == "ok" and created["approval_policy"].startswith("human approval")
 
             contract = await call(session, "analyze_api_contract", {"project_id": project_id, "include_readiness": False})
-            assert contract["operation_count"] == 3
+            assert contract["operation_count"] == 7
             assert any(op["path"] == "/api/orders/{order_id}/cancel" for op in contract["operations"])
+            assert any(op["path"] == "/api/admin/users" for op in contract["operations"])
 
             started_analysis = await call(session, "analyze_requirements", {"project_id": project_id})
             assert started_analysis["status"] in {"running", "completed"}
@@ -133,7 +134,8 @@ async def _run_mcp_flow(settings) -> None:
             )
             assert status_ready["phase"] == "requirements_ready", status_ready
             assert status_ready["requirement_analysis"]["job"]["status"] == "completed"
-            assert len(status_ready["requirements"]) == 4
+            assert len(status_ready["requirements"]) == 7
+            assert [r["kind"] for r in status_ready["requirements"]].count("non_functional") == 3
 
             started_gen = await call(session, "generate_test_cases", {"project_id": project_id})
             assert started_gen["status"] == "running"

@@ -143,6 +143,7 @@ def _requirements_list(analysis: dict[str, Any]) -> list[dict[str, Any]]:
                 "req_key": req.get("id"),
                 "title": req.get("title", ""),
                 "description": req.get("description", ""),
+                "kind": req.get("kind", "functional"),
                 "priority": req.get("priority", "P1"),
                 "rules": req.get("rules", []),
                 "acceptance_criteria": req.get("acceptance_criteria", []),
@@ -171,15 +172,26 @@ def _coverage(analysis: RequirementAnalysis, cases: list[dict[str, Any]], requir
             covered.append(req.id)
         else:
             missing.append(req.id)
+    total = len(analysis.requirements)
+    functional = [r for r in analysis.requirements if r.kind == "functional"]
+    non_functional = [r for r in analysis.requirements if r.kind == "non_functional"]
+    functional_covered = [r.id for r in functional if per_counts.get(r.id, 0) > 0]
+    nfr_covered = [r.id for r in non_functional if per_counts.get(r.id, 0) > 0]
     return {
-        "total": len(analysis.requirements),
+        "total": total,
         "covered": len(covered),
         "covered_requirement_ids": covered,
         "missing_requirement_ids": missing,
         "case_count": len(cases),
         "per_requirement_counts": per_counts,
         "required_min_cases": required_min_cases,
-        "coverage_rate": round(len(covered) / len(analysis.requirements), 4) if analysis.requirements else 0.0,
+        "coverage_rate": round(len(covered) / total, 4) if total else 0.0,
+        "functional_total": len(functional),
+        "functional_covered": len(functional_covered),
+        "functional_coverage_rate": round(len(functional_covered) / len(functional), 4) if functional else 0.0,
+        "nfr_total": len(non_functional),
+        "nfr_covered": len(nfr_covered),
+        "nfr_coverage_rate": round(len(nfr_covered) / len(non_functional), 4) if non_functional else 0.0,
     }
 
 
@@ -529,6 +541,7 @@ def post_validate_node(state: TestState) -> dict[str, Any]:
                         request_json=case["request"],
                         expected_json=case["expected"],
                         rationale=case.get("rationale") or "",
+                        preconditions_json=case.get("preconditions") or [],
                         knowledge_refs_json=case.get("knowledge_refs") or [],
                         review_json={},
                         status="proposed",
@@ -768,6 +781,10 @@ def execute_tests_node(state: TestState) -> dict[str, Any]:
                     status=res.status,
                     http_status=res.http_status,
                     duration_ms=res.duration_ms,
+                    attempt=res.attempt,
+                    request_state=res.request_state,
+                    result_unknown=res.result_unknown,
+                    idempotency_key=res.idempotency_key,
                     request_excerpt=res.request_excerpt,
                     response_excerpt=res.response_excerpt,
                     assertion_message=res.assertion_message,

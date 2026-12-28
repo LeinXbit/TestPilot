@@ -1,11 +1,14 @@
 """Turn persisted test-case dicts into a fully resolved executable suite."""
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 
 from backend.executor.fixtures import FixtureError, resolve_placeholders
 from backend.executor.request_builder import RequestBuildError, render_path
 from backend.schemas.test_case import TestCase
+
+WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
 def build_suite(
@@ -13,6 +16,8 @@ def build_suite(
     placeholder_map: dict[str, str],
     default_headers: dict[str, str] | None = None,
     errors: list[dict[str, Any]] | None = None,
+    idempotency_header: str | None = None,
+    idempotency_scope: str = "",
 ) -> list[dict[str, Any]]:
     """Build concrete requests; every path is rendered deterministically.
 
@@ -41,6 +46,14 @@ def build_suite(
                     if key.lower() not in lowered:
                         merged[key] = value
                 resolved_request["headers"] = merged
+            if idempotency_header and str(resolved_request.get("method") or "").upper() in WRITE_METHODS:
+                headers_now = resolved_request.get("headers") or {}
+                if not any(str(k).lower() == idempotency_header.lower() for k in headers_now):
+                    digest = hashlib.sha256(
+                        f"{idempotency_scope}:{case.case_key}:{resolved_request.get('method')}:{path_template}".encode("utf-8")
+                    ).hexdigest()[:32]
+                    headers_now[idempotency_header] = f"tp-{digest}"
+                    resolved_request["headers"] = headers_now
         except (RequestBuildError, FixtureError, ValueError) as exc:
             if errors is not None:
                 errors.append({"case_key": case.case_key, "error": str(exc)})

@@ -77,7 +77,7 @@ def test_golden_dataset_is_versioned_and_requirement_snapshot_is_reproducible():
     descriptor = next(d for d in datasets if d["id"] == "mock_shop_v1")
     assert descriptor["version"] == "1.0.0"
     assert descriptor["scenarios"] == ["normal", "bug"]
-    assert descriptor["expected_defects"] == {"normal": 0, "bug": 2}
+    assert descriptor["expected_defects"] == {"normal": 0, "bug": 3}
 
     dataset = load_dataset("mock_shop_v1")
     assert dataset["target_key"] == "mock_shop"
@@ -91,7 +91,7 @@ def test_golden_dataset_is_versioned_and_requirement_snapshot_is_reproducible():
     assert normal["expected_defects"] == []
     assert normal["thresholds"]["min_pass_rate"] == 1.0
     bug_ids = [d["id"] for d in bug["expected_defects"]]
-    assert bug_ids == ["BUG-01", "BUG-02"]
+    assert bug_ids == ["BUG-01", "BUG-02", "BUG-03"]
 
     text, digest = load_requirement_text(dataset, verify_hash=True)
     assert len(text) > 500
@@ -413,7 +413,7 @@ def test_golden_dataset_offline_e2e_scores_real_workflow_artifacts(isolated_env,
     nm = normal["metrics"]
     assert nm["cases_total"] == 11 and nm["cases_executed"] == 11
     assert nm["valid_case_rate"] >= 0.8
-    assert nm["requirements_total"] == 4 and nm["requirement_coverage"] == 1.0
+    assert nm["requirements_total"] == 7 and nm["requirements_covered"] == 7 and nm["requirement_coverage"] == 1.0
     assert nm["expected_defects_total"] == 0
     assert nm["false_positives"] == 0
     assert nm["expected_defects_total"] == 0 and normal["scenarios"][0]["reported_defects"] == []
@@ -433,12 +433,13 @@ def test_golden_dataset_offline_e2e_scores_real_workflow_artifacts(isolated_env,
     )
     bm = bug["metrics"]
     assert bm["cases_total"] == 11
-    assert bm["expected_defects_total"] == 2 and bm["detected_defects_total"] == 2
+    assert bm["expected_defects_total"] == 3 and bm["detected_defects_total"] == 3
     assert bm["defect_detection_rate"] == 1.0
     assert bm["false_positives"] == 0
     hits = {h["defect_id"]: h for h in bug["scenarios"][0]["metrics"]["defect_hits"]}
     assert hits["BUG-01"]["detected"] is True and hits["BUG-01"]["matched_case_keys"] == ["TC-004"]
     assert hits["BUG-02"]["detected"] is True and hits["BUG-02"]["matched_case_keys"] == ["TC-006"]
+    assert hits["BUG-03"]["detected"] is True and hits["BUG-03"]["matched_case_keys"] == ["TC-009", "TC-011"]
     assert bug["scenarios"][0]["passed"] is True, bug["failed_checks"]
     assert bug["passed"] is True, bug["failed_checks"]
 
