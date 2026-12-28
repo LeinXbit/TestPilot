@@ -1,0 +1,144 @@
+# TestPilot 下一阶段方案：从业务意图到可验证证据
+
+本文是 TestPilot 从「按需求和接口生成测试用例并执行」升级为「理解业务规则与流程，并通过真实 API 调用验证业务行为」的完整实施方案。方案遵循现有产品边界：控制面可配置、证据面只读；Validator、执行器、人工审批、去重和报告保持确定性核心；LLM 只负责理解、设计与解释，不能绕过断言决定 PASS/FAIL。
+
+## 1. 目标链路
+
+```text
+需求文档 + API 契约
+  -> Requirement Analysis（功能需求、非功能需求、业务约束）
+  -> Business Scenario Understanding（业务实体、规则、状态转换、业务流程）
+  -> API Mapping & Scenario Planning（业务动作到 API 调用序列）
+  -> Test Case Generation
+  -> Deterministic Validator -> Human Review -> HTTP Executor -> Defect Analysis -> Report
+```
+
+TestPilot 的差异化不是「生成更多用例」，而是让每条测试结论都能追溯到：需求 / 业务规则 -> 测试场景 -> 可执行请求 -> 真实响应 -> 确定性断言 -> 缺陷与报告。
+
+## 2. 阶段 0：数据模型与架构设计
+
+### 2.1 TestCase v2
+
+第一版多步骤用例采用有序的 `steps[]`，不引入 DAG。现有单请求字段继续兼容，`steps[]` 出现时按顺序执行，步骤之间通过白名单变量传递数据。
+
+```json
+{
+  "case_key": "TC-ORDER-FLOW-001",
+  "title": "登录后创建并查询订单",
+  "requirement_ids": ["REQ-002"],
+  "preconditions": ["alice 已注册且存在可售商品"],
+  "steps": [
+    {"step_key": "login", "request": {"method": "POST", "path": "/api/login", "json": {"username": "{{username:alice}}", "password": "{{password:alice}}"}}, "expected": {"status_code": 200, "json_assertions": [{"path": "$.token", "op": "exists"}]}, "extract": {"access_token": "$.token"}},
+    {"step_key": "create", "request": {"method": "POST", "path": "/api/orders", "headers": {"Authorization": "Bearer {{var:access_token}}"}, "json": {"product_id": "{{product:keyboard}}", "quantity": 1}}, "expected": {"status_code": 201, "json_assertions": [{"path": "$.order_id", "op": "exists"}]}, "extract": {"order_id": "$.order_id"}},
+    {"step_key": "query", "request": {"method": "GET", "path": "/api/orders/{order_id}", "path_params": {"order_id": "{{var:order_id}}"}, "headers": {"Authorization": "Bearer {{var:access_token}}"}}, "expected": {"status_code": 200, "json_assertions": [{"path": "$.status", "op": "eq", "value": "PAID"}]}}
+  ]
+}
+```
+
+约定：
+
+- 变量只能来自 `extract` 声明的白名单 JSONPath，引用使用 `{{var:<name>}}`。
+- 先定义后使用；未定义变量、重复定义、非法 JSONPath、循环依赖或不支持的步骤结构由 Validator 拒绝。
+- 某一步失败后，后续依赖步骤标记为 `skipped`，不伪造通过；每一步单独保存请求、响应、提取变量和断言证据。
+- 外部变量不直接使用服务端 Python 表达式或脚本，保持结构化请求边界。
+
+### 2.2 业务场景模型
+
+```text
+BusinessEntity(id, name, attributes, relations)
+BusinessRule(id, statement, kind, source_ref, confidence, confirmed, requirement_ids)
+EntityState(entity, value, terminal)
+StateTransition(entity, from_state, action, to_state, guard, api_operation)
+BusinessScenario(id, title, rule_ids, preconditions, steps, expected_outcomes)
+```
+
+规则来源、置信度和人工确认状态必须持久化。LLM 推测出的规则在人工确认前只能作为候选建议，不能直接成为确定性 PASS/FAIL 的依据。
+
+### 2.3 OpenAPI 契约
+
+接口目录统一保留并透传：
+
+- `response_schema`：嵌套对象、数组 item 字段、required 字段；
+- `query_params`：名称、类型、required；
+- `request_body` 与 `request_body_required`；
+- `errors`：HTTP 状态码与结构化 `error_code`（含描述）；
+- `idempotency`：目标或操作声明的幂等键头。
+
+优先从 OpenAPI 规范解析，Mock Shop 等内置夹具使用同一结构，避免 Agent / MCP 另建一套契约。
+
+### 2.4 执行幂等与重试边界
+
+对外部 HTTP 写请求不宣称 exactly-once：
+
+1. 目标声明支持幂等键（例如 `Idempotency-Key`）时，执行器为同一任务、同一用例生成稳定幂等键并随写请求发送；服务端负责去重。
+2. 请求确定尚未发送（连接建立失败、请求构建/授权在发送前失败）时，允许一次有限重试。
+3. 请求已经发送但未收到响应（读超时、连接中断等）时，不自动重放写请求；记录 `request_state="unknown"`、`result_unknown=true`、尝试次数，等待人工对账。
+4. 每次执行保存 `attempt`、`request_state`、`result_unknown`、`idempotency_key`；未知结果在 REST/Web 显式展示。
+5. 后续阶段提供显式对账/解除标记流程，在此之前不得通过任务重试静默重放结果未知的写操作。
+
+### 2.5 验收夹具
+
+内置 Mock Shop 作为可选回归夹具扩展为完整验收目标，不设为隐含默认项目。夹具包含：
+
+- 7 条业务规则：查看商品、创建购物车、提交订单、只能查询自己的订单、已发货订单不可取消、未认证不可访问受保护接口、普通用户不可访问管理员接口。
+- 5 个预埋缺陷：越权查询订单（BUG-01）、已发货订单可取消（BUG-02）、未认证访问受保护接口（BUG-03）、下单数量允许为负数（BUG-04）、普通用户访问管理员接口（BUG-05）。
+- 对应需求文档、OpenAPI 文档、Ground Truth 与正常/缺陷模式测试脚本。
+
+## 3. 分阶段计划
+
+### 阶段 1：质量门与真实 LLM 验收（当前）
+
+1. Validator 对 14 类无效用例变体全部拒绝，保留确定性去重与规范化。
+2. `preconditions` 从数据库、REST、Web 到 MCP 完整持久化与展示。
+3. 需求模型区分功能需求与非功能需求（NFR），需求分析与覆盖率统计包含 NFR，并在 API/UI 中区分展示。
+4. 建立 7 条规则、5 个预埋缺陷的完整验收夹具与 Ground Truth。
+5. 使用控制面配置的 OpenAI-compatible 真实 LLM 验收需求理解、用例生成和缺陷分析。
+6. 实现写请求重试安全策略基础版与执行状态持久化。
+7. 验证 Langfuse 云端 Trace 及降级行为。
+
+验收标准：Validator 14/14；preconditions 全链路可见；NFR 抽取与覆盖统计可量化；夹具正常模式无误报、缺陷模式可检出预埋缺陷；真实 LLM 结果有量化记录；未知写结果不自动重放；Langfuse 云端 Trace 可上报并通过 v2 Observations API 查询。
+
+阶段 1 实测记录（2026-12-28，OpenAI-compatible 真实 LLM）：
+
+- 正常目标：16 条需求（13 功能 + 3 NFR）、54 条生成用例全部通过确定性验证与审批，覆盖率 100%，54/54 执行通过，0 缺陷。
+- 缺陷目标：14 条需求、43 条用例全部审批并执行，12 条失败均保存证据并生成缺陷记录；5 个预埋缺陷 BUG-01 至 BUG-05 全部被检出。
+- 暴露的下一阶段问题：LLM 仍可能生成与真实响应类型不符的断言（如未获得响应 schema 时猜测字段类型），也会对 Mock Shop 的 422/404 边缘状态提出契约预期；这验证了「OpenAPI 深层契约透传」应优先进入阶段 2，而不是拖到阶段 3。
+- Langfuse 云端 Trace 已确认：正常与缺陷两个任务分别有 39 与 45 个观测（含 GENERATION/AGENT/TOOL/CHAIN）；旧的 `/api/public/traces/{id}` 已被 Langfuse Cloud 下线（410），验收改用 `/api/public/v2/observations` 按 traceId 查询。
+
+### 阶段 2：OpenAPI 深层契约与业务场景理解
+
+1. OpenAPI 深层契约透传：`response_schema`（嵌套对象/数组 item/字段类型）、`query_params`、`errors` 业务错误码与幂等声明进入 Agent 与 MCP 契约目录；真实 LLM 用例断言只能引用文档声明的字段与类型。
+2. 业务实体、关系、规则、前置/后置条件抽取。
+3. 状态机建模与非法状态转换生成。
+4. 业务动作到 API 操作的映射。
+5. 需求、业务规则、状态转换、业务场景和 API 覆盖率，区分「已生成 / 已审批 / 已执行 / 已验证」。
+6. 规则来源、置信度、人工确认状态展示。
+
+验收标准：至少一个完整业务系统能抽取实体/规则、构建状态机、映射 API、生成正常与异常业务场景并回溯到执行证据；真实 LLM 基于深层契约生成的断言不再出现字段类型猜测错误。
+
+### 阶段 3：多 API 执行与跨项目适配
+
+1. `steps[]` 多步骤执行、白名单 JSONPath 变量提取与作用域校验。
+2. 依赖失败传播、每步骤证据与 skipped 状态。
+3. 真实链路验证：登录 -> 创建购物车/订单 -> 查询 -> 取消。
+4. 非法依赖、未定义变量与循环依赖拦截。
+5. 陌生 OpenAPI 目标适配验证。
+
+### 阶段 4：可靠性、产品收尾与最终验收
+
+1. Worker 中断恢复、租约与执行幂等专项测试。
+2. 并发审批、缺陷去重、MCP 版本信息。
+3. Linux 符号链接、Docker 独立部署、GitHub Actions 全量 CI。
+4. Golden Dataset（需求、规则、预期场景、API 映射、预埋缺陷、预期结果）。
+5. README、演示脚本与最终独立验收报告。
+
+## 4. Agentic RAG 的边界
+
+Agentic RAG 服务于业务理解和测试设计，不单独成为阶段目标。优先检索和引用项目知识（需求、业务规则、API 契约、历史用例），再评估证据充分性与缺口补查。只有系统确实能自主规划检索、评估结果并进行多轮补查时，才对外宣称完整的 Agentic RAG；离线桩路径不能作为多轮补查已验证的依据。
+
+## 5. 不做什么
+
+- 不把业务场景理解扩展成通用代码仓库理解或任意业务自主操作。
+- 不让 LLM 替代确定性断言、审批门或执行器。
+- 不为了覆盖率数字把生成用例等同于已验证覆盖。
+- 不假设内置 Mock Shop 是用户真实测试目标。

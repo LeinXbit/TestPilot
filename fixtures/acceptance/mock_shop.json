@@ -1,0 +1,66 @@
+{
+  "fixture_id": "mock_shop_acceptance_v2",
+  "target_key": "mock_shop",
+  "requirement_file": "sample_docs/acceptance_mock_shop.md",
+  "rules": [
+    {"id": "R1", "statement": "登录用户可以查看商品列表", "requirement_ids": ["REQ-001"], "endpoints": ["GET /api/products"]},
+    {"id": "R2", "statement": "登录用户可以创建购物车，数量必须为正整数", "requirement_ids": ["REQ-002"], "endpoints": ["POST /api/cart"]},
+    {"id": "R3", "statement": "登录用户可以提交订单，下单数量必须为正整数", "requirement_ids": ["REQ-003"], "endpoints": ["POST /api/orders"]},
+    {"id": "R4", "statement": "用户只能查询自己的订单", "requirement_ids": ["REQ-004"], "endpoints": ["GET /api/orders/{order_id}"]},
+    {"id": "R5", "statement": "已发货订单不能取消，已支付订单可取消", "requirement_ids": ["REQ-005"], "endpoints": ["POST /api/orders/{order_id}/cancel"]},
+    {"id": "R6", "statement": "未认证用户不能访问受保护接口", "requirement_ids": ["REQ-006"], "endpoints": ["GET /api/products", "POST /api/cart", "POST /api/orders", "GET /api/orders/{order_id}", "POST /api/orders/{order_id}/cancel", "GET /api/admin/users"]},
+    {"id": "R7", "statement": "普通用户不能访问管理员接口", "requirement_ids": ["REQ-007"], "endpoints": ["GET /api/admin/users"]}
+  ],
+  "seeded_defects": [
+    {
+      "id": "BUG-01",
+      "requirement_id": "REQ-004",
+      "severity": "critical",
+      "title": "越权查询他人订单未被拒绝",
+      "trigger": "GET /api/orders/{bob_paid} 使用 alice 令牌",
+      "expected_status": 403,
+      "actual_status": 200,
+      "expected_error_code": "FORBIDDEN"
+    },
+    {
+      "id": "BUG-02",
+      "requirement_id": "REQ-005",
+      "severity": "high",
+      "title": "已发货订单仍可被取消",
+      "trigger": "POST /api/orders/{alice_shipped}/cancel 使用 alice 令牌",
+      "expected_status": 409,
+      "actual_status": 200,
+      "expected_error_code": "ORDER_NOT_CANCELABLE"
+    },
+    {
+      "id": "BUG-03",
+      "requirement_id": "REQ-006",
+      "severity": "critical",
+      "title": "未认证用户可以访问受保护订单接口",
+      "trigger": "GET /api/orders/{alice_paid} 不携带令牌或令牌无效",
+      "expected_status": 401,
+      "actual_status": 200,
+      "expected_error_code": "UNAUTHORIZED"
+    },
+    {
+      "id": "BUG-04",
+      "requirement_id": "REQ-003",
+      "severity": "high",
+      "title": "下单数量允许为负数",
+      "trigger": "POST /api/orders 提交 quantity=-1",
+      "expected_status": 400,
+      "actual_status": 201,
+      "expected_error_code": "INVALID_QUANTITY"
+    },
+    {
+      "id": "BUG-05",
+      "requirement_id": "REQ-007",
+      "severity": "critical",
+      "title": "普通用户可以访问管理员接口",
+      "trigger": "GET /api/admin/users 使用 alice 令牌",
+      "expected_status": 403,
+      "actual_status": 200,
+      "expected_error_code": "FORBIDDEN"
+    }
+  ]
+}
