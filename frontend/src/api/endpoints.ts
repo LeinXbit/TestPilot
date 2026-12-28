@@ -3,6 +3,8 @@ import type {
   AgentsResponse,
   ApproveInput,
   BackgroundJob,
+  BusinessAnalysis,
+  BusinessConfirmInput,
   ConfiguredTarget,
   DocumentUploadResponse,
   EvaluationCompare,
@@ -128,6 +130,10 @@ export const api = {
     graph: (taskId: string, signal?: AbortSignal) => get<TaskGraph>(`/tasks/${encodeURIComponent(taskId)}/graph`, { signal }),
     cases: (taskId: string, signal?: AbortSignal) =>
       get<{ cases: TestCase[] }>(`/tasks/${encodeURIComponent(taskId)}/cases`, { signal }),
+    businessAnalysis: (taskId: string, signal?: AbortSignal) =>
+      get<BusinessAnalysis>(`/tasks/${encodeURIComponent(taskId)}/business-analysis`, { signal }),
+    confirmBusiness: (taskId: string, input: BusinessConfirmInput) =>
+      post<BusinessAnalysis>(`/tasks/${encodeURIComponent(taskId)}/business-analysis/confirm`, input),
     results: (taskId: string, signal?: AbortSignal) =>
       get<ResultsResponse>(`/tasks/${encodeURIComponent(taskId)}/results`, { signal }),
     trace: (taskId: string, signal?: AbortSignal) => get<TraceInfo>(`/tasks/${encodeURIComponent(taskId)}/trace`, { signal }),

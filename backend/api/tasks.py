@@ -19,8 +19,9 @@ from backend.core import (
 )
 from backend.graph.runner import approve_task
 from backend.observability import get_tracer, trace_id_for_task
-from backend.schemas.task import ApproveRequest, TaskCreate
+from backend.schemas.task import ApproveRequest, BusinessConfirmRequest, TaskCreate
 from backend.services.analytics import get_task_graph
+from backend.services.business import confirm_business_items, get_business_analysis
 from backend.services.events import log_event, update_task
 from backend.services.tasks import (
     get_task,
@@ -224,6 +225,33 @@ def task_local_trace_endpoint(task_id: str) -> dict:
 def list_cases_endpoint(task_id: str) -> dict:
     _ensure_task_exists(task_id)
     return {"cases": list_cases(task_id)}
+
+
+@router.get("/{task_id}/business-analysis")
+def business_analysis_endpoint(task_id: str) -> dict:
+    """Persisted business entities/rules/state machine/scenarios plus traceability coverage."""
+    _ensure_task_exists(task_id)
+    return get_business_analysis(task_id, get_settings())
+
+
+@router.post("/{task_id}/business-analysis/confirm")
+def confirm_business_analysis_endpoint(task_id: str, payload: BusinessConfirmRequest) -> dict:
+    """Record human confirmation for selected (or all) rules/scenarios/transitions."""
+    _ensure_task_exists(task_id)
+    try:
+        return confirm_business_items(
+            task_id,
+            rule_ids=payload.rule_ids,
+            transition_ids=payload.transition_ids,
+            scenario_ids=payload.scenario_ids,
+            confirm_all=payload.confirm_all,
+            confirmed=payload.confirmed,
+            note=payload.note,
+            confirmed_by="web",
+            settings=get_settings(),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/{task_id}/approve", status_code=202)

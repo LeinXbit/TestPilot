@@ -86,7 +86,7 @@ BusinessScenario(id, title, rule_ids, preconditions, steps, expected_outcomes)
 
 ## 3. 分阶段计划
 
-### 阶段 1：质量门与真实 LLM 验收（当前）
+### 阶段 1：质量门与真实 LLM 验收（已完成）
 
 1. Validator 对 14 类无效用例变体全部拒绝，保留确定性去重与规范化。
 2. `preconditions` 从数据库、REST、Web 到 MCP 完整持久化与展示。
@@ -105,7 +105,7 @@ BusinessScenario(id, title, rule_ids, preconditions, steps, expected_outcomes)
 - 暴露的下一阶段问题：LLM 仍可能生成与真实响应类型不符的断言（如未获得响应 schema 时猜测字段类型），也会对 Mock Shop 的 422/404 边缘状态提出契约预期；这验证了「OpenAPI 深层契约透传」应优先进入阶段 2，而不是拖到阶段 3。
 - Langfuse 云端 Trace 已确认：正常与缺陷两个任务分别有 39 与 45 个观测（含 GENERATION/AGENT/TOOL/CHAIN）；旧的 `/api/public/traces/{id}` 已被 Langfuse Cloud 下线（410），验收改用 `/api/public/v2/observations` 按 traceId 查询。
 
-### 阶段 2：OpenAPI 深层契约与业务场景理解
+### 阶段 2：OpenAPI 深层契约与业务场景理解（已实现，2026-12-28）
 
 1. OpenAPI 深层契约透传：`response_schema`（嵌套对象/数组 item/字段类型）、`query_params`、`errors` 业务错误码与幂等声明进入 Agent 与 MCP 契约目录；真实 LLM 用例断言只能引用文档声明的字段与类型。
 2. 业务实体、关系、规则、前置/后置条件抽取。
@@ -115,6 +115,15 @@ BusinessScenario(id, title, rule_ids, preconditions, steps, expected_outcomes)
 6. 规则来源、置信度、人工确认状态展示。
 
 验收标准：至少一个完整业务系统能抽取实体/规则、构建状态机、映射 API、生成正常与异常业务场景并回溯到执行证据；真实 LLM 基于深层契约生成的断言不再出现字段类型猜测错误。
+
+阶段 2 实现记录（2026-12-28）：
+
+- 契约层：`parse_openapi_endpoints` 保留嵌套 schema、query 参数、逐错误码条目与幂等头；Mock Shop OpenAPI 补充响应模型、枚举与错误示例并重新生成。
+- 业务层：新增 `BusinessAnalysis` 模型、`business_v1` 提示词、Business Understanding Agent（LLM 主路径 + 确定性兜底）、工作流节点 `business_analysis_agent`、`business_analyses` 持久化与 Alembic `0004_business_analysis`。
+- 覆盖与确认：新增五维覆盖率计算（需求/规则/转换/场景/API × 已生成/已审批/已执行/已验证）、用例 `business_scenario_ids` 关联、人工确认 REST/核心服务/MCP 接口（MCP 要求显式 `confirmed=true`）、Web 业务理解面板与报告业务章节。
+- 离线验证：后端全量 pytest 160 项通过、前端 typecheck / 17 项 Vitest / build 通过。
+- 真实 LLM 复验（DeepSeek-V4.1-Flash，独立验收报告）：正常目标 52 用例全部通过、0 缺陷、0 误报，五维业务覆盖中需求 15/15、规则 22/22、状态转换 5/5、场景 29/30、API 7/7 达到已验证；缺陷目标 47 用例中 9 条失败、9 个缺陷，覆盖全部 5 类预埋缺陷（越权查询/未认证访问/管理员越权/负数下单/已发货可取消），误报 0；两个任务的业务分析来源均为 `llm`，报告均包含业务覆盖与状态机章节，Langfuse 分别记录 43 / 41 个观测。
+- 验收前修复：补齐 `business` Agent 角色注册；Validator 对占位符断言按响应类型记录 `coerce`，并拒绝与字段类型不兼容的断言操作（如对数值字段使用 `min_length`）；Mock Shop 将数量类型校验失败统一映射为契约声明的 400 `INVALID_QUANTITY`。
 
 ### 阶段 3：多 API 执行与跨项目适配
 

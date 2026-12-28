@@ -71,6 +71,53 @@
   </table>
   {% else %}<p class="muted">暂无结构化需求记录。</p>{% endif %}
 
+  <h2>业务理解与场景覆盖</h2>
+  {% if business.available %}
+  <p class="muted">来源：{{ business.source }} ｜ {{ business.summary }}</p>
+  <table>
+    <thead><tr><th>维度</th><th>总数</th><th>已生成</th><th>已审批</th><th>已执行</th><th>已验证</th></tr></thead>
+    <tbody>
+      {% for name, label in [("requirements","需求"),("rules","业务规则"),("transitions","状态转换"),("scenarios","业务场景"),("apis","API 操作")] %}
+      {% set d = business.coverage[name] %}
+      <tr><td>{{ label }}</td><td>{{ d.total }}</td><td>{{ d.generated }}</td><td>{{ d.approved }}</td><td>{{ d.executed }}</td><td>{{ d.verified }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% if business.rules %}
+  <h3>业务规则</h3>
+  <table>
+    <thead><tr><th>规则</th><th>类型</th><th>来源</th><th>置信度</th><th>人工确认</th><th>阶段</th><th>关联用例</th></tr></thead>
+    <tbody>
+      {% for r in business.rules %}
+      <tr><td>{{ r.id }}</td><td>{{ r.kind }}</td><td>{{ r.provenance }}</td><td>{{ "%.2f" | format(r.confidence or 0) }}</td><td>{{ "是" if r.confirmed else "否" }}</td><td>{{ r.status }}</td><td>{{ r.case_keys | join(", ") or "-" }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  {% if business.transitions %}
+  <h3>状态机与非法转换</h3>
+  <table>
+    <thead><tr><th>转换</th><th>类型</th><th>动作</th><th>期望结果</th><th>人工确认</th><th>阶段</th><th>关联用例</th></tr></thead>
+    <tbody>
+      {% for t in business.transitions %}
+      <tr><td>{{ t.id }} · {{ t.entity }}: {{ t.from_state }} → {{ t.to_state }}</td><td>{{ t.transition_kind }}</td><td>{{ t.action }}</td><td>{{ t.expected_outcome }}</td><td>{{ "是" if t.confirmed else "否" }}</td><td>{{ t.status }}</td><td>{{ t.case_keys | join(", ") or "-" }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  {% if business.scenarios %}
+  <h3>业务场景</h3>
+  <table>
+    <thead><tr><th>场景</th><th>类型</th><th>关联规则/转换</th><th>阶段</th><th>关联用例</th></tr></thead>
+    <tbody>
+      {% for s in business.scenarios %}
+      <tr><td>{{ s.id }} · {{ s.title }}</td><td>{{ s.kind }}</td><td>{{ (s.rule_ids + s.transition_ids) | join(", ") or "-" }}</td><td>{{ s.status }}</td><td>{{ s.case_keys | join(", ") or "-" }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  {% else %}<p class="muted">本次任务尚无业务理解产物。</p>{% endif %}
+
   <h2>用例执行结果</h2>
   {% if executions %}
   <table>

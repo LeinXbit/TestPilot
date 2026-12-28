@@ -35,8 +35,10 @@ from backend.core import (
     analyze_contract,
     analyze_requirements,
     approve_cases,
+    confirm_business_items,
     create_project,
     generate_test_cases,
+    get_business_understanding,
     get_generated_cases,
     get_project_status,
     get_test_report,
@@ -60,7 +62,10 @@ Recommended flow:
 3. analyze_requirements(project_id) (optional preview; long-running -> poll)
 4. generate_test_cases(project_id) (long-running -> poll get_project_status)
 5. Poll get_project_status(project_id) until phase=awaiting_approval
-6. Call get_generated_cases(project_id) and present cases/risks to the user
+6. Call get_generated_cases(project_id) and present cases/risks to the user. Optionally call
+   get_business_understanding(project_id) to inspect rules/state machine/scenarios and
+   generated/approved/executed/verified coverage; confirm human-reviewed items with
+   confirm_business_items(project_id, confirmed=true, ...) only after explicit user confirmation.
 7. Ask the user to approve; only then call approve_test_cases(project_id, confirmed=true, ...)
 8. run_api_tests(project_id) (long-running -> poll get_project_status)
 9. get_test_report(project_id) -> summarize defects, evidence and report for the user
@@ -140,7 +145,8 @@ def create_mcp_server(*, bootstrap: bool = True) -> FastMCP:
         name="analyze_api_contract",
         description=(
             "Analyze the target's API contract (OpenAPI/Swagger or configured catalogue): operations, auth scheme, "
-            "fixtures placeholders, error codes and optional environment readiness. Read-only."
+            "typed request/response schemas, query parameters, business error codes, idempotency declarations, "
+            "fixtures placeholders and optional environment readiness. Read-only."
         ),
     )
     def analyze_api_contract_tool(
@@ -202,8 +208,8 @@ def create_mcp_server(*, bootstrap: bool = True) -> FastMCP:
     @mcp.tool(
         name="get_generated_cases",
         description=(
-            "List generated test cases with request/expected/rationale, review/quality-gate summary, coverage stats "
-            "and approval state. Use this to present cases to the user before asking for approval."
+            "List generated test cases with request/expected/rationale, business_scenario_ids, review/quality-gate summary, "
+            "coverage stats and approval state. Use this to present cases to the user before asking for approval."
         ),
     )
     def get_generated_cases_tool(
@@ -212,6 +218,53 @@ def create_mcp_server(*, bootstrap: bool = True) -> FastMCP:
         try:
             return get_generated_cases(project_id)
         except CoreError as exc:
+            raise ToolError(f"{exc.code}: {exc}") from exc
+
+    @mcp.tool(
+        name="get_business_understanding",
+        description=(
+            "Read the persisted business understanding for a project: entities, relations, sourced business rules "
+            "(provenance/confidence/confirmation), normal and illegal state transitions, action-to-API mappings, "
+            "normal/exception business scenarios and five-dimension coverage (requirements/rules/transitions/scenarios/"
+            "APIs) with generated/approved/executed/verified stages and linked case keys for traceability."
+        ),
+    )
+    def get_business_understanding_tool(
+        project_id: Annotated[str, Field(description="Project id returned by create_test_project.")],
+    ) -> dict[str, Any]:
+        try:
+            return get_business_understanding(project_id)
+        except CoreError as exc:
+            raise ToolError(f"{exc.code}: {exc}") from exc
+
+    @mcp.tool(
+        name="confirm_business_items",
+        description=(
+            "Record human confirmation for extracted business rules, state transitions or scenarios. Only call AFTER "
+            "the user explicitly confirms which IDs (or all via confirm_all=true); confirmed must be true. Confirmation "
+            "annotates provenance/confidence but never approves or executes test cases."
+        ),
+    )
+    def confirm_business_items_tool(
+        project_id: Annotated[str, Field(description="Project id with persisted business understanding.")],
+        rule_ids: Annotated[list[str] | None, Field(description="Business rule IDs confirmed by the user (e.g. ['BRULE-001']).")] = None,
+        transition_ids: Annotated[list[str] | None, Field(description="State transition IDs confirmed by the user.")] = None,
+        scenario_ids: Annotated[list[str] | None, Field(description="Business scenario IDs confirmed by the user.")] = None,
+        confirm_all: Annotated[bool, Field(description="Confirm every extracted rule, transition and scenario. Only after explicit user confirmation.")] = False,
+        confirmed: Annotated[bool, Field(description="Must be true and only after explicit user confirmation. TestPilot rejects false.")] = False,
+        note: Annotated[str, Field(description="Optional short note about the user's confirmation.", max_length=500)] = "",
+    ) -> dict[str, Any]:
+        try:
+            return confirm_business_items(
+                project_id,
+                rule_ids=rule_ids,
+                transition_ids=transition_ids,
+                scenario_ids=scenario_ids,
+                confirm_all=confirm_all,
+                confirmed=confirmed,
+                note=note,
+            )
+        except (ConfirmationRequired, CoreError) as exc:
             raise ToolError(f"{exc.code}: {exc}") from exc
 
     @mcp.tool(
@@ -272,8 +325,8 @@ def create_mcp_server(*, bootstrap: bool = True) -> FastMCP:
     @mcp.tool(
         name="get_project_status",
         description=(
-            "Poll project phase, task status, requirement-analysis job, approval state, case counts, execution stats "
-            "and next_actions. Cheap and safe to call repeatedly while long-running operations finish."
+            "Poll project phase, task status, requirement-analysis job, business-understanding summary/coverage, approval "
+            "state, case counts, execution stats and next_actions. Cheap and safe to call repeatedly."
         ),
     )
     def get_project_status_tool(
@@ -287,9 +340,9 @@ def create_mcp_server(*, bootstrap: bool = True) -> FastMCP:
     @mcp.tool(
         name="get_test_report",
         description=(
-            "Get the consolidated test report: status, pass/fail summary, executions, defects with evidence and "
-            "root cause, markdown/HTML report (if ready), and trace information. If not ready yet, returns pending "
-            "status and next_actions."
+            "Get the consolidated test report: status, pass/fail summary, business-understanding coverage, executions, "
+            "defects with evidence and root cause, markdown/HTML report (if ready), and trace information. If not ready yet, "
+            "returns pending status and next_actions."
         ),
     )
     def get_test_report_tool(

@@ -20,6 +20,8 @@ class TestState(TypedDict, total=False):
     retrieval_rounds: list[dict[str, Any]]
     evidence_by_requirement: dict[str, list[dict[str, Any]]]
     retrieved_chunks: list[dict[str, Any]]
+    business_analysis: dict[str, Any]
+    business_source: str
     test_cases: list[dict[str, Any]]
     accepted_cases: list[dict[str, Any]]
     validation_report: dict[str, Any]

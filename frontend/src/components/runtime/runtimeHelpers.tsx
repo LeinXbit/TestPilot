@@ -5,13 +5,14 @@ import { Badge, Button, Panel } from '../ui';
 export const ROLE_LABELS: Record<string, string> = {
   requirement: '需求分析 Agent',
   knowledge: '知识检索 Agent',
+  business: '业务理解 Agent',
   test_design: '测试设计 Agent',
   review: '评审 Agent',
   defect: '缺陷分析 Agent',
   default: '默认模型',
 };
 
-export const REASONING_ROLES = ['requirement', 'knowledge', 'test_design', 'review', 'defect'];
+export const REASONING_ROLES = ['requirement', 'knowledge', 'business', 'test_design', 'review', 'defect'];
 export const RUNTIME_EXAMPLE = `{
   "task_id": "…",
   "role": "test_design",

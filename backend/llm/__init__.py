@@ -19,6 +19,7 @@ ProviderType = Literal["ollama", "openai", "stub"]
 AGENT_ROLES: dict[str, str] = {
     "requirement": "需求分析",
     "knowledge": "Agentic RAG 知识检索",
+    "business": "业务理解",
     "test_design": "测试用例设计",
     "review": "用例评审",
     "defect": "缺陷归因",

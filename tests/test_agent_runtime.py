@@ -93,7 +93,7 @@ def test_default_runtime_is_builtin_and_config_validation(isolated_env):
     info = describe_runtimes(settings)
     assert info["override_env"] == "AGENT_RUNTIMES_JSON"
     assert info["contract"] == "testpilot.agent.v1"
-    assert set(info["roles"]) == {"requirement", "knowledge", "test_design", "review", "defect"}
+    assert set(info["roles"]) == {"requirement", "knowledge", "business", "test_design", "review", "defect"}
     assert all(role["type"] == "builtin" for role in info["roles"].values())
     assert "validator" in info["deterministic_components"]
     assert resolve_runtime("test_design_agent", settings).kind == "builtin"

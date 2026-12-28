@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from backend.config import Settings, get_settings
+from backend.core.business import business_brief
 from backend.core.requirements import analysis_job_view
 from backend.core.views import approval_view, next_actions, phase, require_project
 from backend.services import tasks as task_service
@@ -44,6 +45,7 @@ def get_test_report(project_id: str, *, include_html: bool = False, settings: Se
         "task_status": task.get("status"),
         "report_ready": report_ready,
         "summary": task.get("stats") or {},
+        "business_understanding": business_brief(project_id, settings),
         "error": task.get("error"),
         "executions": results.get("executions") or [],
         "defects": results.get("defects") or [],

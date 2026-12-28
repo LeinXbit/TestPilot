@@ -33,7 +33,63 @@
 暂无结构化需求记录。
 {% endif %}
 
-## 3. 用例执行结果
+## 3. 业务理解与场景覆盖
+
+{% if business.available %}
+来源：`{{ business.source }}`。{{ business.summary }}
+
+| 维度 | 总数 | 已生成 | 已审批 | 已执行 | 已验证 |
+| --- | --- | --- | --- | --- | --- |
+| 需求 | {{ business.coverage.requirements.total }} | {{ business.coverage.requirements.generated }} | {{ business.coverage.requirements.approved }} | {{ business.coverage.requirements.executed }} | {{ business.coverage.requirements.verified }} |
+| 业务规则 | {{ business.coverage.rules.total }} | {{ business.coverage.rules.generated }} | {{ business.coverage.rules.approved }} | {{ business.coverage.rules.executed }} | {{ business.coverage.rules.verified }} |
+| 状态转换 | {{ business.coverage.transitions.total }} | {{ business.coverage.transitions.generated }} | {{ business.coverage.transitions.approved }} | {{ business.coverage.transitions.executed }} | {{ business.coverage.transitions.verified }} |
+| 业务场景 | {{ business.coverage.scenarios.total }} | {{ business.coverage.scenarios.generated }} | {{ business.coverage.scenarios.approved }} | {{ business.coverage.scenarios.executed }} | {{ business.coverage.scenarios.verified }} |
+| API 操作 | {{ business.coverage.apis.total }} | {{ business.coverage.apis.generated }} | {{ business.coverage.apis.approved }} | {{ business.coverage.apis.executed }} | {{ business.coverage.apis.verified }} |
+
+### 业务规则
+
+{% if business.rules %}
+| 规则 | 类型 | 来源 | 置信度 | 人工确认 | 阶段 | 关联用例 |
+| --- | --- | --- | --- | --- | --- | --- |
+{% for r in business.rules %}
+| {{ r.id }} | {{ r.kind }} | {{ r.provenance }} | {{ "%.2f" | format(r.confidence or 0) }} | {{ "是" if r.confirmed else "否" }} | {{ r.status }} | {{ r.case_keys | join(", ") or "-" }} |
+{% endfor %}
+{% else %}
+暂无抽取的业务规则。
+{% endif %}
+
+### 状态机与非法转换
+
+{% if business.transitions %}
+| 转换 | 类型 | 动作 | 期望结果 | 人工确认 | 阶段 | 关联用例 |
+| --- | --- | --- | --- | --- | --- | --- |
+{% for t in business.transitions %}
+| {{ t.id }} · {{ t.entity }}: {{ t.from_state }} → {{ t.to_state }} | {{ t.transition_kind }} | {{ t.action }} | {{ t.expected_outcome }} | {{ "是" if t.confirmed else "否" }} | {{ t.status }} | {{ t.case_keys | join(", ") or "-" }} |
+{% endfor %}
+{% else %}
+暂无状态转换建模。
+{% endif %}
+
+### 业务场景
+
+{% if business.scenarios %}
+| 场景 | 类型 | 关联需求 | 关联规则/转换 | 阶段 | 关联用例 |
+| --- | --- | --- | --- | --- | --- |
+{% for s in business.scenarios %}
+| {{ s.id }} · {{ s.title }} | {{ s.kind }} | {{ s.requirement_ids | join(", ") or "-" }} | {{ (s.rule_ids + s.transition_ids) | join(", ") or "-" }} | {{ s.status }} | {{ s.case_keys | join(", ") or "-" }} |
+{% endfor %}
+{% else %}
+暂无业务场景。
+{% endif %}
+
+{% if business.unmapped_requirements %}
+未映射需求：{{ business.unmapped_requirements | join(", ") }}
+{% endif %}
+{% else %}
+本次任务尚无业务理解产物。
+{% endif %}
+
+## 4. 用例执行结果
 
 {% if executions %}
 | 用例 | 标题 | 类别 | 结果 | HTTP | 耗时(ms) | 说明 |
@@ -71,7 +127,7 @@
 {% endfor %}
 {% endif %}
 
-## 4. 缺陷分析
+## 5. 缺陷分析
 
 {% if defects %}
 {% for d in defects %}
@@ -101,7 +157,7 @@
 本次执行未发现需要归因的失败用例。
 {% endif %}
 
-## 5. 知识库引用来源
+## 6. 知识库引用来源
 
 {% if knowledge_refs %}
 {% for k in knowledge_refs %}
@@ -111,7 +167,7 @@
 暂无知引用。
 {% endif %}
 
-## 6. 工作流时间线（Trace）
+## 7. 工作流时间线（Trace）
 
 | # | 节点 | 事件 | 耗时(ms) | 摘要 |
 | --- | --- | --- | --- | --- |

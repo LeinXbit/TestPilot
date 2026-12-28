@@ -107,6 +107,7 @@ class TestCaseRecord(Base):
     rationale: Mapped[str] = mapped_column(Text, default="")
     preconditions_json: Mapped[list] = mapped_column(JSON, default=list)
     knowledge_refs_json: Mapped[list] = mapped_column(JSON, default=list)
+    business_scenario_ids_json: Mapped[list] = mapped_column(JSON, default=list)
     review_json: Mapped[dict] = mapped_column(JSON, default=dict)
     status: Mapped[str] = mapped_column(String(20), default="proposed")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
@@ -129,6 +130,20 @@ class Execution(Base):
     response_excerpt: Mapped[str] = mapped_column(Text, default="")
     assertion_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class BusinessAnalysisRecord(Base):
+    """Persisted business understanding artifact (entities/rules/transitions/scenarios)."""
+
+    __tablename__ = "business_analyses"
+
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), primary_key=True)
+    summary: Mapped[str] = mapped_column(Text, default="")
+    source: Mapped[str] = mapped_column(String(40), default="llm")
+    model: Mapped[str] = mapped_column(String(160), default="")
+    payload_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
 
 class DefectRecord(Base):

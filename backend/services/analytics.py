@@ -46,6 +46,11 @@ AGENT_CATALOG: list[dict[str, Any]] = [
         "inputs": ["requirements", "knowledge_base"], "outputs": ["evidence_by_requirement", "citations"],
     },
     {
+        "id": "business_analysis_agent", "name": "Business Analyst", "kind": "agent", "role": "业务理解",
+        "responsibility": "抽取业务实体、关系、带来源与置信度的规则、正常/非法状态转换、动作到 API 映射及正常/异常业务场景",
+        "inputs": ["requirements", "api contract"], "outputs": ["BusinessAnalysis"],
+    },
+    {
         "id": "test_design_agent", "name": "Test Designer", "kind": "agent", "role": "测试用例设计",
         "responsibility": "逐需求生成可执行 API 用例，严格绑定目标接口目录、鉴权头与夹具占位符",
         "inputs": ["requirement", "evidence", "target catalogue", "fixtures"], "outputs": ["TestCaseList"],
@@ -91,6 +96,8 @@ _NODE_CATALOG: list[dict[str, str]] = [
      "description": "分块抽取需求、规则、优先级与验收标准"},
     {"id": "knowledge_agent", "name": "Knowledge Agent", "kind": "agent", "role": "Agentic RAG",
      "description": "规划检索、混合召回、证据评分与追问补检"},
+    {"id": "business_analysis_agent", "name": "Business Analyst", "kind": "agent", "role": "业务理解",
+     "description": "抽取实体、业务规则、状态机与正常/异常业务场景并映射 API"},
     {"id": "test_design_agent", "name": "Test Designer", "kind": "agent", "role": "用例设计",
      "description": "按需求生成严格可执行的 API 测试用例"},
     {"id": "post_validate", "name": "Guardrail Validator", "kind": "tool", "role": "后置校验",

@@ -9,6 +9,7 @@ from langgraph.graph import END, START, StateGraph
 from backend.config import Settings, get_settings
 from backend.graph.nodes import (
     api_discovery_node,
+    business_analysis_agent_node,
     defect_analysis_node,
     execute_tests_node,
     human_review_node,
@@ -38,6 +39,10 @@ def route_after_requirement(state: TestState) -> str:
 
 
 def route_after_knowledge(state: TestState) -> str:
+    return END if state.get("error") else "business_analysis_agent"
+
+
+def route_after_business(state: TestState) -> str:
     return END if state.get("error") else "test_design_agent"
 
 
@@ -99,6 +104,7 @@ def build_graph(settings: Settings | None = None):
     builder.add_node("api_discovery_agent", api_discovery_node)
     builder.add_node("requirement_agent", requirement_agent_node)
     builder.add_node("knowledge_agent", knowledge_agent_node)
+    builder.add_node("business_analysis_agent", business_analysis_agent_node)
     builder.add_node("test_design_agent", test_design_agent_node)
     builder.add_node("post_validate", post_validate_node)
     builder.add_node("review_agent", review_agent_node)
@@ -112,7 +118,8 @@ def build_graph(settings: Settings | None = None):
     builder.add_conditional_edges("load_context", route_after_load, {END: END, "api_discovery_agent": "api_discovery_agent"})
     builder.add_conditional_edges("api_discovery_agent", route_after_discovery, {END: END, "requirement_agent": "requirement_agent"})
     builder.add_conditional_edges("requirement_agent", route_after_requirement, {END: END, "knowledge_agent": "knowledge_agent"})
-    builder.add_conditional_edges("knowledge_agent", route_after_knowledge, {END: END, "test_design_agent": "test_design_agent"})
+    builder.add_conditional_edges("knowledge_agent", route_after_knowledge, {END: END, "business_analysis_agent": "business_analysis_agent"})
+    builder.add_conditional_edges("business_analysis_agent", route_after_business, {END: END, "test_design_agent": "test_design_agent"})
     builder.add_conditional_edges("test_design_agent", route_after_design, {END: END, "post_validate": "post_validate"})
     builder.add_conditional_edges(
         "post_validate",

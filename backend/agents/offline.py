@@ -732,6 +732,33 @@ def knowledge_response(context: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def business_response(context: dict[str, Any]) -> dict[str, Any]:
+    from backend.agents.business import heuristic_business_analysis
+
+    requirements = list(context.get("requirements") or [])
+    target = context.get("target") or {}
+    endpoints: list[dict[str, Any]] = []
+    for op in target.get("operations") or []:
+        raw = str(op.get("operation") or "")
+        if " " not in raw:
+            continue
+        method, path = raw.split(" ", 1)
+        endpoints.append(
+            {
+                "method": method.upper(),
+                "path": path.strip(),
+                "description": op.get("description") or "",
+                "auth": op.get("auth") or "none",
+                "request_body": op.get("request_body"),
+                "query_params": op.get("query_params") or [],
+                "response_schema": op.get("response_schema"),
+                "errors": op.get("errors") or [],
+                "idempotency_header": op.get("idempotency_header") or "",
+            }
+        )
+    return heuristic_business_analysis({"requirements": requirements}, {"endpoints": endpoints}).model_dump()
+
+
 def review_response(context: dict[str, Any]) -> dict[str, Any]:
     coverage = context.get("coverage") or {}
     missing = list(coverage.get("missing_requirement_ids") or [])
@@ -751,6 +778,8 @@ def respond(node: str, context: dict[str, Any]) -> dict[str, Any]:
         return requirement_response(context)
     if node == "knowledge_agent":
         return knowledge_response(context)
+    if node == "business_agent":
+        return business_response(context)
     if node == "test_design_agent":
         return test_design_response(context)
     if node == "review_agent":

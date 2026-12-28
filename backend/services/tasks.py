@@ -20,6 +20,7 @@ from backend.database.models import (
 )
 from backend.database.session import session_scope
 from backend.schemas.task import TaskCreate
+from backend.services.business import business_stats_for_task
 from backend.services.events import serialize_event
 from backend.services.target_access import resolve_task_target
 from backend.targets import get_adapter
@@ -174,6 +175,7 @@ def _stats(session: Session, task_id: str) -> dict[str, Any]:
         "nfr_requirements_total": len(nfr_keys),
         "nfr_requirements_covered": nfr_covered,
         "nfr_coverage": round(nfr_covered / len(nfr_keys), 4) if nfr_keys else 0.0,
+        **business_stats_for_task(session, task_id),
     }
 
 
@@ -280,6 +282,7 @@ def list_cases(task_id: str) -> list[dict[str, Any]]:
                 "expected": c.expected_json or {},
                 "rationale": c.rationale,
                 "preconditions": getattr(c, "preconditions_json", None) or [],
+                "business_scenario_ids": getattr(c, "business_scenario_ids_json", None) or [],
                 "knowledge_refs": c.knowledge_refs_json or [],
                 "review": getattr(c, "review_json", None) or {},
                 "status": c.status,

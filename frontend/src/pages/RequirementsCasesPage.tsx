@@ -23,6 +23,7 @@ import {
 import { fmtNumber, fmtPercentValue, safeJson, shortId } from '../lib/format';
 import { taskRefetchInterval, useDocumentTitle, useUrlParam } from '../lib/hooks';
 import { NewRunModal } from '../components/NewRunModal';
+import { BusinessUnderstandingPanel } from '../components/BusinessUnderstandingPanel';
 import { TaskSelector } from '../components/TaskSelector';
 import {
   Badge,
@@ -337,6 +338,8 @@ export function RequirementsCasesPage() {
       {task && (
         <>
           {statusSummary}
+
+          <BusinessUnderstandingPanel taskId={selectedTaskId} running={task.status === 'running'} />
 
           <div className="split-cases">
             <Panel
@@ -684,6 +687,11 @@ export function RequirementsCasesPage() {
               {(activeCase.requirement_ids ?? []).map((req) => (
                 <Badge key={req} tone="info" mono>
                   {req}
+                </Badge>
+              ))}
+              {(activeCase.business_scenario_ids ?? []).map((sid) => (
+                <Badge key={sid} tone="neutral" mono>
+                  {sid}
                 </Badge>
               ))}
               {activeCase.review?.verdict && (

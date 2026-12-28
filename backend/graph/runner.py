@@ -59,6 +59,8 @@ def run_task(
             "retrieval_rounds": [],
             "evidence_by_requirement": {},
             "retrieved_chunks": [],
+            "business_analysis": {},
+            "business_source": "",
             "test_cases": [],
             "accepted_cases": [],
             "validation_report": {},

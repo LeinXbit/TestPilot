@@ -27,6 +27,17 @@ export interface TaskStats {
   nfr_requirements_total?: number;
   nfr_requirements_covered?: number;
   nfr_coverage?: number;
+  business_analysis_available?: boolean;
+  business_rules_total?: number;
+  business_rules_verified?: number;
+  business_scenarios_total?: number;
+  business_scenarios_verified?: number;
+  business_transitions_total?: number;
+  business_transitions_verified?: number;
+  business_apis_total?: number;
+  business_apis_verified?: number;
+  business_scenario_coverage?: number;
+  business_rule_coverage?: number;
   [key: string]: unknown;
 }
 
@@ -350,9 +361,159 @@ export interface TestCase {
   expected: CaseExpected;
   rationale: string;
   preconditions?: string[];
+  business_scenario_ids?: string[];
   knowledge_refs: string[];
   review?: CaseReview | null;
   status: 'proposed' | 'approved' | 'rejected' | string;
+}
+
+export type BusinessItemStage = 'verified' | 'executed' | 'approved' | 'generated' | 'uncovered' | string;
+
+export interface BusinessCoverageItem {
+  id: string;
+  title: string;
+  generated: boolean;
+  approved: boolean;
+  executed: boolean;
+  verified: boolean;
+  status: BusinessItemStage;
+  case_keys: string[];
+  kind?: string;
+  requirement_ids?: string[];
+  rule_ids?: string[];
+  transition_ids?: string[];
+  api_operations?: string[];
+  source?: string;
+  provenance?: string;
+  source_ref?: string;
+  confidence?: number | null;
+  confirmed?: boolean;
+  preconditions?: string[];
+  postconditions?: string[];
+  entity?: string;
+  from_state?: string;
+  action?: string;
+  to_state?: string;
+  transition_kind?: string;
+  expected_outcome?: string;
+  api_operation?: string;
+}
+
+export interface BusinessCoverageDimension {
+  total: number;
+  generated: number;
+  approved: number;
+  executed: number;
+  verified: number;
+  generated_rate: number;
+  approved_rate: number;
+  executed_rate: number;
+  verified_rate: number;
+  items: BusinessCoverageItem[];
+}
+
+export interface BusinessCoverage {
+  computed_at?: string;
+  dimensions: {
+    requirements: BusinessCoverageDimension;
+    rules: BusinessCoverageDimension;
+    transitions: BusinessCoverageDimension;
+    scenarios: BusinessCoverageDimension;
+    apis: BusinessCoverageDimension;
+  };
+  summary: Record<string, Omit<BusinessCoverageDimension, 'items'>>;
+}
+
+export interface BusinessRule {
+  id: string;
+  statement: string;
+  kind: string;
+  requirement_ids: string[];
+  entity_ids?: string[];
+  preconditions?: string[];
+  postconditions?: string[];
+  source_ref?: string;
+  provenance?: string;
+  confidence?: number | null;
+  confirmed?: boolean;
+  confirmed_at?: string | null;
+  confirmed_by?: string;
+}
+
+export interface BusinessTransition {
+  id: string;
+  entity: string;
+  from_state: string;
+  action: string;
+  to_state: string;
+  transition_kind: 'normal' | 'illegal' | string;
+  guard?: string;
+  expected_outcome?: string;
+  api_operation?: string;
+  rule_ids?: string[];
+  requirement_ids?: string[];
+  confidence?: number | null;
+  confirmed?: boolean;
+  confirmed_at?: string | null;
+  confirmed_by?: string;
+}
+
+export interface BusinessScenario {
+  id: string;
+  title: string;
+  kind: string;
+  requirement_ids: string[];
+  rule_ids?: string[];
+  transition_ids?: string[];
+  api_operations?: string[];
+  preconditions?: string[];
+  expected_outcomes?: string[];
+  source?: string;
+  source_ref?: string;
+  confidence?: number | null;
+  confirmed?: boolean;
+  confirmed_at?: string | null;
+  confirmed_by?: string;
+}
+
+export interface BusinessConfirmationSummary {
+  rules_confirmed: number;
+  rules_total: number;
+  transitions_confirmed: number;
+  transitions_total: number;
+  scenarios_confirmed: number;
+  scenarios_total: number;
+  all_confirmed: boolean;
+}
+
+export interface BusinessAnalysis {
+  available: boolean;
+  task_id: string;
+  summary: string;
+  source?: string;
+  model?: string;
+  created_at?: string;
+  updated_at?: string;
+  entities: Array<{ id: string; name?: string; description?: string; [key: string]: unknown }>;
+  relations: Array<{ source?: string; target?: string; kind?: string; [key: string]: unknown }>;
+  rules: BusinessRule[];
+  transitions: BusinessTransition[];
+  actions: Array<{ id?: string; name?: string; api_operation?: string; requirement_ids?: string[]; [key: string]: unknown }>;
+  scenarios: BusinessScenario[];
+  unmapped_requirements: string[];
+  gaps: string[];
+  coverage: BusinessCoverage;
+  confirmation_summary: BusinessConfirmationSummary;
+  next_actions?: string[];
+}
+
+export interface BusinessConfirmInput {
+  rule_ids?: string[];
+  transition_ids?: string[];
+  scenario_ids?: string[];
+  confirm_all?: boolean;
+  confirmed?: boolean;
+  note?: string;
 }
 
 export interface Execution {

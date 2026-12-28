@@ -33,6 +33,17 @@ class ApproveRequest(BaseModel):
     approve_all: bool = False
 
 
+class BusinessConfirmRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    rule_ids: list[str] = Field(default_factory=list)
+    transition_ids: list[str] = Field(default_factory=list)
+    scenario_ids: list[str] = Field(default_factory=list)
+    confirm_all: bool = False
+    confirmed: bool = True
+    note: str = Field(default="", max_length=500)
+
+
 class TaskListItem(BaseModel):
     model_config = ConfigDict(extra="ignore")
 

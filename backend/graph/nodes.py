@@ -9,6 +9,12 @@ from typing import Any, Callable
 
 from sqlalchemy import delete, select
 
+from backend.agents.business import (
+    analyze_business,
+    attach_scenarios_to_cases,
+    heuristic_business_analysis,
+    normalize_business_analysis,
+)
 from backend.agents.defect_analysis import analyze_defect, deterministic_defect, merge_preliminary
 from backend.agents.failure_classifier import classify_failure, normalize_category
 from backend.agents.knowledge import grade_evidence, heuristic_grade, heuristic_queries, plan_retrieval
@@ -38,6 +44,7 @@ from backend.schemas.knowledge import KnowledgeGrade, KnowledgePlan
 from backend.schemas.requirement import RequirementAnalysis
 from backend.schemas.review import ReviewIssue, ReviewResult
 from backend.schemas.test_case import TestCase
+from backend.services.business import get_business_analysis, save_business_analysis
 from backend.services.project_artifacts import (
     load_cached_requirement_analysis,
     save_requirement_analysis,
@@ -55,6 +62,13 @@ def _summary_of(result: dict[str, Any]) -> str:
         parts.append(f"requirements={len(result['requirement_analysis'].get('requirements', []))}")
     if "retrieved_chunks" in result:
         parts.append(f"evidence={len(result['retrieved_chunks'])}")
+    if "business_analysis" in result:
+        biz = result.get("business_analysis") or {}
+        parts.append(
+            "business="
+            f"rules:{len(biz.get('rules') or [])} scenarios:{len(biz.get('scenarios') or [])} "
+            f"transitions:{len(biz.get('transitions') or [])}"
+        )
     if "test_cases" in result:
         parts.append(f"cases={len(result['test_cases'])}")
     if "review" in result:
@@ -399,6 +413,56 @@ def knowledge_agent_node(state: TestState) -> dict[str, Any]:
     }
 
 
+@traced("business_analysis_agent")
+def business_analysis_agent_node(state: TestState) -> dict[str, Any]:
+    """Extract entities, business rules, state transitions and scenarios from requirements + contract."""
+    settings = get_settings()
+    task_id = state["task_id"]
+    target_key = state.get("target_key") or "mock_shop"
+    analysis = RequirementAnalysis.model_validate(state["requirement_analysis"])
+    adapter = get_adapter(target_key, settings)
+    profile = state.get("target_profile") or adapter.profile(settings)
+    requirement_payload = analysis.model_dump()
+
+    source = "llm"
+    model_name = ""
+    raw_payload: dict[str, Any]
+    try:
+        llm = get_agent_client("business", settings, task_id=task_id, model_override=state.get("model_override"))
+        result = analyze_business(llm, requirement_payload, profile)
+        model_name = str(getattr(result, "model", "") or llm.describe().get("model", "") or "")
+        raw_payload = result.data.model_dump()
+        if not raw_payload.get("entities") and not raw_payload.get("rules") and not raw_payload.get("scenarios"):
+            raise ValueError("business agent returned an empty analysis")
+        source = "llm"
+    except Exception as exc:  # noqa: BLE001 - deterministic business model keeps design available offline
+        raw_payload = heuristic_business_analysis(requirement_payload, profile).model_dump()
+        source = "deterministic_fallback"
+        model_name = ""
+        log_event(task_id, "business_analysis_agent", "warning", {"fallback": "deterministic", "error": str(exc)[:500]})
+
+    payload = normalize_business_analysis(raw_payload, requirement_payload, profile)
+    save_business_analysis(task_id, payload, source=source, model=model_name)
+    log_event(
+        task_id,
+        "business_analysis_agent",
+        "business_result",
+        {
+            "source": source,
+            "model": model_name,
+            "entities": len(payload.get("entities") or []),
+            "relations": len(payload.get("relations") or []),
+            "rules": len(payload.get("rules") or []),
+            "transitions": len(payload.get("transitions") or []),
+            "actions": len(payload.get("actions") or []),
+            "scenarios": len(payload.get("scenarios") or []),
+            "unmapped_requirements": payload.get("unmapped_requirements") or [],
+            "gaps": payload.get("gaps") or [],
+        },
+    )
+    return {"business_analysis": payload, "business_source": source, "error": None}
+
+
 @traced("test_design_agent")
 def test_design_agent_node(state: TestState) -> dict[str, Any]:
     settings = get_settings()
@@ -434,6 +498,7 @@ def test_design_agent_node(state: TestState) -> dict[str, Any]:
         design_feedback=state.get("design_feedback", ""),
         adapter=adapter,
         requirements_subset=requirements_subset,
+        business_analysis=state.get("business_analysis") or {},
     )
     if outcome.errors:
         log_event(task_id, "test_design_agent", "warning", {"errors": outcome.errors[:5], "calls": outcome.calls})
@@ -471,6 +536,11 @@ def post_validate_node(state: TestState) -> dict[str, Any]:
         knowledge_keys = set(session.scalars(select(KbChunk.chunk_key)).all())
 
     audit: dict[str, Any] = {}
+    business_analysis = state.get("business_analysis") or {}
+    scenario_ids = {
+        str(s.get("id")) for s in (business_analysis.get("scenarios") or [])
+        if isinstance(s, dict) and s.get("id")
+    }
     valid, rejected = validate_cases(
         raw_cases,
         allowed_placeholders=adapter.allowed_placeholder_keys(settings),
@@ -482,8 +552,11 @@ def post_validate_node(state: TestState) -> dict[str, Any]:
         placeholder_aliases=adapter.placeholder_aliases(settings),
         endpoints=endpoints,
         error_codes=adapter.error_codes(settings),
+        scenario_ids=scenario_ids if business_analysis else None,
         audit=audit,
     )
+    if business_analysis:
+        attach_scenarios_to_cases(valid, business_analysis)
     rejected = [*schema_rejected, *rejected]
     audit["schema_rejected"] = schema_rejected
     audit["rejected_count"] = len(rejected)
@@ -543,6 +616,7 @@ def post_validate_node(state: TestState) -> dict[str, Any]:
                         rationale=case.get("rationale") or "",
                         preconditions_json=case.get("preconditions") or [],
                         knowledge_refs_json=case.get("knowledge_refs") or [],
+                        business_scenario_ids_json=case.get("business_scenario_ids") or [],
                         review_json={},
                         status="proposed",
                     )
@@ -646,6 +720,13 @@ def review_agent_node(state: TestState) -> dict[str, Any]:
         "deduplicated_count": validation_report.get("deduplicated_count"),
         "audit_path": validation_report.get("audit_path", ""),
     }
+    try:
+        business = get_business_analysis(task_id, settings)
+        if business.get("available"):
+            review_payload["business_coverage"] = business.get("coverage", {}).get("summary") or {}
+            review_payload["business_confirmation"] = business.get("confirmation_summary") or {}
+    except Exception:  # noqa: BLE001 - business coverage is advisory to review
+        pass
     log_event(task_id, "review_agent", "review_result", review_payload)
 
     with session_scope() as session:

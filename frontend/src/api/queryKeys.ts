@@ -25,6 +25,7 @@ export const queryKeys = {
     events: (id: string) => ['tasks', 'events', id] as const,
     graph: (id: string) => ['tasks', 'graph', id] as const,
     cases: (id: string) => ['tasks', 'cases', id] as const,
+    business: (id: string) => ['tasks', 'business', id] as const,
     results: (id: string) => ['tasks', 'results', id] as const,
     trace: (id: string) => ['tasks', 'trace', id] as const,
     localTrace: (id: string) => ['tasks', 'localTrace', id] as const,

@@ -105,6 +105,6 @@ describe('Runtime profile form helpers', () => {
     expect(form.commandText).toBe('python\nreviewer.py\n--json');
     expect(form.envText).toBe('REVIEW_TOKEN=***');
     expect(form.envText).not.toContain('super-secret');
-    expect(REASONING_ROLES).toEqual(['requirement', 'knowledge', 'test_design', 'review', 'defect']);
+    expect(REASONING_ROLES).toEqual(['requirement', 'knowledge', 'business', 'test_design', 'review', 'defect']);
   });
 });

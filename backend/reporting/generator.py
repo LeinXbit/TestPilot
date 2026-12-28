@@ -10,6 +10,7 @@ from sqlalchemy import select
 
 from backend.config import Settings, get_settings
 from backend.database.models import (
+    BusinessAnalysisRecord,
     DefectRecord,
     Execution,
     KbChunk,
@@ -19,6 +20,7 @@ from backend.database.models import (
     TestCaseRecord,
 )
 from backend.database.session import session_scope
+from backend.services.business import compute_coverage
 from backend.services.events import update_task
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
@@ -139,6 +141,57 @@ def _build_context(session, task: Task, settings: Settings) -> dict[str, Any]:
         "requirement_coverage": round(covered / len(requirements) * 100, 1) if requirements else 0.0,
     }
 
+    business_context: dict[str, Any] = {"available": False}
+    business_record = session.get(BusinessAnalysisRecord, task.id)
+    if business_record is not None:
+        business_payload = business_record.payload_json or {}
+        business_coverage = compute_coverage(
+            business_payload,
+            [
+                {"id": r.req_key, "req_key": r.req_key, "title": r.title, "kind": getattr(r, "kind", None) or "functional"}
+                for r in requirements
+            ],
+            [
+                {
+                    "case_key": c.case_key,
+                    "title": c.title,
+                    "category": c.category,
+                    "requirement_ids": c.requirement_ids_json or [],
+                    "business_scenario_ids": getattr(c, "business_scenario_ids_json", None) or [],
+                    "status": c.status,
+                    "request": c.request_json or {},
+                    "expected": c.expected_json or {},
+                }
+                for c in cases
+            ],
+            [{"case_key": e.case_key, "status": e.status} for e in executions],
+        )
+        business_context = {
+            "available": True,
+            "summary": business_payload.get("summary") or business_record.summary,
+            "source": business_record.source,
+            "rules": business_payload.get("rules") or [],
+            "transitions": business_payload.get("transitions") or [],
+            "scenarios": business_payload.get("scenarios") or [],
+            "entities": business_payload.get("entities") or [],
+            "unmapped_requirements": business_payload.get("unmapped_requirements") or [],
+            "coverage": business_coverage["dimensions"],
+            "confirmation": {
+                "rules": (
+                    sum(1 for x in (business_payload.get("rules") or []) if isinstance(x, dict) and x.get("confirmed")),
+                    len(business_payload.get("rules") or []),
+                ),
+                "transitions": (
+                    sum(1 for x in (business_payload.get("transitions") or []) if isinstance(x, dict) and x.get("confirmed")),
+                    len(business_payload.get("transitions") or []),
+                ),
+                "scenarios": (
+                    sum(1 for x in (business_payload.get("scenarios") or []) if isinstance(x, dict) and x.get("confirmed")),
+                    len(business_payload.get("scenarios") or []),
+                ),
+            },
+        }
+
     target_key = getattr(task, "target_key", None) or "mock_shop"
     try:
         from backend.targets import get_adapter
@@ -165,6 +218,7 @@ def _build_context(session, task: Task, settings: Settings) -> dict[str, Any]:
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
         "stats": stats,
         "requirements": requirement_rows,
+        "business": business_context,
         "cases": [
             {
                 "case_key": c.case_key,

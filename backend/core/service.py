@@ -17,6 +17,7 @@ from backend.config import Settings, get_settings
 from backend.core import job_control, state
 from backend.core.workers import design_worker as _design_worker
 from backend.core.workers import run_worker as _run_worker
+from backend.core.business import business_brief, confirm_business_items, get_business_understanding
 from backend.core.contract import analyze_contract
 from backend.core.errors import (
     ApprovalRequired,
@@ -160,6 +161,7 @@ def get_project_status(project_id: str, settings: Settings | None = None) -> dic
         "requirements": requirements,
         "approval": _approval_view(approval),
         "cases_count": int((task.get("stats") or {}).get("cases_total") or 0),
+        "business_understanding": business_brief(project_id, settings),
         "report_ready": bool(report_path and Path(report_path).exists()),
         "next_actions": _next_actions(phase, task),
     }
@@ -306,6 +308,7 @@ def get_generated_cases(project_id: str, settings: Settings | None = None) -> di
         "cases_count": len(cases),
         "cases": cases,
         "stats": task.get("stats") or {},
+        "business_understanding": business_brief(project_id, settings),
         "review": review,
         "approval": _approval_view(approval),
         "next_actions": _next_actions(phase, task),
