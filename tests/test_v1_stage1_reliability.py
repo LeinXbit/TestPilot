@@ -103,7 +103,10 @@ def test_openapi_parser_captures_query_body_required_and_array_schema():
     assert get_ep["response_schema"]["item_fields"] == ["id", "title"]
     assert post_ep["success"].startswith("201:")
     assert post_ep["request_body_required"] == ["title"]
-    assert post_ep["response_schema"] == {"type": "object", "fields": ["id"], "required": []}
+    assert post_ep["response_schema"]["type"] == "object"
+    assert post_ep["response_schema"]["fields"] == ["id"]
+    assert post_ep["response_schema"]["required"] == []
+    assert post_ep["response_schema"]["properties"]["id"]["type"] == "string"
 
 
 def test_validator_rejects_array_root_field_and_missing_query_param():

@@ -191,6 +191,133 @@ def _documented_success_fields(contract: dict[str, Any]) -> tuple[set[str], set[
     return object_fields, item_fields
 
 
+def _schema_for_assertion_path(schema: dict[str, Any], assertion_path: str) -> dict[str, Any] | None:
+    """Resolve a simple JSONPath against the endpoint's compact response schema."""
+    if not isinstance(schema, dict):
+        return None
+    path = str(assertion_path or "").strip()
+    if path in {"$", "$."}:
+        return schema
+    if not path.startswith("$"):
+        return None
+    tokens = re.findall(r"\.([A-Za-z_][A-Za-z0-9_-]*)|\[([^\]]*)\]", path[1:])
+    if not tokens:
+        return None
+    cur: dict[str, Any] | None = schema
+    for field_name, bracket in tokens:
+        if cur is None:
+            return None
+        if bracket:
+            if cur.get("type") != "array":
+                return None
+            cur = cur.get("items") if isinstance(cur.get("items"), dict) else None
+            continue
+        if cur.get("type") == "array":
+            cur = cur.get("items") if isinstance(cur.get("items"), dict) else None
+            if cur is None:
+                return None
+        props = cur.get("properties") if isinstance(cur.get("properties"), dict) else None
+        if props is not None:
+            child = props.get(field_name)
+            if not isinstance(child, dict):
+                return None
+            cur = child
+            continue
+        # Compact preset schemas always carry properties for objects; unscoped paths stop here.
+        return None
+    return cur
+
+
+def _value_matches_schema_type(value: Any, schema_type: str) -> bool:
+    if schema_type in {"unknown", ""}:
+        return True
+    if "+" in schema_type:
+        return any(_value_matches_schema_type(value, part) for part in schema_type.split("+"))
+    if schema_type == "string":
+        return isinstance(value, str)
+    if schema_type == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if schema_type == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if schema_type == "boolean":
+        return isinstance(value, bool)
+    if schema_type == "array":
+        return isinstance(value, list)
+    if schema_type == "object":
+        return isinstance(value, dict)
+    if schema_type == "null":
+        return value is None
+    return True
+
+
+def _validate_assertion_types(
+    dumped: dict[str, Any],
+    contract: dict[str, Any],
+    reasons: list[str],
+) -> None:
+    expected = dumped["expected"]
+    status = int(expected.get("status_code") or 0)
+    if not (200 <= status < 300):
+        return
+    schema = contract.get("response_schema")
+    if not isinstance(schema, dict):
+        return
+    for assertion in expected.get("json_assertions") or []:
+        op = str(assertion.get("op") or "")
+        value = assertion.get("value")
+        path = str(assertion.get("path") or "")
+        target = _schema_for_assertion_path(schema, path)
+        if not target:
+            continue
+        documented_type = str(target.get("type") or "")
+        numeric_types = {"integer", "number"}
+        if op in {"min_length", "max_length", "matches", "contains"} and documented_type in numeric_types | {"boolean"}:
+            reasons.append(
+                f"assertion op {op} on {path} is incompatible with documented response type {documented_type}"
+            )
+            continue
+        if op in {"gte", "lte"}:
+            if documented_type in numeric_types and not _value_matches_schema_type(value, "number"):
+                reasons.append(
+                    f"assertion {path} {op} expects a numeric value for documented type {documented_type}, got {value!r}"
+                )
+                continue
+            if documented_type == "string" and not isinstance(value, str):
+                reasons.append(f"assertion {path} {op} expects a string value for documented type string")
+                continue
+        if op == "type":
+            valid_types = {"string", "integer", "number", "boolean", "array", "object", "null"}
+            if not isinstance(value, str) or value not in valid_types:
+                reasons.append(f"assertion {path} has invalid type value {value!r}")
+                continue
+        if op not in {"eq", "ne", "in"}:
+            continue
+        enum = target.get("enum") if isinstance(target.get("enum"), list) else []
+        candidates = value if op == "in" and isinstance(value, list) else [value]
+        for candidate in candidates:
+            if _is_placeholder(candidate):
+                # Whole-value fixture placeholders resolve to strings at execution time; record
+                # the documented scalar type so the suite builder can coerce after substitution.
+                if (
+                    isinstance(value, str)
+                    and re.fullmatch(r"\{\{[^{}]+\}\}", value.strip())
+                    and documented_type in {"integer", "number", "boolean"}
+                    and op in {"eq", "ne"}
+                ):
+                    assertion["coerce"] = documented_type
+                continue
+            if documented_type and not _value_matches_schema_type(candidate, documented_type):
+                reasons.append(
+                    f"assertion {path} value {candidate!r} ({type(candidate).__name__}) does not match documented response type {documented_type}"
+                )
+                break
+            if enum and candidate not in enum:
+                reasons.append(
+                    f"assertion {path} value {candidate!r} is not in documented enum {enum[:12]}"
+                )
+                break
+
+
 def _auth_required(contract: dict[str, Any], auth_header: str) -> bool:
     auth = str(contract.get("auth") or "").lower().strip()
     if auth:
@@ -731,6 +858,9 @@ def _validate_contract_semantics(
                     f"({', '.join(sorted(item_fields))})"
                 )
 
+    # Typed equality assertions must respect the documented response field type/enum.
+    _validate_assertion_types(dumped, contract, reasons)
+
     # Fixture discipline: tokens/order ids/credentials must come from fixture placeholders.
     has_token_fixtures = _has_any_prefix(allowed_placeholders, "token:")
     has_order_fixtures = _has_any_prefix(allowed_placeholders, "order:")
@@ -808,6 +938,7 @@ def validate_cases(
     placeholder_aliases: dict[str, str] | None = None,
     endpoints: list[dict[str, Any]] | None = None,
     error_codes: list[str] | None = None,
+    scenario_ids: set[str] | None = None,
     audit: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Return (valid case dicts, rejected entries with reasons).
@@ -895,6 +1026,11 @@ def validate_cases(
 
         if knowledge_keys is not None:
             dumped["knowledge_refs"] = [ref for ref in dumped.get("knowledge_refs", []) if ref in knowledge_keys]
+
+        if scenario_ids is not None:
+            dumped["business_scenario_ids"] = [
+                sid for sid in (dumped.get("business_scenario_ids") or []) if str(sid) in scenario_ids
+            ]
 
         if reasons:
             entry = {"case_key": dumped.get("case_key") or raw_key or f"TC-{index + 1:03d}", "title": dumped.get("title", ""), "reasons": reasons}

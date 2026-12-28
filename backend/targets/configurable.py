@@ -313,8 +313,84 @@ def _query_parameters(path_item: dict[str, Any], operation: dict[str, Any], doc:
     return list(merged.values())
 
 
+def _compact_schema(node: Any, doc: dict[str, Any], depth: int = 0) -> dict[str, Any]:
+    """Convert JSON Schema into a compact typed shape passed to agents and validators.
+
+    Keeps nested object/array types (bounded depth and property count) so the Test
+    Design Agent can assert documented fields without guessing their types.
+    """
+    if depth > 5:
+        return {"type": "unknown"}
+    schema = _resolve_schema(node, doc, depth)
+    if not isinstance(schema, dict):
+        return {"type": "unknown"}
+    if "allOf" in schema and isinstance(schema["allOf"], list):
+        merged: dict[str, Any] = {"type": "object", "properties": {}, "required": []}
+        for part in schema["allOf"]:
+            compact = _compact_schema(part, doc, depth + 1)
+            merged["properties"].update(compact.get("properties") or {})
+            merged["required"].extend(compact.get("required") or [])
+        return merged
+    for union_key in ("anyOf", "oneOf"):
+        if isinstance(schema.get(union_key), list):
+            branches = [b for b in schema[union_key] if not (isinstance(b, dict) and b.get("type") == "null")]
+            if len(branches) == 1:
+                compact = _compact_schema(branches[0], doc, depth + 1)
+                compact["nullable"] = True
+                return compact
+            if branches:
+                types = []
+                merged_props: dict[str, Any] = {}
+                merged_required: list[str] = []
+                for branch in branches:
+                    compact = _compact_schema(branch, doc, depth + 1)
+                    if compact.get("type"):
+                        types.append(compact["type"])
+                    merged_props.update(compact.get("properties") or {})
+                    merged_required.extend(compact.get("required") or [])
+                if merged_props:
+                    return {"type": "object", "properties": merged_props, "required": sorted(set(merged_required)), "nullable": True}
+                return {"type": "+".join(dict.fromkeys(types)) or "unknown", "nullable": True}
+    nullable = bool(schema.get("nullable"))
+    typ = schema.get("type")
+    if isinstance(typ, list):
+        non_null = [str(t) for t in typ if t != "null"]
+        nullable = nullable or ("null" in typ)
+        typ = non_null[0] if len(non_null) == 1 else ("+" .join(non_null) if non_null else "unknown")
+    if not typ:
+        if "properties" in schema:
+            typ = "object"
+        elif "items" in schema:
+            typ = "array"
+        else:
+            typ = "string"
+    typ = str(typ)
+    compact: dict[str, Any] = {"type": typ}
+    if nullable:
+        compact["nullable"] = True
+    if "enum" in schema and isinstance(schema["enum"], list):
+        compact["enum"] = schema["enum"][:40]
+    if "format" in schema:
+        compact["format"] = str(schema["format"])
+    if typ == "object" or "properties" in schema:
+        props = schema.get("properties") or {}
+        children: dict[str, Any] = {}
+        for name, prop in list(props.items())[:40]:
+            children[str(name)] = _compact_schema(prop, doc, depth + 1)
+        compact["properties"] = children
+        compact["fields"] = list(children.keys())
+        compact["required"] = [str(k) for k in (schema.get("required") or [])][:40]
+    if typ == "array":
+        item_compact = _compact_schema(schema.get("items") or {}, doc, depth + 1)
+        compact["items"] = item_compact
+        if item_compact.get("type") == "object":
+            compact["item_fields"] = list(item_compact.get("fields") or [])
+            compact["item_required"] = list(item_compact.get("required") or [])
+    return compact
+
+
 def _success_response(operation: dict[str, Any], doc: dict[str, Any]) -> tuple[str, str, dict[str, Any] | None]:
-    """Return (code, description, compact schema) for the first documented success response."""
+    """Return (code, description, compact typed schema) for the first documented success response."""
     responses = operation.get("responses") or {}
     for code in ("200", "201", "202", "203", "204", "default"):
         if code not in responses:
@@ -329,23 +405,83 @@ def _success_response(operation: dict[str, Any], doc: dict[str, Any]) -> tuple[s
             if mime not in content:
                 continue
             raw_schema = content[mime].get("schema")
-            schema = _resolve_schema(raw_schema, doc)
-            if not isinstance(schema, dict):
+            if not isinstance(raw_schema, dict):
                 continue
-            typ = schema.get("type") or ("array" if "items" in schema else ("object" if "properties" in schema else ""))
-            summary: dict[str, Any] = {"type": str(typ)}
-            if typ == "array":
-                item_schema = _resolve_schema(schema.get("items"), doc)
-                if isinstance(item_schema, dict) and item_schema.get("type") in (None, "object"):
-                    summary["item_fields"] = [str(k) for k in (item_schema.get("properties") or {}).keys()][:30]
-                    summary["item_required"] = [str(k) for k in (item_schema.get("required") or [])][:30]
-            elif typ == "object":
-                summary["fields"] = [str(k) for k in (schema.get("properties") or {}).keys()][:30]
-                summary["required"] = [str(k) for k in (schema.get("required") or [])][:30]
-            schema_summary = summary
+            schema_summary = _compact_schema(raw_schema, doc)
             break
         return str(code), desc, schema_summary
     return "", "", None
+
+
+def _extract_error_codes(resp: dict[str, Any], doc: dict[str, Any]) -> list[tuple[str, str]]:
+    """Return [(field_name, code)] discovered from response schema/examples, if declared."""
+    found: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def add(field: str, value: Any) -> None:
+        if isinstance(value, str) and value.strip():
+            pair = (field, value.strip())
+            if pair not in seen and len(found) < 8:
+                seen.add(pair)
+                found.append(pair)
+
+    def inspect_payload(payload: Any) -> None:
+        if isinstance(payload, dict):
+            for field in ("error_code", "code"):
+                if field in payload:
+                    add(field, payload.get(field))
+        elif isinstance(payload, list):
+            for item in payload[:8]:
+                inspect_payload(item)
+
+    content = resp.get("content") or {}
+    for mime in ("application/json", "application/*+json", "*/*"):
+        media = content.get(mime) or {}
+        if not isinstance(media, dict):
+            continue
+        schema = _resolve_schema(media.get("schema"), doc)
+        props = (schema or {}).get("properties") if isinstance(schema, dict) else None
+        if isinstance(props, dict):
+            for field in ("error_code", "code"):
+                prop = _resolve_schema(props.get(field), doc)
+                if not isinstance(prop, dict):
+                    continue
+                for key in ("enum", "examples"):
+                    if isinstance(prop.get(key), list):
+                        for value in prop[key][:8]:
+                            add(field, value)
+                for key in ("const", "example", "default"):
+                    if key in prop:
+                        add(field, prop.get(key))
+                enum_ref = prop.get("$ref") or prop.get("items")
+                if isinstance(enum_ref, dict) and isinstance(enum_ref.get("enum"), list):
+                    for value in enum_ref["enum"][:8]:
+                        add(field, value)
+        if "example" in media:
+            inspect_payload(media.get("example"))
+        if isinstance(media.get("examples"), dict):
+            for example in list(media["examples"].values())[:6]:
+                example = _resolve_schema(example, doc)
+                if isinstance(example, dict):
+                    inspect_payload(example.get("value"))
+    if "example" in resp:
+        inspect_payload(resp.get("example"))
+    return found
+
+
+def _idempotency_header(path_item: dict[str, Any], operation: dict[str, Any], doc: dict[str, Any]) -> str:
+    for key in ("x-idempotency-header", "x-idempotency-header-name"):
+        value = operation.get(key) or path_item.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    for key in ("x-idempotency-key", "x-idempotent"):
+        if operation.get(key) is True:
+            return "Idempotency-Key"
+    for raw in [*(path_item.get("parameters") or []), *(operation.get("parameters") or [])]:
+        param = _resolve_schema(raw, doc)
+        if isinstance(param, dict) and param.get("in") == "header" and str(param.get("name") or "").lower() == "idempotency-key":
+            return str(param.get("name") or "Idempotency-Key")
+    return ""
 
 
 def parse_openapi_endpoints(doc: dict[str, Any], *, allow_write: bool = False, max_operations: int = 30) -> list[dict[str, Any]]:
@@ -370,8 +506,20 @@ def parse_openapi_endpoints(doc: dict[str, Any], *, allow_write: bool = False, m
             errors: list[dict[str, Any]] = []
             for code, resp in responses.items():
                 if str(code).startswith(("4", "5")):
-                    resp = _resolve_schema(resp, doc)
-                    errors.append({"http_status": int(code) if str(code).isdigit() else 0, "message": str((resp or {}).get("description") or "")[:120]})
+                    resp = _resolve_schema(resp, doc) or {}
+                    http_status = int(code) if str(code).isdigit() else 0
+                    message = str((resp or {}).get("description") or "")[:120]
+                    declared = _extract_error_codes(resp if isinstance(resp, dict) else {}, doc)
+                    if declared:
+                        for field, error_code in declared:
+                            entry: dict[str, Any] = {"http_status": http_status, "message": message, "error_code": error_code}
+                            if field != "error_code":
+                                entry["code_field"] = field
+                                entry["code"] = error_code
+                            errors.append(entry)
+                    else:
+                        errors.append({"http_status": http_status, "message": message})
+            request_schema = _operation_request_schema(operation, doc)
             endpoint: dict[str, Any] = {
                 "method": method.upper(),
                 "path": str(path),
@@ -379,9 +527,11 @@ def parse_openapi_endpoints(doc: dict[str, Any], *, allow_write: bool = False, m
                 "auth": "required" if secured else "none",
                 "request_body": _operation_request_body(operation, doc),
                 "request_body_required": _required_body_fields(operation, doc),
+                "request_body_schema": _compact_schema(request_schema, doc) if isinstance(request_schema, dict) else None,
                 "query_params": query_params,
                 "success": f"{success_code or '2xx'}: {success_desc}",
-                "errors": errors[:4],
+                "errors": errors[:12],
+                "idempotency_header": _idempotency_header(path_item, operation, doc),
                 "safe_mutating": method.upper() not in {"GET"} and not allow_write,
             }
             if response_schema:

@@ -1,6 +1,54 @@
 """Whitelisted API operations exposed to the Test Design Agent and the post-validator."""
 from __future__ import annotations
 
+_USER = {
+    "type": "object",
+    "fields": ["user_id", "username", "role"],
+    "required": ["user_id", "username", "role"],
+    "properties": {
+        "user_id": {"type": "integer"},
+        "username": {"type": "string"},
+        "role": {"type": "string", "enum": ["user", "admin"]},
+    },
+}
+_PRODUCT = {
+    "type": "object",
+    "fields": ["product_id", "name", "price", "stock"],
+    "required": ["product_id", "name", "price", "stock"],
+    "properties": {
+        "product_id": {"type": "integer"},
+        "name": {"type": "string"},
+        "price": {"type": "number"},
+        "stock": {"type": "integer"},
+    },
+}
+_ORDER = {
+    "type": "object",
+    "fields": ["order_id", "user_id", "product_id", "quantity", "status", "amount"],
+    "required": ["order_id", "user_id", "product_id", "quantity", "status", "amount"],
+    "properties": {
+        "order_id": {"type": "integer"},
+        "user_id": {"type": "integer"},
+        "product_id": {"type": "integer"},
+        "quantity": {"type": "integer"},
+        "status": {"type": "string", "enum": ["PAID", "SHIPPED", "CANCELLED"]},
+        "amount": {"type": "number"},
+    },
+}
+_CART = {
+    "type": "object",
+    "fields": ["cart_id", "user_id", "product_id", "quantity", "amount", "status"],
+    "required": ["cart_id", "user_id", "product_id", "quantity", "amount", "status"],
+    "properties": {
+        "cart_id": {"type": "integer"},
+        "user_id": {"type": "integer"},
+        "product_id": {"type": "integer"},
+        "quantity": {"type": "integer"},
+        "amount": {"type": "number"},
+        "status": {"type": "string", "enum": ["OPEN"]},
+    },
+}
+
 API_OPERATIONS: list[dict] = [
     {
         "method": "POST",
@@ -8,8 +56,27 @@ API_OPERATIONS: list[dict] = [
         "description": "用户登录，返回 token、user_id、username 与 role",
         "auth": "none",
         "request_body": {"username": "string", "password": "string"},
+        "request_body_schema": {
+            "type": "object",
+            "fields": ["username", "password"],
+            "required": ["username", "password"],
+            "properties": {"username": {"type": "string"}, "password": {"type": "string"}},
+        },
+        "query_params": [],
         "success": "200 {token, user_id, username, role}",
+        "response_schema": {
+            "type": "object",
+            "fields": ["token", "user_id", "username", "role"],
+            "required": ["token", "user_id", "username", "role"],
+            "properties": {
+                "token": {"type": "string"},
+                "user_id": {"type": "integer"},
+                "username": {"type": "string"},
+                "role": {"type": "string", "enum": ["user", "admin"]},
+            },
+        },
         "errors": [{"status": 401, "error_code": "INVALID_CREDENTIALS"}],
+        "idempotency_header": "",
     },
     {
         "method": "GET",
@@ -17,8 +84,20 @@ API_OPERATIONS: list[dict] = [
         "description": "查看商品列表，需要 Authorization: Bearer <token>",
         "auth": "required",
         "request_body": None,
+        "request_body_schema": None,
+        "query_params": [],
         "success": "200 {items: [{product_id, name, price, stock}], total}",
+        "response_schema": {
+            "type": "object",
+            "fields": ["items", "total"],
+            "required": ["items", "total"],
+            "properties": {
+                "items": {"type": "array", "items": _PRODUCT, "item_fields": _PRODUCT["fields"]},
+                "total": {"type": "integer"},
+            },
+        },
         "errors": [{"status": 401, "error_code": "UNAUTHORIZED"}],
+        "idempotency_header": "",
     },
     {
         "method": "POST",
@@ -26,12 +105,21 @@ API_OPERATIONS: list[dict] = [
         "description": "创建购物车，需要登录，数量必须为正整数",
         "auth": "required",
         "request_body": {"product_id": "integer", "quantity": "integer"},
+        "request_body_schema": {
+            "type": "object",
+            "fields": ["product_id", "quantity"],
+            "required": ["product_id", "quantity"],
+            "properties": {"product_id": {"type": "integer"}, "quantity": {"type": "integer"}},
+        },
+        "query_params": [],
         "success": "201 {cart_id, user_id, product_id, quantity, amount, status: OPEN}",
+        "response_schema": _CART,
         "errors": [
             {"status": 400, "error_code": "INVALID_QUANTITY"},
             {"status": 401, "error_code": "UNAUTHORIZED"},
             {"status": 404, "error_code": "PRODUCT_NOT_FOUND"},
         ],
+        "idempotency_header": "",
     },
     {
         "method": "POST",
@@ -39,12 +127,21 @@ API_OPERATIONS: list[dict] = [
         "description": "提交订单，需要登录，下单数量必须为正整数",
         "auth": "required",
         "request_body": {"product_id": "integer", "quantity": "integer"},
+        "request_body_schema": {
+            "type": "object",
+            "fields": ["product_id", "quantity"],
+            "required": ["product_id", "quantity"],
+            "properties": {"product_id": {"type": "integer"}, "quantity": {"type": "integer"}},
+        },
+        "query_params": [],
         "success": "201 {order_id, user_id, product_id, quantity, status: PAID, amount}",
+        "response_schema": _ORDER,
         "errors": [
             {"status": 400, "error_code": "INVALID_QUANTITY"},
             {"status": 401, "error_code": "UNAUTHORIZED"},
             {"status": 404, "error_code": "PRODUCT_NOT_FOUND"},
         ],
+        "idempotency_header": "Idempotency-Key",
     },
     {
         "method": "GET",
@@ -52,12 +149,16 @@ API_OPERATIONS: list[dict] = [
         "description": "查询订单详情，需要 Authorization: Bearer <token>，只能查询自己的订单",
         "auth": "required",
         "request_body": None,
+        "request_body_schema": None,
+        "query_params": [],
         "success": "200 {order_id, user_id, product_id, quantity, status, amount}",
+        "response_schema": _ORDER,
         "errors": [
             {"status": 401, "error_code": "UNAUTHORIZED"},
             {"status": 403, "error_code": "FORBIDDEN"},
             {"status": 404, "error_code": "ORDER_NOT_FOUND"},
         ],
+        "idempotency_header": "",
     },
     {
         "method": "POST",
@@ -65,7 +166,15 @@ API_OPERATIONS: list[dict] = [
         "description": "取消订单，需要 Authorization: Bearer <token>，无请求体；已发货订单不可取消",
         "auth": "required",
         "request_body": None,
+        "request_body_schema": None,
+        "query_params": [],
         "success": "200 {order_id, status: CANCELLED}",
+        "response_schema": {
+            "type": "object",
+            "fields": ["order_id", "status"],
+            "required": ["order_id", "status"],
+            "properties": {"order_id": {"type": "integer"}, "status": {"type": "string", "enum": ["CANCELLED"]}},
+        },
         "errors": [
             {"status": 401, "error_code": "UNAUTHORIZED"},
             {"status": 403, "error_code": "FORBIDDEN"},
@@ -73,6 +182,7 @@ API_OPERATIONS: list[dict] = [
             {"status": 409, "error_code": "ORDER_NOT_CANCELABLE"},
             {"status": 409, "error_code": "ORDER_ALREADY_CANCELLED"},
         ],
+        "idempotency_header": "Idempotency-Key",
     },
     {
         "method": "GET",
@@ -80,11 +190,23 @@ API_OPERATIONS: list[dict] = [
         "description": "查看用户列表，仅管理员可访问；普通用户访问返回 403",
         "auth": "required",
         "request_body": None,
+        "request_body_schema": None,
+        "query_params": [],
         "success": "200 {items: [{user_id, username, role}], total}",
+        "response_schema": {
+            "type": "object",
+            "fields": ["items", "total"],
+            "required": ["items", "total"],
+            "properties": {
+                "items": {"type": "array", "items": _USER, "item_fields": _USER["fields"]},
+                "total": {"type": "integer"},
+            },
+        },
         "errors": [
             {"status": 401, "error_code": "UNAUTHORIZED"},
             {"status": 403, "error_code": "FORBIDDEN"},
         ],
+        "idempotency_header": "",
     },
 ]
 

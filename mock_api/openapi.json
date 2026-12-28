@@ -66,7 +66,26 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Login Api Login Post"
+                  "$ref": "#/components/schemas/LoginResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "用户名或密码错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "examples": {
+                  "INVALID_CREDENTIALS": {
+                    "summary": "INVALID_CREDENTIALS",
+                    "value": {
+                      "error_code": "INVALID_CREDENTIALS",
+                      "message": "用户名或密码错误"
+                    }
+                  }
                 }
               }
             }
@@ -112,7 +131,26 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response List Products Api Products Get"
+                  "$ref": "#/components/schemas/ProductListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "缺少或无效的认证令牌",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "UNAUTHORIZED": {
+                    "summary": "UNAUTHORIZED",
+                    "value": {
+                      "error_code": "UNAUTHORIZED",
+                      "message": "缺少或无效的认证令牌"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -168,7 +206,64 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Create Cart Api Cart Post"
+                  "$ref": "#/components/schemas/CartResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "购买数量必须为正整数",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "INVALID_QUANTITY": {
+                    "summary": "INVALID_QUANTITY",
+                    "value": {
+                      "error_code": "INVALID_QUANTITY",
+                      "message": "购买数量必须为正整数"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "缺少或无效的认证令牌",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "UNAUTHORIZED": {
+                    "summary": "UNAUTHORIZED",
+                    "value": {
+                      "error_code": "UNAUTHORIZED",
+                      "message": "缺少或无效的认证令牌"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "商品不存在",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "PRODUCT_NOT_FOUND": {
+                    "summary": "PRODUCT_NOT_FOUND",
+                    "value": {
+                      "error_code": "PRODUCT_NOT_FOUND",
+                      "message": "商品不存在"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -240,7 +335,64 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Create Order Api Orders Post"
+                  "$ref": "#/components/schemas/OrderResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "下单数量必须为正整数",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "INVALID_QUANTITY": {
+                    "summary": "INVALID_QUANTITY",
+                    "value": {
+                      "error_code": "INVALID_QUANTITY",
+                      "message": "下单数量必须为正整数"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "缺少或无效的认证令牌",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "UNAUTHORIZED": {
+                    "summary": "UNAUTHORIZED",
+                    "value": {
+                      "error_code": "UNAUTHORIZED",
+                      "message": "缺少或无效的认证令牌"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "商品不存在",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "PRODUCT_NOT_FOUND": {
+                    "summary": "PRODUCT_NOT_FOUND",
+                    "value": {
+                      "error_code": "PRODUCT_NOT_FOUND",
+                      "message": "商品不存在"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -295,7 +447,64 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Get Order Api Orders  Order Id  Get"
+                  "$ref": "#/components/schemas/OrderResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "缺少或无效的认证令牌",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "UNAUTHORIZED": {
+                    "summary": "UNAUTHORIZED",
+                    "value": {
+                      "error_code": "UNAUTHORIZED",
+                      "message": "缺少或无效的认证令牌"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "无权访问他人订单",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "FORBIDDEN": {
+                    "summary": "FORBIDDEN",
+                    "value": {
+                      "error_code": "FORBIDDEN",
+                      "message": "无权访问他人订单"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "订单不存在",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "ORDER_NOT_FOUND": {
+                    "summary": "ORDER_NOT_FOUND",
+                    "value": {
+                      "error_code": "ORDER_NOT_FOUND",
+                      "message": "订单不存在"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -366,7 +575,90 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Cancel Order Api Orders  Order Id  Cancel Post"
+                  "$ref": "#/components/schemas/CancelOrderResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "缺少或无效的认证令牌",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "UNAUTHORIZED": {
+                    "summary": "UNAUTHORIZED",
+                    "value": {
+                      "error_code": "UNAUTHORIZED",
+                      "message": "缺少或无效的认证令牌"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "无权操作他人订单",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "FORBIDDEN": {
+                    "summary": "FORBIDDEN",
+                    "value": {
+                      "error_code": "FORBIDDEN",
+                      "message": "无权操作他人订单"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "订单不存在",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "ORDER_NOT_FOUND": {
+                    "summary": "ORDER_NOT_FOUND",
+                    "value": {
+                      "error_code": "ORDER_NOT_FOUND",
+                      "message": "订单不存在"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "已发货订单不能取消",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "ORDER_NOT_CANCELABLE": {
+                    "summary": "ORDER_NOT_CANCELABLE",
+                    "value": {
+                      "error_code": "ORDER_NOT_CANCELABLE",
+                      "message": "已发货订单不能取消"
+                    }
+                  },
+                  "ORDER_ALREADY_CANCELLED": {
+                    "summary": "ORDER_ALREADY_CANCELLED",
+                    "value": {
+                      "error_code": "ORDER_ALREADY_CANCELLED",
+                      "message": "订单已取消，不能重复取消"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -412,7 +704,45 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Response Admin Users Api Admin Users Get"
+                  "$ref": "#/components/schemas/AdminUsersResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "缺少或无效的认证令牌",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "UNAUTHORIZED": {
+                    "summary": "UNAUTHORIZED",
+                    "value": {
+                      "error_code": "UNAUTHORIZED",
+                      "message": "缺少或无效的认证令牌"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "需要管理员权限",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "FORBIDDEN": {
+                    "summary": "FORBIDDEN",
+                    "value": {
+                      "error_code": "FORBIDDEN",
+                      "message": "需要管理员权限"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -433,6 +763,69 @@
   },
   "components": {
     "schemas": {
+      "AdminUser": {
+        "properties": {
+          "user_id": {
+            "type": "integer",
+            "title": "User Id"
+          },
+          "username": {
+            "type": "string",
+            "title": "Username"
+          },
+          "role": {
+            "type": "string",
+            "title": "Role"
+          }
+        },
+        "type": "object",
+        "required": [
+          "user_id",
+          "username",
+          "role"
+        ],
+        "title": "AdminUser"
+      },
+      "AdminUsersResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AdminUser"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "AdminUsersResponse"
+      },
+      "CancelOrderResponse": {
+        "properties": {
+          "order_id": {
+            "type": "integer",
+            "title": "Order Id"
+          },
+          "status": {
+            "type": "string",
+            "const": "CANCELLED",
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "order_id",
+          "status"
+        ],
+        "title": "CancelOrderResponse"
+      },
       "CartRequest": {
         "properties": {
           "product_id": {
@@ -450,6 +843,63 @@
           "quantity"
         ],
         "title": "CartRequest"
+      },
+      "CartResponse": {
+        "properties": {
+          "cart_id": {
+            "type": "integer",
+            "title": "Cart Id"
+          },
+          "user_id": {
+            "type": "integer",
+            "title": "User Id"
+          },
+          "product_id": {
+            "type": "integer",
+            "title": "Product Id"
+          },
+          "quantity": {
+            "type": "integer",
+            "title": "Quantity"
+          },
+          "amount": {
+            "type": "number",
+            "title": "Amount"
+          },
+          "status": {
+            "type": "string",
+            "const": "OPEN",
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "cart_id",
+          "user_id",
+          "product_id",
+          "quantity",
+          "amount",
+          "status"
+        ],
+        "title": "CartResponse"
+      },
+      "ErrorResponse": {
+        "properties": {
+          "error_code": {
+            "type": "string",
+            "title": "Error Code"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "error_code",
+          "message"
+        ],
+        "title": "ErrorResponse"
       },
       "HTTPValidationError": {
         "properties": {
@@ -482,6 +932,34 @@
         ],
         "title": "LoginRequest"
       },
+      "LoginResponse": {
+        "properties": {
+          "token": {
+            "type": "string",
+            "title": "Token"
+          },
+          "user_id": {
+            "type": "integer",
+            "title": "User Id"
+          },
+          "username": {
+            "type": "string",
+            "title": "Username"
+          },
+          "role": {
+            "type": "string",
+            "title": "Role"
+          }
+        },
+        "type": "object",
+        "required": [
+          "token",
+          "user_id",
+          "username",
+          "role"
+        ],
+        "title": "LoginResponse"
+      },
       "OrderCreateRequest": {
         "properties": {
           "product_id": {
@@ -499,6 +977,98 @@
           "quantity"
         ],
         "title": "OrderCreateRequest"
+      },
+      "OrderResponse": {
+        "properties": {
+          "order_id": {
+            "type": "integer",
+            "title": "Order Id"
+          },
+          "user_id": {
+            "type": "integer",
+            "title": "User Id"
+          },
+          "product_id": {
+            "type": "integer",
+            "title": "Product Id"
+          },
+          "quantity": {
+            "type": "integer",
+            "title": "Quantity"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "PAID",
+              "SHIPPED",
+              "CANCELLED"
+            ],
+            "title": "Status"
+          },
+          "amount": {
+            "type": "number",
+            "title": "Amount"
+          }
+        },
+        "type": "object",
+        "required": [
+          "order_id",
+          "user_id",
+          "product_id",
+          "quantity",
+          "status",
+          "amount"
+        ],
+        "title": "OrderResponse"
+      },
+      "Product": {
+        "properties": {
+          "product_id": {
+            "type": "integer",
+            "title": "Product Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "price": {
+            "type": "number",
+            "title": "Price"
+          },
+          "stock": {
+            "type": "integer",
+            "title": "Stock"
+          }
+        },
+        "type": "object",
+        "required": [
+          "product_id",
+          "name",
+          "price",
+          "stock"
+        ],
+        "title": "Product"
+      },
+      "ProductListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Product"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "ProductListResponse"
       },
       "ValidationError": {
         "properties": {

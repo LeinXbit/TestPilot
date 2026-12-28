@@ -21,6 +21,31 @@ class DesignOutcome:
     errors: list[str] = field(default_factory=list)
 
 
+def _scenarios_for_requirement(business_analysis: dict[str, Any], req_id: str) -> list[dict[str, Any]]:
+    scenarios = business_analysis.get("scenarios") if isinstance(business_analysis, dict) else None
+    if not isinstance(scenarios, list):
+        return []
+    selected: list[dict[str, Any]] = []
+    for sc in scenarios:
+        if not isinstance(sc, dict):
+            continue
+        if req_id not in (sc.get("requirement_ids") or []):
+            continue
+        selected.append(
+            {
+                "id": sc.get("id"),
+                "title": str(sc.get("title") or "")[:120],
+                "kind": sc.get("kind") or "normal",
+                "rule_ids": sc.get("rule_ids") or [],
+                "transition_ids": sc.get("transition_ids") or [],
+                "api_operations": sc.get("api_operations") or [],
+                "preconditions": (sc.get("preconditions") or [])[:4],
+                "expected_outcomes": [str(x)[:120] for x in (sc.get("expected_outcomes") or [])[:3]],
+            }
+        )
+    return selected[:8]
+
+
 def _catalog_slice(profile: dict[str, Any]) -> dict[str, Any]:
     return {
         "target": profile["key"],
@@ -33,8 +58,12 @@ def _catalog_slice(profile: dict[str, Any]) -> dict[str, Any]:
                 "auth": e.get("auth"),
                 "safe_mutating": e.get("safe_mutating", False),
                 "request_body": e.get("request_body"),
+                "request_body_schema": e.get("request_body_schema"),
+                "query_params": e.get("query_params"),
                 "success": e.get("success"),
+                "response_schema": e.get("response_schema"),
                 "errors": e.get("errors"),
+                "idempotency_header": e.get("idempotency_header"),
             }
             for e in profile.get("endpoints", [])
         ],
@@ -50,6 +79,7 @@ def design_test_cases(
     design_feedback: str = "",
     adapter: TargetAdapter | None = None,
     requirements_subset: list[dict[str, Any]] | None = None,
+    business_analysis: dict[str, Any] | None = None,
 ) -> DesignOutcome:
     """Design cases per requirement so small local models keep prompts/outputs compact."""
     from backend.targets import get_adapter
@@ -71,6 +101,7 @@ def design_test_cases(
             "error_codes": ERROR_CODES if adapter.key == "mock_shop" else profile.get("error_codes", []),
             "fixtures": placeholder_catalog() if adapter.key == "mock_shop" else _catalog_slice(profile)["fixtures"],
             "design_feedback": design_feedback,
+            "business_analysis": business_analysis or {},
         }
         result = llm.structured(
             node="test_design_agent",
@@ -173,8 +204,20 @@ def design_test_cases(
                     "path": ep.get("path"),
                     "auth_header": profile.get("auth_header") if str(ep.get("auth") or "none") not in {"none", ""} else None,
                     "request_body": ep.get("request_body"),
+                    "request_body_schema": ep.get("request_body_schema"),
+                    "request_body_required": ep.get("request_body_required") or [],
+                    "query_params": ep.get("query_params") or [],
                     "success": str(ep.get("success") or "")[:180],
+                    "response_schema": ep.get("response_schema"),
                     "errors": err_text,
+                    "error_details": [
+                        {
+                            "http_status": e.get("http_status", e.get("status")),
+                            "error_code": e.get("error_code", e.get("code")),
+                        }
+                        for e in errors[:12]
+                    ],
+                    "idempotency_header": ep.get("idempotency_header") or "",
                     "path_params_required": True if "{" in str(ep.get("path") or "") else False,
                 }
             )
@@ -182,13 +225,16 @@ def design_test_cases(
             "id": req_id,
             "title": req_title,
             "description": str(req.get("description") or "")[:160],
+            "kind": req.get("kind") or "functional",
             "rules": [str(r.get("text", ""))[:120] for r in (req.get("rules") or [])[:2]],
             "acceptance_criteria": [str(x)[:120] for x in (req.get("acceptance_criteria") or [])[:2]],
         }
+        scenario_slice = _scenarios_for_requirement(business_analysis or {}, req_id)
         context = {
             "requirement": compact_req,
             "target": profile.get("key"),
             "catalog": compact_endpoints,
+            "business_scenarios": scenario_slice,
             "fixtures": _pick_fixtures(selected_endpoints),
             "knowledge": compact_chunks,
             "feedback": design_feedback[:600] if design_feedback else "",

@@ -98,6 +98,10 @@ def test_acceptance_fixture_business_rules_normal_mode(client):
     assert cart.status_code == 201
     assert cart.json()["status"] == "OPEN"
     assert client.post("/api/cart", headers=_auth(alice), json={"product_id": 101, "quantity": 0}).status_code == 400
+    for invalid_quantity in (1.5, "abc"):
+        invalid = client.post("/api/cart", headers=_auth(alice), json={"product_id": 101, "quantity": invalid_quantity})
+        assert invalid.status_code == 400, invalid.text
+        assert invalid.json()["error_code"] == "INVALID_QUANTITY"
 
     created = client.post("/api/orders", headers=_auth(alice), json={"product_id": 101, "quantity": 2})
     assert created.status_code == 201

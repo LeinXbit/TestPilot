@@ -62,6 +62,7 @@ class JsonAssertion(BaseModel):
     path: str = "$"
     op: AssertionOp = "eq"
     value: Any = None
+    coerce: Literal["integer", "number", "boolean"] | None = None
 
     @field_validator("path", mode="before")
     @classmethod
@@ -105,8 +106,9 @@ class TestCase(BaseModel):
     rationale: str = ""
     preconditions: list[str] = Field(default_factory=list)
     knowledge_refs: list[str] = Field(default_factory=list)
+    business_scenario_ids: list[str] = Field(default_factory=list)
 
-    @field_validator("requirement_ids", "knowledge_refs", "preconditions", mode="before")
+    @field_validator("requirement_ids", "knowledge_refs", "preconditions", "business_scenario_ids", mode="before")
     @classmethod
     def _listify(cls, value: Any) -> list[str]:
         if value is None:
@@ -136,6 +138,8 @@ class TestCase(BaseModel):
                 data["case_key"] = data.get("id") or data.get("key") or ""
             if "requirement_ids" not in data and "requirements" in data:
                 data["requirement_ids"] = data.pop("requirements")
+            if "business_scenario_ids" not in data:
+                data["business_scenario_ids"] = data.get("scenario_ids") or data.get("scenarios") or []
             if "request" not in data:
                 data["request"] = {}
         return data

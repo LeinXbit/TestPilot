@@ -12,9 +12,10 @@ Set MOCK_BUG_MODE=1 to enable the five seeded defects (see bug_mode.py).
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
-from fastapi import FastAPI, Header, status
+from fastapi import FastAPI, Header, Request, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -24,9 +25,39 @@ from mock_api.bug_mode import bug_mode
 app = FastAPI(title="TestPilot Mock E-Commerce API", version="2.0.0")
 
 
+@app.exception_handler(RequestValidationError)
+async def request_validation_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+    """Map framework request validation failures to the documented 400 error contract."""
+    locations = [tuple(error.get("loc") or ()) for error in exc.errors()]
+    if any("quantity" in loc for loc in locations):
+        error_code, message = "INVALID_QUANTITY", "商品数量必须为正整数"
+    else:
+        error_code, message = "VALIDATION_ERROR", "请求参数校验失败"
+    return JSONResponse(status_code=400, content={"error_code": error_code, "message": message})
+
+
 class LoginRequest(BaseModel):
     username: str
     password: str
+
+
+class LoginResponse(BaseModel):
+    token: str
+    user_id: int
+    username: str
+    role: str
+
+
+class Product(BaseModel):
+    product_id: int
+    name: str
+    price: float
+    stock: int
+
+
+class ProductListResponse(BaseModel):
+    items: list[Product]
+    total: int
 
 
 class CartRequest(BaseModel):
@@ -34,9 +65,72 @@ class CartRequest(BaseModel):
     quantity: int
 
 
+class CartResponse(BaseModel):
+    cart_id: int
+    user_id: int
+    product_id: int
+    quantity: int
+    amount: float
+    status: Literal["OPEN"]
+
+
 class OrderCreateRequest(BaseModel):
     product_id: int
     quantity: int
+
+
+class OrderResponse(BaseModel):
+    order_id: int
+    user_id: int
+    product_id: int
+    quantity: int
+    status: Literal["PAID", "SHIPPED", "CANCELLED"]
+    amount: float
+
+
+class CancelOrderResponse(BaseModel):
+    order_id: int
+    status: Literal["CANCELLED"]
+
+
+class AdminUser(BaseModel):
+    user_id: int
+    username: str
+    role: str
+
+
+class AdminUsersResponse(BaseModel):
+    items: list[AdminUser]
+    total: int
+
+
+class ErrorResponse(BaseModel):
+    error_code: str
+    message: str
+
+
+def _error_responses(*items: tuple[int, str, str, str]) -> dict[int | str, dict[str, Any]]:
+    """Build OpenAPI error response declarations with concrete error_code examples."""
+    responses: dict[int | str, dict[str, Any]] = {}
+    for http_status, error_code, description, message in items:
+        entry = responses.setdefault(
+            http_status,
+            {
+                "model": ErrorResponse,
+                "description": description,
+                "content": {"application/json": {"examples": {}}},
+            },
+        )
+        entry["content"]["application/json"]["examples"][error_code] = {
+            "summary": error_code,
+            "value": {"error_code": error_code, "message": message},
+        }
+    return responses
+
+
+AUTH_ERROR_RESPONSES = _error_responses(
+    (401, "UNAUTHORIZED", "缺少或无效的认证令牌", "缺少或无效的认证令牌"),
+)
 
 
 def _error(status_code: int, error_code: str, message: str) -> JSONResponse:
@@ -80,7 +174,9 @@ def admin_reset() -> dict[str, Any]:
     return {"reset": True}
 
 
-@app.post("/api/login")
+@app.post("/api/login", response_model=LoginResponse, responses=_error_responses(
+    (401, "INVALID_CREDENTIALS", "用户名或密码错误", "用户名或密码错误"),
+))
 def login(payload: LoginRequest) -> Any:
     user = seed.authenticate(payload.username, payload.password)
     if user is None:
@@ -93,7 +189,7 @@ def login(payload: LoginRequest) -> Any:
     }
 
 
-@app.get("/api/products")
+@app.get("/api/products", response_model=ProductListResponse, responses=AUTH_ERROR_RESPONSES)
 def list_products(authorization: str | None = Header(default=None)) -> Any:
     _, err = _current_user(authorization)
     if err is not None:
@@ -103,7 +199,11 @@ def list_products(authorization: str | None = Header(default=None)) -> Any:
     return {"items": items, "total": len(items)}
 
 
-@app.post("/api/cart", status_code=status.HTTP_201_CREATED)
+@app.post("/api/cart", status_code=status.HTTP_201_CREATED, response_model=CartResponse, responses=_error_responses(
+    (400, "INVALID_QUANTITY", "购买数量必须为正整数", "购买数量必须为正整数"),
+    (401, "UNAUTHORIZED", "缺少或无效的认证令牌", "缺少或无效的认证令牌"),
+    (404, "PRODUCT_NOT_FOUND", "商品不存在", "商品不存在"),
+))
 def create_cart(payload: CartRequest, authorization: str | None = Header(default=None)) -> Any:
     user, err = _current_user(authorization)
     if err is not None:
@@ -128,7 +228,11 @@ def create_cart(payload: CartRequest, authorization: str | None = Header(default
         return cart
 
 
-@app.post("/api/orders", status_code=status.HTTP_201_CREATED)
+@app.post("/api/orders", status_code=status.HTTP_201_CREATED, response_model=OrderResponse, responses=_error_responses(
+    (400, "INVALID_QUANTITY", "下单数量必须为正整数", "下单数量必须为正整数"),
+    (401, "UNAUTHORIZED", "缺少或无效的认证令牌", "缺少或无效的认证令牌"),
+    (404, "PRODUCT_NOT_FOUND", "商品不存在", "商品不存在"),
+))
 def create_order(
     payload: OrderCreateRequest,
     authorization: str | None = Header(default=None),
@@ -162,7 +266,11 @@ def create_order(
         return JSONResponse(status_code=status.HTTP_201_CREATED, content=order)
 
 
-@app.get("/api/orders/{order_id}")
+@app.get("/api/orders/{order_id}", response_model=OrderResponse, responses=_error_responses(
+    (401, "UNAUTHORIZED", "缺少或无效的认证令牌", "缺少或无效的认证令牌"),
+    (403, "FORBIDDEN", "无权访问他人订单", "无权访问他人订单"),
+    (404, "ORDER_NOT_FOUND", "订单不存在", "订单不存在"),
+))
 def get_order(order_id: int, authorization: str | None = Header(default=None)) -> Any:
     if bug_mode():
         # BUG-03: missing or invalid token is silently mapped to alice in bug mode.
@@ -186,7 +294,13 @@ def get_order(order_id: int, authorization: str | None = Header(default=None)) -
         return dict(order)
 
 
-@app.post("/api/orders/{order_id}/cancel")
+@app.post("/api/orders/{order_id}/cancel", response_model=CancelOrderResponse, responses=_error_responses(
+    (401, "UNAUTHORIZED", "缺少或无效的认证令牌", "缺少或无效的认证令牌"),
+    (403, "FORBIDDEN", "无权操作他人订单", "无权操作他人订单"),
+    (404, "ORDER_NOT_FOUND", "订单不存在", "订单不存在"),
+    (409, "ORDER_NOT_CANCELABLE", "已发货订单不能取消", "已发货订单不能取消"),
+    (409, "ORDER_ALREADY_CANCELLED", "订单已取消，不能重复取消", "订单已取消，不能重复取消"),
+))
 def cancel_order(
     order_id: int,
     authorization: str | None = Header(default=None),
@@ -226,7 +340,10 @@ def cancel_order(
         return _error(status.HTTP_409_CONFLICT, "ORDER_ALREADY_CANCELLED", "订单已取消，不能重复取消")
 
 
-@app.get("/api/admin/users")
+@app.get("/api/admin/users", response_model=AdminUsersResponse, responses=_error_responses(
+    (401, "UNAUTHORIZED", "缺少或无效的认证令牌", "缺少或无效的认证令牌"),
+    (403, "FORBIDDEN", "需要管理员权限", "需要管理员权限"),
+))
 def admin_users(authorization: str | None = Header(default=None)) -> Any:
     user, err = _current_user(authorization)
     if err is not None:

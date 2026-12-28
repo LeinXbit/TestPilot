@@ -11,6 +11,38 @@ from backend.schemas.test_case import TestCase
 WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
+def _coerce_scalar(value: Any, kind: str) -> Any:
+    if not isinstance(value, str):
+        return value
+    text = value.strip()
+    if not text:
+        return value
+    try:
+        if kind == "integer":
+            return int(text)
+        if kind == "number":
+            return float(text)
+        if kind == "boolean":
+            lowered = text.lower()
+            if lowered in {"true", "false"}:
+                return lowered == "true"
+    except ValueError:
+        return value
+    return value
+
+
+def _apply_assertion_coercions(original_expected: dict[str, Any], resolved_expected: dict[str, Any]) -> None:
+    original_assertions = original_expected.get("json_assertions") or []
+    resolved_assertions = resolved_expected.get("json_assertions") or []
+    for original, resolved in zip(original_assertions, resolved_assertions):
+        if not isinstance(original, dict) or not isinstance(resolved, dict):
+            continue
+        coerce = original.get("coerce")
+        if coerce:
+            resolved["value"] = _coerce_scalar(resolved.get("value"), str(coerce))
+        resolved.pop("coerce", None)
+
+
 def build_suite(
     cases: list[dict[str, Any]],
     placeholder_map: dict[str, str],
@@ -31,6 +63,7 @@ def build_suite(
             dumped = case.model_dump(by_alias=True)
             resolved_request = resolve_placeholders(dumped["request"], placeholder_map)
             resolved_expected = resolve_placeholders(dumped["expected"], placeholder_map)
+            _apply_assertion_coercions(dumped["expected"], resolved_expected)
             path_template = str(resolved_request.get("path") or "/")
             rendered_path = render_path(
                 path_template,

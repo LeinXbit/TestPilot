@@ -47,8 +47,13 @@ def analyze_contract(
             "auth": str(ep.get("auth") or "none"),
             "safe_mutating": bool(ep.get("safe_mutating")),
             "request_body": ep.get("request_body"),
+            "request_body_schema": ep.get("request_body_schema"),
+            "request_body_required": list(ep.get("request_body_required") or []),
+            "query_params": list(ep.get("query_params") or []),
             "success": str(ep.get("success") or "")[:240],
-            "errors": list(ep.get("errors") or [])[:6],
+            "response_schema": ep.get("response_schema"),
+            "errors": list(ep.get("errors") or [])[:12],
+            "idempotency_header": str(ep.get("idempotency_header") or ""),
         }
         for ep in raw_endpoints[:200]
     ]
