@@ -21,21 +21,36 @@ def review_cases(
     for c in cases:
         req = c.get("request") or {}
         exp = c.get("expected") or {}
-        compact_cases.append(
-            {
-                "case_key": c.get("case_key"),
-                "title": c.get("title"),
-                "requirement_ids": c.get("requirement_ids"),
-                "category": c.get("category"),
-                "method": req.get("method"),
-                "path": req.get("path"),
-                "path_params": req.get("path_params"),
-                "headers": req.get("headers"),
-                "body": req.get("json"),
-                "expected": exp,
-                "knowledge_refs": c.get("knowledge_refs"),
-            }
-        )
+        steps = c.get("steps") or []
+        compact_case = {
+            "case_key": c.get("case_key"),
+            "title": c.get("title"),
+            "requirement_ids": c.get("requirement_ids"),
+            "category": c.get("category"),
+            "method": req.get("method") if not steps else "MULTI_STEP",
+            "path": req.get("path") if not steps else " -> ".join(
+                f"{str((s.get('request') or {}).get('method') or '').upper()} {str((s.get('request') or {}).get('path') or '')}".strip()
+                for s in steps
+            ),
+            "path_params": req.get("path_params"),
+            "headers": req.get("headers"),
+            "body": req.get("json"),
+            "expected": exp,
+            "knowledge_refs": c.get("knowledge_refs"),
+        }
+        if steps:
+            compact_case["steps"] = [
+                {
+                    "step_id": s.get("step_id"),
+                    "depends_on": s.get("depends_on"),
+                    "method": (s.get("request") or {}).get("method"),
+                    "path": (s.get("request") or {}).get("path"),
+                    "extract": s.get("extract") or [],
+                    "expected": s.get("expected") or {},
+                }
+                for s in steps
+            ]
+        compact_cases.append(compact_case)
     validation_summary = {}
     if validation_report:
         validation_summary = {

@@ -139,6 +139,16 @@ def _stats(session: Session, task_id: str) -> dict[str, Any]:
     execution_counts = {status: int(count) for status, count in rows}
     total = sum(execution_counts.values())
     passed = execution_counts.get("passed", 0)
+    execution_records = session.scalars(select(Execution).where(Execution.task_id == task_id)).all()
+    multi_step_cases = 0
+    steps_total = 0
+    steps_skipped = 0
+    for execution in execution_records:
+        steps = getattr(execution, "steps_json", None) or []
+        if steps:
+            multi_step_cases += 1
+            steps_total += len(steps)
+            steps_skipped += sum(1 for step in steps if str((step or {}).get("status")) == "skipped")
     defects = session.scalar(select(func.count()).select_from(DefectRecord).where(DefectRecord.task_id == task_id)) or 0
     requirements_total = session.scalar(select(func.count()).select_from(Requirement).where(Requirement.task_id == task_id)) or 0
     req_rows = session.execute(
@@ -175,6 +185,9 @@ def _stats(session: Session, task_id: str) -> dict[str, Any]:
         "nfr_requirements_total": len(nfr_keys),
         "nfr_requirements_covered": nfr_covered,
         "nfr_coverage": round(nfr_covered / len(nfr_keys), 4) if nfr_keys else 0.0,
+        "multi_step_cases": int(multi_step_cases),
+        "steps_total": int(steps_total),
+        "steps_skipped": int(steps_skipped),
         **business_stats_for_task(session, task_id),
     }
 
@@ -280,6 +293,7 @@ def list_cases(task_id: str) -> list[dict[str, Any]]:
                 "priority": c.priority,
                 "request": c.request_json or {},
                 "expected": c.expected_json or {},
+                "steps": getattr(c, "steps_json", None) or [],
                 "rationale": c.rationale,
                 "preconditions": getattr(c, "preconditions_json", None) or [],
                 "business_scenario_ids": getattr(c, "business_scenario_ids_json", None) or [],
@@ -314,6 +328,7 @@ def list_results(task_id: str) -> dict[str, Any]:
                     "request_excerpt": e.request_excerpt,
                     "response_excerpt": e.response_excerpt,
                     "assertion_message": e.assertion_message,
+                    "steps": getattr(e, "steps_json", None) or [],
                 }
                 for e in executions
             ],

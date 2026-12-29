@@ -14,7 +14,7 @@ from backend.database.session import (
 )
 
 
-@pytest.mark.parametrize("expected_rev", ["0004_business_analysis"])
+@pytest.mark.parametrize("expected_rev", ["0005_step_execution"])
 def test_fresh_database_is_initialized_and_reports_revision(isolated_env, expected_rev):
     assert current_migration_revision() == expected_rev
     engine = sqlite3.connect(isolated_env.sqlite_path)
@@ -25,6 +25,7 @@ def test_fresh_database_is_initialized_and_reports_revision(isolated_env, expect
         assert "ux_background_jobs_active_key" in indexes
         case_cols = {row[1] for row in engine.execute("PRAGMA table_info(test_cases)")}
         assert "business_scenario_ids_json" in case_cols
+        assert "steps_json" in case_cols
     finally:
         engine.close()
 
@@ -90,7 +91,7 @@ def test_legacy_pre_alembic_database_upgrades_without_data_loss(tmp_path):
     try:
         reset_engine(url)
         init_db()
-        assert current_migration_revision() == "0004_business_analysis"
+        assert current_migration_revision() == "0005_step_execution"
         check = sqlite3.connect(db_path)
         try:
             task = check.execute(
@@ -105,19 +106,20 @@ def test_legacy_pre_alembic_database_upgrades_without_data_loss(tmp_path):
                 "SELECT active_key, lease_owner, lease_expires_at FROM background_jobs WHERE id='legacy-job-1'"
             ).fetchone()
             assert job == ("legacy-task-1", None, None)
-            assert check.execute("SELECT COUNT(*) FROM alembic_version WHERE version_num='0004_business_analysis'").fetchone()[0] == 1
+            assert check.execute("SELECT COUNT(*) FROM alembic_version WHERE version_num='0005_step_execution'").fetchone()[0] == 1
             case_cols = {row[1] for row in check.execute("PRAGMA table_info(test_cases)")}
             exec_cols = {row[1] for row in check.execute("PRAGMA table_info(executions)")}
             biz_tables = {row[0] for row in check.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             assert "business_analyses" in biz_tables
             assert "preconditions_json" in case_cols
             assert "business_scenario_ids_json" in case_cols
-            assert {"attempt", "request_state", "result_unknown", "idempotency_key"} <= exec_cols
+            assert "steps_json" in case_cols
+            assert {"attempt", "request_state", "result_unknown", "idempotency_key", "steps_json"} <= exec_cols
         finally:
             check.close()
         # Idempotent second startup must not re-adopt, fail or lose the legacy row.
         init_db()
-        assert current_migration_revision() == "0004_business_analysis"
+        assert current_migration_revision() == "0005_step_execution"
         check = sqlite3.connect(db_path)
         try:
             assert check.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 1

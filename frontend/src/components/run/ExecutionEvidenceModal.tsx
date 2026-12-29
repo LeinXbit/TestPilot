@@ -28,8 +28,39 @@ export function ExecutionEvidenceModal({ execution, onClose }: ExecutionEvidence
               {execution.assertion_message}
             </InlineNotice>
           )}
+          {execution?.steps && execution.steps.length > 0 && (
+            <div className="case-detail-section" style={{ marginBottom: 0 }}>
+              <h5>多步骤执行证据（{execution.steps.length} 步）</h5>
+              <div className="stack" style={{ gap: 8 }}>
+                {execution.steps.map((step, index) => (
+                  <div key={`${step.step_id}-${index}`} className="panel" style={{ padding: 10 }}>
+                    <div className="row" style={{ gap: 7, flexWrap: 'wrap', marginBottom: 4 }}>
+                      <strong className="mono">{index + 1}. {step.step_id}</strong>
+                      <span className="small" style={{ color: 'var(--text-1)' }}>{step.title || step.step_id}</span>
+                      <span className="tag mono">{step.status}</span>
+                      <span className="small dim">HTTP {step.http_status ?? '—'}</span>
+                      <span className="small dim">{fmtMs(step.duration_ms)}</span>
+                      <span className="small dim">请求状态 {step.request_state ?? 'not_sent'}</span>
+                      {(step.depends_on ?? []).length > 0 && <span className="small dim">依赖：{(step.depends_on ?? []).join(', ')}</span>}
+                      {(step.extracted_variables ?? []).length > 0 && <span className="small dim">提取：{(step.extracted_variables ?? []).join(', ')}</span>}
+                    </div>
+                    {step.assertion_message && <div className="small" style={{ color: 'var(--text-0)', marginBottom: 4 }}>{step.assertion_message}</div>}
+                    {step.status !== 'skipped' && (
+                      <details>
+                        <summary className="small dim">步骤请求 / 响应</summary>
+                        <div className="small dim" style={{ marginTop: 4 }}>请求摘要</div>
+                        <JsonBlock value={step.request_excerpt ?? '—'} maxHeight={140} />
+                        <div className="small dim" style={{ marginTop: 4 }}>响应摘要</div>
+                        <JsonBlock value={step.response_excerpt ?? '—'} maxHeight={160} />
+                      </details>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="case-detail-section" style={{ marginBottom: 0 }}>
-            <h5>请求摘要</h5>
+            <h5>{execution.steps && execution.steps.length > 0 ? '关键步骤请求摘要' : '请求摘要'}</h5>
             <JsonBlock
               value={{
                 request: execution.request_excerpt ?? '—',
@@ -42,7 +73,7 @@ export function ExecutionEvidenceModal({ execution, onClose }: ExecutionEvidence
             />
           </div>
           <div className="case-detail-section" style={{ marginBottom: 0 }}>
-            <h5>响应摘要</h5>
+            <h5>{execution.steps && execution.steps.length > 0 ? '关键步骤响应摘要' : '响应摘要'}</h5>
             <JsonBlock value={execution.response_excerpt ?? '—'} maxHeight={260} />
           </div>
         </div>

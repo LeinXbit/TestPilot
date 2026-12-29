@@ -93,6 +93,53 @@ class TestCaseExpected(BaseModel):
         return [] if value is None else value
 
 
+class StepExtract(BaseModel):
+    """Whitelisted JSONPath extraction from a step response into a case-scoped variable."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    name: str
+    path: str
+
+    @field_validator("name", "path", mode="before")
+    @classmethod
+    def _strip(cls, value: Any) -> str:
+        return str(value or "").strip()
+
+
+class StepSpec(BaseModel):
+    """One HTTP request inside a multi-step test case."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    step_id: str = ""
+    title: str = ""
+    request: RequestSpec
+    # None means "implicitly depend on the previous step" (normalized by Validator/builder).
+    depends_on: list[str] | None = None
+    extract: list[StepExtract] = Field(default_factory=list)
+    expected: TestCaseExpected
+
+    @model_validator(mode="before")
+    @classmethod
+    def _aliases(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            data = dict(data)
+            if not data.get("step_id"):
+                data["step_id"] = data.get("id") or data.get("key") or ""
+            if "title" not in data:
+                data["title"] = ""
+            deps = data.get("depends_on")
+            if isinstance(deps, str):
+                data["depends_on"] = [deps]
+            extract = data.get("extract")
+            if isinstance(extract, dict):
+                data["extract"] = [{"name": str(k), "path": v} for k, v in extract.items()]
+            elif extract is None:
+                data["extract"] = []
+        return data
+
+
 class TestCase(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -101,8 +148,9 @@ class TestCase(BaseModel):
     requirement_ids: list[str] = Field(default_factory=list)
     category: Category = "positive"
     priority: Priority = "P1"
-    request: RequestSpec
-    expected: TestCaseExpected
+    request: RequestSpec | None = None
+    expected: TestCaseExpected | None = None
+    steps: list[StepSpec] = Field(default_factory=list)
     rationale: str = ""
     preconditions: list[str] = Field(default_factory=list)
     knowledge_refs: list[str] = Field(default_factory=list)
@@ -140,7 +188,9 @@ class TestCase(BaseModel):
                 data["requirement_ids"] = data.pop("requirements")
             if "business_scenario_ids" not in data:
                 data["business_scenario_ids"] = data.get("scenario_ids") or data.get("scenarios") or []
-            if "request" not in data:
+            if "steps" not in data and isinstance(data.get("test_steps"), list):
+                data["steps"] = data.pop("test_steps")
+            if not data.get("steps") and "request" not in data:
                 data["request"] = {}
         return data
 

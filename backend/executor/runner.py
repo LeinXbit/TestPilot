@@ -33,6 +33,21 @@ def _error_results(cases: list[dict[str, Any]], message: str) -> list[ExecutionR
 
 def _request_summary(case: dict[str, Any]) -> str:
     request = case.get("request") or {}
+    if case.get("steps"):
+        return json.dumps(
+            {
+                "steps": [
+                    {
+                        "step_id": step.get("step_id"),
+                        "method": (step.get("request") or {}).get("method"),
+                        "path": (step.get("request") or {}).get("path"),
+                    }
+                    for step in (case.get("steps") or [])
+                ]
+            },
+            ensure_ascii=False,
+            default=str,
+        )[:1200]
     return json.dumps(
         {
             "method": request.get("method"),
@@ -141,17 +156,24 @@ def run_suite(
     blocked_results: list[ExecutionResult] = []
     runnable_cases: list[dict[str, Any]] = []
     for case in cases:
-        request = case.get("request") or {}
-        method = str(request.get("method") or "GET").upper()
-        path = str(request.get("path") or "")
+        step_requests = [step.get("request") or {} for step in (case.get("steps") or [])]
+        requests_to_check = step_requests or [case.get("request") or {}]
         allowed_fn = getattr(adapter, "allows_request", None)
-        if callable(allowed_fn) and not allowed_fn(method, path, settings):
+        blocked: tuple[str, str] | None = None
+        if callable(allowed_fn):
+            for request in requests_to_check:
+                method = str(request.get("method") or "GET").upper()
+                path = str(request.get("path") or "")
+                if not allowed_fn(method, path, settings):
+                    blocked = (method, path)
+                    break
+        if blocked:
             blocked_results.append(
                 ExecutionResult(
                     case_key=case["case_key"],
                     status="error",
                     request_excerpt=_request_summary(case),
-                    assertion_message=f"EXECUTOR_WRITE_BLOCKED: {method} {path} 被目标只读策略拒绝",
+                    assertion_message=f"EXECUTOR_WRITE_BLOCKED: {blocked[0]} {blocked[1]} 被目标只读策略拒绝",
                 )
             )
             continue
@@ -255,6 +277,7 @@ def run_suite(
                     request_excerpt=obs.get("request_excerpt") or "",
                     response_excerpt=obs.get("response_excerpt") or "",
                     assertion_message=obs.get("assertion_message"),
+                    steps=obs.get("steps") or [],
                 )
             )
         elif jun:

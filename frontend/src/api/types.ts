@@ -349,6 +349,20 @@ export interface CaseReview {
   [key: string]: unknown;
 }
 
+export interface StepExtract {
+  name: string;
+  path: string;
+}
+
+export interface TestStep {
+  step_id: string;
+  title?: string;
+  depends_on?: string[] | null;
+  request: CaseRequest;
+  expected: CaseExpected;
+  extract?: StepExtract[];
+}
+
 export interface TestCase {
   id: number;
   case_key: string;
@@ -357,8 +371,9 @@ export interface TestCase {
   requirement_ids: string[];
   category: string;
   priority: string;
-  request: CaseRequest;
-  expected: CaseExpected;
+  request?: CaseRequest | null;
+  expected?: CaseExpected | null;
+  steps?: TestStep[];
   rationale: string;
   preconditions?: string[];
   business_scenario_ids?: string[];
@@ -516,6 +531,23 @@ export interface BusinessConfirmInput {
   note?: string;
 }
 
+export interface StepExecution {
+  step_id: string;
+  title?: string;
+  status: 'passed' | 'failed' | 'error' | 'skipped' | string;
+  depends_on?: string[];
+  http_status?: number | null;
+  duration_ms?: number | null;
+  attempt?: number;
+  request_state?: string;
+  result_unknown?: boolean;
+  idempotency_key?: string;
+  request_excerpt?: string;
+  response_excerpt?: string;
+  assertion_message?: string | null;
+  extracted_variables?: string[];
+}
+
 export interface Execution {
   id: number;
   case_key: string;
@@ -529,6 +561,7 @@ export interface Execution {
   request_excerpt?: string | null;
   response_excerpt?: string | null;
   assertion_message?: string | null;
+  steps?: StepExecution[];
 }
 
 export interface Defect {

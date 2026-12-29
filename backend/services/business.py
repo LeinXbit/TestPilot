@@ -89,6 +89,20 @@ def _op_for_case(case: dict[str, Any]) -> str:
     return f"{str(request.get('method') or '').upper()} {str(request.get('path') or '')}".strip()
 
 
+def _ops_for_case(case: dict[str, Any]) -> set[str]:
+    ops: set[str] = set()
+    for step in case.get("steps") or []:
+        request = (step or {}).get("request") or {}
+        op = f"{str(request.get('method') or '').upper()} {str(request.get('path') or '')}".strip()
+        if op:
+            ops.add(op.upper())
+    if not ops:
+        op = _op_for_case(case)
+        if op:
+            ops.add(op.upper())
+    return ops
+
+
 def _stage_flags(cases: list[dict[str, Any]], exec_by_case: dict[str, list[dict[str, Any]]]) -> dict[str, bool]:
     case_keys = [str(c.get("case_key") or "") for c in cases if c.get("case_key")]
     linked_execs = [e for key in case_keys for e in exec_by_case.get(key, [])]
@@ -155,7 +169,7 @@ def compute_coverage(
         matched: list[dict[str, Any]] = []
         for case in cases:
             req_overlap = bool(sc_reqs & {str(x) for x in (case.get("requirement_ids") or [])})
-            op_match = _op_for_case(case).upper() in sc_ops if sc_ops else False
+            op_match = bool(_ops_for_case(case) & sc_ops) if sc_ops else False
             if (sc_ops and op_match and (req_overlap or not sc_reqs)) or (not sc_ops and req_overlap):
                 matched.append(case)
         return matched
@@ -222,7 +236,7 @@ def compute_coverage(
             op = str(tr.get("api_operation") or "").upper()
             linked = [
                 c for c in cases
-                if req_ids & {str(x) for x in (c.get("requirement_ids") or [])} and (not op or _op_for_case(c).upper() == op)
+                if req_ids & {str(x) for x in (c.get("requirement_ids") or [])} and (not op or op in _ops_for_case(c))
             ]
         transition_items.append(
             _item(
@@ -277,7 +291,7 @@ def compute_coverage(
                 api_ops.append(op)
     api_items: list[dict[str, Any]] = []
     for op in api_ops:
-        matched = [c for c in cases if _op_for_case(c).upper() == op.upper()]
+        matched = [c for c in cases if op.upper() in _ops_for_case(c)]
         api_items.append(_item(op, op, matched, exec_by_case))
 
     dimensions = {

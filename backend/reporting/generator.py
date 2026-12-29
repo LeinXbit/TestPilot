@@ -66,8 +66,42 @@ def _build_context(session, task: Task, settings: Settings) -> dict[str, Any]:
         )
 
     execution_rows = []
+    multi_step_cases = 0
+    steps_total = 0
+    steps_skipped = 0
     for e in executions:
         case = case_by_key.get(e.case_key)
+        steps = getattr(e, "steps_json", None) or []
+        effective_expected = case.expected_json if case else {}
+        effective_request = case.request_json if case else {}
+        case_steps = getattr(case, "steps_json", None) or [] if case else []
+        if steps and case_steps:
+            failed_step = next((s for s in steps if s.get("status") in {"failed", "error"}), None)
+            if failed_step:
+                step_def = next(
+                    (s for s in case_steps if s.get("step_id") == failed_step.get("step_id")),
+                    None,
+                )
+                if step_def:
+                    effective_expected = step_def.get("expected") or {}
+                    effective_request = step_def.get("request") or {}
+            else:
+                effective_expected = {}
+                effective_request = {}
+        elif steps and case and isinstance(case.request_json, dict):
+            failed_step = next((s for s in steps if s.get("status") in {"failed", "error"}), None)
+            if failed_step:
+                step_def = next(
+                    (s for s in case.request_json.get("steps", []) if s.get("step_id") == failed_step.get("step_id")),
+                    None,
+                )
+                if step_def:
+                    effective_expected = step_def.get("expected") or {}
+                    effective_request = step_def.get("request") or {}
+        if steps:
+            multi_step_cases += 1
+            steps_total += len(steps)
+            steps_skipped += sum(1 for step in steps if str((step or {}).get("status")) == "skipped")
         execution_rows.append(
             {
                 "case_key": e.case_key,
@@ -76,11 +110,12 @@ def _build_context(session, task: Task, settings: Settings) -> dict[str, Any]:
                 "status": e.status,
                 "http_status": e.http_status,
                 "duration_ms": round(e.duration_ms, 1),
-                "expected": case.expected_json if case else {},
-                "request": case.request_json if case else {},
+                "expected": effective_expected,
+                "request": effective_request,
                 "request_excerpt": e.request_excerpt or "",
                 "response_excerpt": e.response_excerpt,
                 "assertion_message": e.assertion_message,
+                "steps": steps,
             }
         )
 
@@ -136,6 +171,9 @@ def _build_context(session, task: Task, settings: Settings) -> dict[str, Any]:
         "cases_total": len(cases),
         "cases_approved": sum(1 for c in cases if c.status == "approved"),
         "defects": len(defects),
+        "multi_step_cases": multi_step_cases,
+        "steps_total": steps_total,
+        "steps_skipped": steps_skipped,
         "requirement_total": len(requirements),
         "requirement_covered": covered,
         "requirement_coverage": round(covered / len(requirements) * 100, 1) if requirements else 0.0,

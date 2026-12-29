@@ -104,6 +104,7 @@ class TestCaseRecord(Base):
     priority: Mapped[str] = mapped_column(String(10), default="P1")
     request_json: Mapped[dict] = mapped_column(JSON, default=dict)
     expected_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    steps_json: Mapped[list] = mapped_column(JSON, default=list)
     rationale: Mapped[str] = mapped_column(Text, default="")
     preconditions_json: Mapped[list] = mapped_column(JSON, default=list)
     knowledge_refs_json: Mapped[list] = mapped_column(JSON, default=list)
@@ -129,6 +130,7 @@ class Execution(Base):
     request_excerpt: Mapped[str] = mapped_column(Text, default="")
     response_excerpt: Mapped[str] = mapped_column(Text, default="")
     assertion_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    steps_json: Mapped[list] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 

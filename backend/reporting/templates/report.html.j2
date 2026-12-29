@@ -135,6 +135,29 @@
     </tbody>
   </table>
 
+  {% set multi_cases = executions | selectattr("steps") | list %}
+  {% if multi_cases %}
+  <h3>多步骤链路证据</h3>
+  <table>
+    <thead><tr><th>用例</th><th>步骤</th><th>状态</th><th>依赖</th><th>HTTP</th><th>请求状态</th><th>提取变量</th><th>说明</th></tr></thead>
+    <tbody>
+      {% for e in multi_cases %}
+      {% for s in e.steps %}
+      <tr>
+        <td>{{ e.case_key }}</td><td>{{ s.step_id }} · {{ s.title }}</td>
+        <td><span class="badge {{ s.status }}">{{ s.status }}</span></td>
+        <td>{{ (s.depends_on or []) | join(", ") or "-" }}</td>
+        <td>{{ s.http_status if s.http_status is not none else "-" }}</td>
+        <td>{{ s.request_state }}</td>
+        <td>{{ (s.extracted_variables or []) | join(", ") or "-" }}</td>
+        <td>{{ s.assertion_message or "" }}</td>
+      </tr>
+      {% endfor %}
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+
   {% set failing = executions | selectattr("status", "ne", "passed") | list %}
   {% if failing %}
   <h3>失败 / 错误用例详情</h3>

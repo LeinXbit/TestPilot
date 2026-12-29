@@ -109,6 +109,11 @@ def _normalize_headers(case: dict[str, Any], auth_header: str, allowed_placehold
                     actions.append("added Bearer scheme to Authorization placeholder")
         request["headers"] = headers
         return actions
+    if auth_lower == "authorization":
+        # Configured/OpenAPI targets document the exact Authorization scheme (fixtures already
+        # include it, or step-scoped placeholders build it at runtime); preserve it verbatim.
+        request["headers"] = headers
+        return actions
     token_value = None
     for key in list(headers):
         if key.lower() == "authorization":
@@ -303,6 +308,7 @@ def _validate_assertion_types(
                     and re.fullmatch(r"\{\{[^{}]+\}\}", value.strip())
                     and documented_type in {"integer", "number", "boolean"}
                     and op in {"eq", "ne"}
+                    and not str(value).strip().startswith("{{steps.")
                 ):
                     assertion["coerce"] = documented_type
                 continue
@@ -448,6 +454,28 @@ def _scenario_key(case: dict[str, Any]) -> str:
     status remain part of the key, so positive vs negative, alice vs bob and
     PAID vs SHIPPED scenarios are never merged.
     """
+    steps = case.get("steps") or []
+    if steps:
+        normalized_steps = []
+        for step in steps:
+            step_request = step.get("request") or {}
+            step_expected = step.get("expected") or {}
+            normalized_steps.append(
+                {
+                    "step_id": step.get("step_id"),
+                    "depends_on": step.get("depends_on"),
+                    "extract": step.get("extract") or [],
+                    "method": str(step_request.get("method") or "").upper(),
+                    "path": str(step_request.get("path") or ""),
+                    "path_params": {str(k): str(v) for k, v in (step_request.get("path_params") or {}).items()},
+                    "params": step_request.get("params") or {},
+                    "headers": {str(k).lower(): str(v).strip() for k, v in (step_request.get("headers") or {}).items()},
+                    "json": step_request.get("json"),
+                    "status_code": step_expected.get("status_code"),
+                    "json_assertions": step_expected.get("json_assertions") or [],
+                }
+            )
+        return json.dumps({"steps": normalized_steps}, ensure_ascii=False, sort_keys=True, default=str)
     request = case.get("request") or {}
     expected = case.get("expected") or {}
     path_params = {str(k): str(v) for k, v in (request.get("path_params") or {}).items()}
@@ -518,6 +546,9 @@ def _merge_duplicate(existing: dict[str, Any], duplicate: dict[str, Any]) -> tup
             if item not in merged:
                 merged.append(item)
         existing[field] = merged
+    if existing.get("steps") or duplicate.get("steps"):
+        # Scenario identity for multi-step cases already includes every step; merge metadata only.
+        return 0, None
     added, conflict = _merge_assertions(
         existing["expected"].setdefault("json_assertions", []),
         (duplicate.get("expected") or {}).get("json_assertions") or [],
@@ -682,6 +713,56 @@ def _validate_success_assertions(
     )
 
 
+def _auth_uses_valid_credential(auth_value: str) -> bool:
+    """Best-effort deterministic check whether an Authorization value carries a valid credential."""
+    lower = auth_value.strip().lower()
+    if not lower:
+        return False
+    classic = list(_ANY_PLACEHOLDER_RE.finditer(auth_value))
+    if classic:
+        keys = [m.group(1) for m in classic]
+        token_keys = [k.split(":", 1)[1] for k in keys if k.startswith("token:")]
+        invalid_markers = ("invalid", "expired", "wrong", "missing", "notexist", "nonexistent")
+        if token_keys:
+            return any(not any(marker in key.lower() for marker in invalid_markers) for key in token_keys)
+        step_vars = [k for k in keys if k.startswith("steps.")]
+        if step_vars:
+            return any(not any(marker in key.lower() for marker in invalid_markers) for key in step_vars)
+        return False
+    return not any(marker in lower for marker in ("invalid", "expired", "wrong", "missing", "notexist", "nonexistent"))
+
+
+def _step_token_actor(dumped: dict[str, Any], auth_value: str) -> str | None:
+    """Resolve the acting user for a {{steps.<id>.token}} auth header from that step's login body.
+
+    Returns the username when the login step uses a username fixture/literal, ``__dynamic__``
+    when the actor cannot be determined statically, or None when the header is not a step token.
+    """
+    match = None
+    for candidate in _STEP_VAR_RE.finditer(auth_value):
+        var_lower = candidate.group(2).lower()
+        if var_lower in {"token", "access_token", "jwt", "bearer"} or "token" in var_lower:
+            match = candidate
+            break
+    if match is None:
+        return None
+    if any(marker in match.group(2).lower() for marker in ("invalid", "expired", "wrong")):
+        return "__invalid__"
+    ref_step = match.group(1)
+    for step in dumped.get("steps") or []:
+        if str(step.get("step_id") or "") != ref_step:
+            continue
+        body = (step.get("request") or {}).get("json") or {}
+        username = str(body.get("username") or "").strip() if isinstance(body, dict) else ""
+        user_match = re.search(r"\{\{\s*username:([A-Za-z0-9_-]+)\s*\}\}", username)
+        if user_match:
+            return user_match.group(1)
+        if username and not _is_placeholder(username):
+            return username
+        return "__dynamic__"
+    return "__dynamic__"
+
+
 def _validate_order_fixture_semantics(
     dumped: dict[str, Any],
     allowed_placeholders: set[str],
@@ -727,6 +808,12 @@ def _validate_order_fixture_semantics(
     token_match = _TOKEN_PLACEHOLDER_RE.search(auth_value)
     token_user = token_match.group(1) if token_match else None
     has_invalid = "{{token:invalid}}" in auth_value or token_user == "invalid"
+    if token_match is None:
+        step_token = _step_token_actor(dumped, auth_value)
+        if step_token is not None:
+            token_user = step_token
+            has_invalid = step_token == "__invalid__"
+    dynamic_token = token_user == "__dynamic__"
     expected_status = int((dumped.get("expected") or {}).get("status_code") or 0)
     error_values = {
         str(a.get("value"))
@@ -747,7 +834,7 @@ def _validate_order_fixture_semantics(
             return
         if owner is None:
             reasons.append(f"403 FORBIDDEN cannot be expected for nonexistent order fixtures ({{{order_key}}})")
-        elif owner == token_user:
+        elif not dynamic_token and owner == token_user:
             reasons.append(
                 f"403 FORBIDDEN case uses {{{{token:{token_user}}}}} on its own {{{{order:{order_key}}}}}; use the other user's token or the other user's order fixture"
             )
@@ -766,7 +853,7 @@ def _validate_order_fixture_semantics(
     if owner is None:
         reasons.append(f"expected status {expected_status} cannot be used with nonexistent order {{{{order:{order_key}}}}}")
         return
-    if owner != token_user:
+    if not dynamic_token and owner != token_user:
         reasons.append(
             f"order {{{{order:{order_key}}}}} belongs to {owner}, not token user {token_user}; a success/state-rule case must act as the order owner"
         )
@@ -917,6 +1004,11 @@ def _validate_contract_semantics(
         elif expected_status in {401, 403} and auth_value and "{{token:invalid}}" not in auth_value and not _is_placeholder(auth_value):
             reasons.append("negative auth case should omit the token or use {{token:invalid}}")
 
+    # A 401 expectation cannot carry a valid credential: valid fixture/step tokens prove authentication.
+    if expected_status == 401 and auth_value.strip():
+        if _auth_uses_valid_credential(auth_value):
+            reasons.append("401 UNAUTHORIZED case must omit the auth header or use {{token:invalid}}; a valid token would be authenticated")
+
     # Status code must be documented by the endpoint contract (when statuses are known).
     allowed_statuses = _allowed_statuses(contract)
     if allowed_statuses and expected_status not in allowed_statuses:
@@ -924,6 +1016,223 @@ def _validate_contract_semantics(
 
     # Actor/ownership/state consistency for order fixtures (prevents bad cases masquerading as target bugs).
     _validate_order_fixture_semantics(dumped, allowed_placeholders, auth_header, reasons)
+
+
+# --------------------------------------------------------------------------- multi-step cases
+_STEP_VAR_RE = re.compile(r"\{\{steps\.([A-Za-z_][A-Za-z0-9_-]*)\.([A-Za-z_][A-Za-z0-9_]*)\}\}")
+_STEP_ID_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
+_STEP_EXTRACT_PATH_RE = re.compile(r"^\$(\.[A-Za-z_][A-Za-z0-9_-]*|\[\d+\])+$")
+_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_MAX_STEPS = 12
+
+
+def _unknown_classic_placeholders(value: Any, allowed_placeholders: set[str]) -> set[str]:
+    """Find unknown fixture placeholders while ignoring valid step-scoped references."""
+    serialized = json.dumps(value, ensure_ascii=False)
+    unknown: set[str] = set()
+    for match in _ANY_PLACEHOLDER_RE.finditer(serialized):
+        key = match.group(1)
+        if key in allowed_placeholders:
+            continue
+        if _STEP_VAR_RE.fullmatch("{{" + key + "}}"):
+            continue
+        unknown.add(key)
+    return unknown
+
+
+def _normalize_step_dependencies(steps: list[dict[str, Any]]) -> None:
+    for index, step in enumerate(steps):
+        deps = step.get("depends_on")
+        if deps is None:
+            deps = [steps[index - 1].get("step_id")] if index > 0 and steps[index - 1].get("step_id") else []
+        elif isinstance(deps, str):
+            deps = [deps]
+        elif not isinstance(deps, list):
+            deps = []
+        step["depends_on"] = [str(dep) for dep in deps if str(dep).strip()]
+
+
+def _step_ancestors(step_id: str, graph: dict[str, list[str]]) -> set[str]:
+    ancestors: set[str] = set()
+    stack = list(graph.get(step_id) or [])
+    while stack:
+        current = stack.pop()
+        if current in ancestors:
+            continue
+        ancestors.add(current)
+        stack.extend(graph.get(current) or [])
+    return ancestors
+
+
+def _find_dependency_cycle(graph: dict[str, list[str]]) -> list[str] | None:
+    """Return one cycle path when the step dependency graph is cyclic."""
+    state: dict[str, int] = {}
+    path: list[str] = []
+
+    def visit(node: str) -> list[str] | None:
+        state[node] = 1
+        path.append(node)
+        for dep in graph.get(node) or []:
+            if dep not in graph:
+                continue
+            if state.get(dep) == 1:
+                start = path.index(dep)
+                return path[start:] + [dep]
+            if state.get(dep, 0) == 0:
+                found = visit(dep)
+                if found:
+                    return found
+        path.pop()
+        state[node] = 2
+        return None
+
+    for node in graph:
+        if state.get(node, 0) == 0:
+            found = visit(node)
+            if found:
+                return found
+    return None
+
+
+def _validate_steps_case(
+    dumped: dict[str, Any],
+    contracts: list[dict[str, Any]],
+    allowed_pairs: set[tuple[str, str]] | None,
+    allowed_placeholders: set[str],
+    auth_header: str,
+    text_operations: set[tuple[str, str]] | None,
+    error_codes: list[str] | None,
+    reasons: list[str],
+    actions: list[str],
+) -> None:
+    """Validate a multi-step case: DAG dependencies, variable scope and per-step HTTP contracts."""
+    steps = dumped.get("steps") or []
+    if dumped.get("request") or dumped.get("expected"):
+        reasons.append("multi-step case must define steps only, not top-level request/expected")
+    if not isinstance(steps, list) or not steps:
+        reasons.append("multi-step case requires a non-empty steps array")
+        return
+    if len(steps) > _MAX_STEPS:
+        reasons.append(f"multi-step case has too many steps ({len(steps)} > {_MAX_STEPS})")
+    _normalize_step_dependencies(steps)
+
+    declared: dict[str, set[str]] = {}
+    step_by_id: dict[str, dict[str, Any]] = {}
+    for index, step in enumerate(steps, start=1):
+        sid = str(step.get("step_id") or "").strip()
+        label = sid or f"#{index}"
+        if not sid:
+            reasons.append(f"step #{index} is missing step_id")
+        elif not _STEP_ID_RE.match(sid):
+            reasons.append(f"step {label}: invalid step_id; use letters, digits, underscore or hyphen")
+        elif sid in step_by_id:
+            reasons.append(f"duplicate step_id: {sid}")
+        else:
+            step_by_id[sid] = step
+        if not str(step.get("title") or "").strip():
+            step["title"] = sid or f"步骤 {index}"
+        extract_names: set[str] = set()
+        for item in step.get("extract") or []:
+            if not isinstance(item, dict):
+                reasons.append(f"step {label}: extract entries must be objects with name/path")
+                continue
+            name = str(item.get("name") or "").strip()
+            path = str(item.get("path") or "").strip()
+            if not name or not _VAR_NAME_RE.match(name):
+                reasons.append(f"step {label}: invalid extract variable name {name!r}")
+            elif name in extract_names:
+                reasons.append(f"step {label}: duplicate extract variable {name!r}")
+            else:
+                extract_names.add(name)
+            if not _STEP_EXTRACT_PATH_RE.match(path):
+                reasons.append(
+                    f"step {label}: extract path {path!r} is outside the whitelist (only $.field, .nested, [index])"
+                )
+        if sid:
+            declared[sid] = extract_names
+
+    graph: dict[str, list[str]] = {}
+    for index, step in enumerate(steps, start=1):
+        sid = str(step.get("step_id") or "").strip() or f"#{index}"
+        deps = step.get("depends_on") or []
+        cleaned: list[str] = []
+        for dep in deps:
+            if dep == sid:
+                reasons.append(f"step {sid}: cannot depend on itself")
+            elif dep not in step_by_id:
+                reasons.append(f"step {sid}: illegal dependency on unknown step {dep!r}")
+            elif dep in cleaned:
+                reasons.append(f"step {sid}: duplicate dependency {dep!r}")
+            else:
+                cleaned.append(dep)
+        graph[sid] = cleaned
+
+    cycle = _find_dependency_cycle(graph)
+    if cycle:
+        reasons.append("circular dependency between steps: " + " -> ".join(cycle))
+
+    ancestors = {sid: _step_ancestors(sid, graph) for sid in graph}
+    for index, step in enumerate(steps, start=1):
+        sid = str(step.get("step_id") or "").strip() or f"#{index}"
+        step_reasons: list[str] = []
+        request = step.get("request") or {}
+        expected = step.get("expected") or {}
+        _validate_request_shape(step, step_reasons)
+
+        # Step-scoped variable references must exist, be extracted upstream and be in dependency scope.
+        serialized_step = {"request": request, "expected": expected}
+        for match in _STEP_VAR_RE.finditer(json.dumps(serialized_step, ensure_ascii=False)):
+            ref_step, ref_var = match.group(1), match.group(2)
+            ref = f"{{{{steps.{ref_step}.{ref_var}}}}}"
+            if ref_step == sid:
+                step_reasons.append(f"step variable {ref} cannot reference the current step")
+                continue
+            if ref_step not in step_by_id:
+                step_reasons.append(f"undefined step variable {ref}: step {ref_step!r} is not defined in this case")
+                continue
+            if ref_var not in declared.get(ref_step, set()):
+                step_reasons.append(
+                    f"undefined step variable {ref}: step {ref_step!r} does not extract {ref_var!r}"
+                )
+                continue
+            if ref_step not in ancestors.get(sid, set()):
+                step_reasons.append(
+                    f"step variable {ref} is out of scope for step {sid!r}: "
+                    f"step {ref_step!r} is not an upstream dependency (add it to depends_on)"
+                )
+
+        request_view = dict(step)
+        request_view["steps"] = steps
+        request_view["title"] = dumped.get("title", "")
+        request_view["requirement_ids"] = dumped.get("requirement_ids") or []
+        request_view["category"] = dumped.get("category") or "positive"
+        request_view["priority"] = dumped.get("priority") or "P1"
+        step_actions = _normalize_headers(request_view, auth_header, allowed_placeholders)
+        contract, path_note = _normalize_path(request_view, contracts, step_actions)
+        step["request"] = request_view.get("request") or {}
+        method = str((step.get("request") or {}).get("method") or "").upper()
+        path = str((step.get("request") or {}).get("path") or "")
+        if contract is None or (allowed_pairs is not None and (method, path) not in allowed_pairs):
+            if path_note:
+                step_reasons.append(path_note)
+            if not any("interface not allowed" in r for r in step_reasons):
+                step_reasons.append(f"interface not allowed: {method} {path}")
+        if contract is not None:
+            for pname in _template_params(str(contract.get("path") or "")):
+                value = ((step.get("request") or {}).get("path_params") or {}).get(pname)
+                if value is None or str(value).strip() == "":
+                    step_reasons.append(f"unresolved path parameter: {pname} (provide request.path_params.{pname})")
+            is_text_operation = bool(text_operations and (method, path) in text_operations)
+            if is_text_operation:
+                expected["json_assertions"] = []
+            _validate_error_assertions(request_view, contract, allowed_placeholders, error_codes, step_reasons, step_actions)
+            _validate_success_assertions(request_view, contract, step_reasons, text_response=is_text_operation)
+            _validate_contract_semantics(request_view, contract, allowed_placeholders, auth_header, step_reasons)
+            for assertion in expected.get("json_assertions", []) or []:
+                if not _is_valid_json_path(str(assertion.get("path", ""))):
+                    step_reasons.append(f"invalid assertion path: {assertion.get('path')!r}")
+        actions.extend(action for action in step_actions if action not in actions)
+        reasons.extend(f"step {sid}: {reason}" for reason in step_reasons)
 
 
 # --------------------------------------------------------------------------- entrypoint
@@ -967,55 +1276,80 @@ def validate_cases(
         raw_item = copy.deepcopy(dumped)
         raw_key = str(raw_item.get("case_key") or "")
         dumped = _apply_placeholder_aliases(dumped, placeholder_aliases or {})
-        actions.extend(_normalize_headers(dumped, auth_header, allowed_placeholders))
+        steps = dumped.get("steps") or []
+        if steps:
+            _validate_steps_case(
+                dumped,
+                contracts,
+                allowed_pairs,
+                allowed_placeholders,
+                auth_header,
+                text_operations,
+                error_codes,
+                reasons,
+                actions,
+            )
+        else:
+            actions.extend(_normalize_headers(dumped, auth_header, allowed_placeholders))
+            req = dumped.get("request") or {}
+            dumped["request"] = req
+            req["method"] = str(req.get("method") or "GET").upper()
+            if not dumped.get("expected"):
+                reasons.append("missing expected response definition")
+                dumped["expected"] = {"status_code": 0, "json_assertions": []}
+            _validate_request_shape(dumped, reasons)
+            contract, path_note = _normalize_path(dumped, contracts, actions)
+            method = str(req.get("method") or "").upper()
+            path = str(req.get("path") or "")
 
-        req = dumped.setdefault("request", {})
-        req["method"] = str(req.get("method") or "GET").upper()
-        _validate_request_shape(dumped, reasons)
-        contract, path_note = _normalize_path(dumped, contracts, actions)
-        method = str(req.get("method") or "").upper()
-        path = str(req.get("path") or "")
-
-        # Verify the (normalised) path template and method are allowed by the target.
-        if contract is None or (allowed_pairs is not None and (method, path) not in allowed_pairs):
-            if path_note:
+            # Verify the (normalised) path template and method are allowed by the target.
+            if contract is None or (allowed_pairs is not None and (method, path) not in allowed_pairs):
+                if path_note:
+                    reasons.append(path_note)
+                if not any("interface not allowed" in r for r in reasons):
+                    reasons.append(f"interface not allowed: {method} {path}")
+            if contract is not None and path_note and "missing path parameter" in path_note:
                 reasons.append(path_note)
-            if not any("interface not allowed" in r for r in reasons):
-                reasons.append(f"interface not allowed: {method} {path}")
-        if contract is not None and path_note and "missing path parameter" in path_note:
-            reasons.append(path_note)
 
-        # Path parameter completeness (catches unresolved {order_id} before execution).
-        if contract is not None:
-            for pname in _template_params(str(contract.get("path") or "")):
-                value = (req.get("path_params") or {}).get(pname)
-                if value is None or str(value).strip() == "":
-                    reasons.append(f"unresolved path parameter: {pname} (provide request.path_params.{pname})")
-                elif "{{" in str(value):
-                    unknown_value = {m.group(1) for m in _ANY_PLACEHOLDER_RE.finditer(str(value)) if m.group(1) not in allowed_placeholders}
-                    if unknown_value:
-                        reasons.append("unknown placeholders: " + ", ".join(sorted(unknown_value)))
+            # Path parameter completeness (catches unresolved {order_id} before execution).
+            if contract is not None:
+                for pname in _template_params(str(contract.get("path") or "")):
+                    value = (req.get("path_params") or {}).get(pname)
+                    if value is None or str(value).strip() == "":
+                        reasons.append(f"unresolved path parameter: {pname} (provide request.path_params.{pname})")
 
-        serialized = json.dumps(dumped, ensure_ascii=False)
-        unknown = sorted({m.group(1) for m in _ANY_PLACEHOLDER_RE.finditer(serialized) if m.group(1) not in allowed_placeholders})
+            is_text_operation = bool(text_operations and (method, path) in text_operations)
+            if is_text_operation:
+                dumped["expected"]["json_assertions"] = []
+
+            if contract is not None:
+                _validate_error_assertions(dumped, contract, allowed_placeholders, error_codes, reasons, actions)
+                _validate_success_assertions(dumped, contract, reasons, text_response=is_text_operation)
+                _validate_contract_semantics(dumped, contract, allowed_placeholders, auth_header, reasons)
+
+        # Only executable fields are scanned for fixture placeholders; rationale/preconditions
+        # prose may legitimately mention template syntax such as "不使用 {{order:*}}".
+        executable_payload = {
+            "request": dumped.get("request"),
+            "expected": dumped.get("expected"),
+            "steps": dumped.get("steps"),
+        }
+        unknown = sorted(_unknown_classic_placeholders(executable_payload, allowed_placeholders))
         if unknown and not any("unknown placeholders" in r for r in reasons):
             reasons.append("unknown placeholders: " + ", ".join(unknown))
-
-        is_text_operation = bool(text_operations and (method, path) in text_operations)
-        if is_text_operation:
-            dumped["expected"]["json_assertions"] = []
-
-        if contract is not None:
-            _validate_error_assertions(dumped, contract, allowed_placeholders, error_codes, reasons, actions)
-            _validate_success_assertions(dumped, contract, reasons, text_response=is_text_operation)
-            _validate_contract_semantics(dumped, contract, allowed_placeholders, auth_header, reasons)
+        if steps:
+            for step in steps:
+                for assertion in (step.get("expected") or {}).get("json_assertions", []) or []:
+                    if not _is_valid_json_path(str(assertion.get("path", ""))):
+                        reasons.append(f"step {step.get('step_id')}: invalid assertion path: {assertion.get('path')!r}")
 
         if not str(dumped.get("title", "")).strip():
             reasons.append("empty title")
 
-        for assertion in dumped["expected"].get("json_assertions", []) or []:
-            if not _is_valid_json_path(str(assertion.get("path", ""))):
-                reasons.append(f"invalid assertion path: {assertion.get('path')!r}")
+        if not steps:
+            for assertion in dumped["expected"].get("json_assertions", []) or []:
+                if not _is_valid_json_path(str(assertion.get("path", ""))):
+                    reasons.append(f"invalid assertion path: {assertion.get('path')!r}")
 
         if requirement_ids is not None:
             raw_ids = [str(rid) for rid in (dumped.get("requirement_ids") or [])]

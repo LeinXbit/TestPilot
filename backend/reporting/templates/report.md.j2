@@ -20,6 +20,10 @@
 | 通过率 | {{ stats.pass_rate }}% |
 | 需求覆盖率 | {{ stats.requirement_coverage }}%（{{ stats.requirement_covered }}/{{ stats.requirement_total }}） |
 | 缺陷数 | {{ stats.defects }} |
+{% if stats.multi_step_cases %}
+| 多步骤用例 | {{ stats.multi_step_cases }} |
+| 步骤总数 / 跳过步骤 | {{ stats.steps_total }} / {{ stats.steps_skipped }} |
+{% endif %}
 
 ## 2. 需求与覆盖情况
 
@@ -99,6 +103,21 @@
 {% endfor %}
 {% else %}
 暂无执行结果。
+{% endif %}
+
+{% if executions %}
+{% set multi_cases = executions | selectattr("steps") | list %}
+{% if multi_cases %}
+### 多步骤链路证据
+
+| 用例 | 步骤 | 状态 | 依赖 | HTTP | 请求状态 | 提取变量 | 说明 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+{% for e in multi_cases %}
+{% for s in e.steps %}
+| {{ e.case_key }} | {{ s.step_id }} · {{ s.title }} | **{{ s.status }}** | {{ (s.depends_on or []) | join(", ") or "-" }} | {{ s.http_status if s.http_status is not none else "-" }} | {{ s.request_state }} | {{ (s.extracted_variables or []) | join(", ") or "-" }} | {{ (s.assertion_message or "") | replace("|", "/") | truncate(120, True, "...") }} |
+{% endfor %}
+{% endfor %}
+{% endif %}
 {% endif %}
 
 {% if executions %}

@@ -611,8 +611,9 @@ def post_validate_node(state: TestState) -> dict[str, Any]:
                         title=case["title"],
                         category=case.get("category") or "positive",
                         priority=case.get("priority") or "P1",
-                        request_json=case["request"],
-                        expected_json=case["expected"],
+                        request_json=case.get("request") or {},
+                        expected_json=case.get("expected") or {},
+                        steps_json=case.get("steps") or [],
                         rationale=case.get("rationale") or "",
                         preconditions_json=case.get("preconditions") or [],
                         knowledge_refs_json=case.get("knowledge_refs") or [],
@@ -869,6 +870,7 @@ def execute_tests_node(state: TestState) -> dict[str, Any]:
                     request_excerpt=res.request_excerpt,
                     response_excerpt=res.response_excerpt,
                     assertion_message=res.assertion_message,
+                    steps_json=[step.model_dump() for step in res.steps],
                 )
             )
     # Authorization/scope failures are environment gates, not product defects: fail fast
@@ -918,6 +920,25 @@ def defect_analysis_node(state: TestState) -> dict[str, Any]:
             continue
         case_key = execution.get("case_key", "UNKNOWN")
         case = cases_by_key.get(case_key, {"case_key": case_key, "title": case_key})
+        # Multi-step failures are diagnosed against the first failing/error step request.
+        if case.get("steps") and execution.get("steps"):
+            failed_step = next(
+                (item for item in execution["steps"] if item.get("status") in {"failed", "error"}),
+                None,
+            )
+            if failed_step:
+                step_def = next(
+                    (item for item in case["steps"] if item.get("step_id") == failed_step.get("step_id")),
+                    None,
+                )
+                if step_def:
+                    case = {
+                        **case,
+                        "title": f"{case.get('title', '')} / {step_def.get('title') or step_def.get('step_id')}".strip(" /"),
+                        "request": step_def.get("request") or {},
+                        "expected": step_def.get("expected") or {},
+                        "steps": [],
+                    }
         endpoint = _find_endpoint(case)
 
         # 1) Deterministic pre-classification from actual request/response evidence.

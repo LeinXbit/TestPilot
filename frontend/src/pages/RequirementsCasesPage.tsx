@@ -721,6 +721,48 @@ export function RequirementsCasesPage() {
               )}
             </div>
 
+            {activeCase.steps?.length ? (
+              <div className="case-detail-section">
+                <h5>多步骤链路（{activeCase.steps.length} 步）</h5>
+                {activeCase.steps.map((step, index) => (
+                  <div key={step.step_id} className="panel" style={{ padding: 12, marginBottom: 8 }}>
+                    <div className="row" style={{ gap: 7, marginBottom: 6, flexWrap: 'wrap' }}>
+                      <Badge tone="info" mono>{index + 1}. {step.step_id}</Badge>
+                      <span className="small" style={{ color: 'var(--text-0)' }}>{step.title || step.step_id}</span>
+                      {(step.depends_on ?? []).length > 0 && <span className="small dim">依赖：{(step.depends_on ?? []).join(', ')}</span>}
+                      <span className={`method-badge method-${(step.request?.method ?? '').toLowerCase()}`}>{step.request?.method}</span>
+                      <span className="mono small" style={{ color: 'var(--text-0)' }}>{step.request?.path}</span>
+                    </div>
+                    <JsonBlock
+                      value={{
+                        headers: step.request?.headers ?? {},
+                        path_params: step.request?.path_params ?? undefined,
+                        params: step.request?.params ?? undefined,
+                        body: step.request?.json ?? step.request?.body ?? undefined,
+                      }}
+                      maxHeight={150}
+                    />
+                    {(step.extract ?? []).length > 0 && (
+                      <div className="row" style={{ gap: 5, marginTop: 6, flexWrap: 'wrap' }}>
+                        <span className="small dim">提取变量</span>
+                        {(step.extract ?? []).map((item) => (
+                          <Badge key={item.name} tone="neutral" mono>{item.name} = {item.path}</Badge>
+                        ))}
+                      </div>
+                    )}
+                    <div className="row" style={{ gap: 7, marginTop: 6, flexWrap: 'wrap' }}>
+                      <span className="small dim">期望 HTTP {String(step.expected?.status_code ?? '—')}</span>
+                      {(step.expected?.json_assertions ?? []).map((assertion, ai) => (
+                        <span key={`${step.step_id}-${assertion.path}-${ai}`} className="tag mono">
+                          {assertion.path} {assertion.op} {assertion.value !== undefined && assertion.value !== null ? safeJson(assertion.value) : ''}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+            <>
             <div className="case-detail-section">
               <h5>请求定义</h5>
               <div className="row" style={{ gap: 7, marginBottom: 5 }}>
@@ -771,6 +813,8 @@ export function RequirementsCasesPage() {
                 />
               )}
             </div>
+            </>
+            )}
 
             <div className="case-detail-section">
               <h5>证据引用（{activeCase.knowledge_refs?.length ?? 0}）</h5>
