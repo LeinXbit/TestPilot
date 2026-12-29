@@ -19,7 +19,7 @@ TestPilot 的差异化不是「生成更多用例」，而是让每条测试结�
 
 ### 2.1 TestCase v2
 
-第一版多步骤用例采用有序的 `steps[]`，不引入 DAG。现有单请求字段继续兼容，`steps[]` 出现时按顺序执行，步骤之间通过白名单变量传递数据。
+第一版多步骤用例采用 `steps[]`：默认按顺序执行，也支持 `depends_on` 显式声明上游依赖并校验为无环 DAG（最多 12 步，每步一个 HTTP 请求）。现有单请求字段继续兼容，`steps[]` 出现时按步骤执行，步骤之间通过白名单变量传递数据。
 
 ```json
 {
@@ -28,19 +28,19 @@ TestPilot 的差异化不是「生成更多用例」，而是让每条测试结�
   "requirement_ids": ["REQ-002"],
   "preconditions": ["alice 已注册且存在可售商品"],
   "steps": [
-    {"step_key": "login", "request": {"method": "POST", "path": "/api/login", "json": {"username": "{{username:alice}}", "password": "{{password:alice}}"}}, "expected": {"status_code": 200, "json_assertions": [{"path": "$.token", "op": "exists"}]}, "extract": {"access_token": "$.token"}},
-    {"step_key": "create", "request": {"method": "POST", "path": "/api/orders", "headers": {"Authorization": "Bearer {{var:access_token}}"}, "json": {"product_id": "{{product:keyboard}}", "quantity": 1}}, "expected": {"status_code": 201, "json_assertions": [{"path": "$.order_id", "op": "exists"}]}, "extract": {"order_id": "$.order_id"}},
-    {"step_key": "query", "request": {"method": "GET", "path": "/api/orders/{order_id}", "path_params": {"order_id": "{{var:order_id}}"}, "headers": {"Authorization": "Bearer {{var:access_token}}"}}, "expected": {"status_code": 200, "json_assertions": [{"path": "$.status", "op": "eq", "value": "PAID"}]}}
+    {"step_id": "login", "request": {"method": "POST", "path": "/api/login", "json": {"username": "{{username:alice}}", "password": "{{password:alice}}"}}, "expected": {"status_code": 200, "json_assertions": [{"path": "$.token", "op": "exists"}]}, "extract": [{"name": "access_token", "path": "$.token"}]},
+    {"step_id": "create", "depends_on": ["login"], "request": {"method": "POST", "path": "/api/orders", "headers": {"Authorization": "Bearer {{steps.login.access_token}}"}, "json": {"product_id": "{{product:keyboard}}", "quantity": 1}}, "expected": {"status_code": 201, "json_assertions": [{"path": "$.order_id", "op": "exists"}]}, "extract": [{"name": "order_id", "path": "$.order_id"}]},
+    {"step_id": "query", "depends_on": ["create", "login"], "request": {"method": "GET", "path": "/api/orders/{order_id}", "path_params": {"order_id": "{{steps.create.order_id}}"}, "headers": {"Authorization": "Bearer {{steps.login.access_token}}"}}, "expected": {"status_code": 200, "json_assertions": [{"path": "$.status", "op": "eq", "value": "PAID"}]}}
   ]
 }
 ```
 
 约定：
 
-- 变量只能来自 `extract` 声明的白名单 JSONPath，引用使用 `{{var:<name>}}`。
-- 先定义后使用；未定义变量、重复定义、非法 JSONPath、循环依赖或不支持的步骤结构由 Validator 拒绝。
-- 某一步失败后，后续依赖步骤标记为 `skipped`，不伪造通过；每一步单独保存请求、响应、提取变量和断言证据。
-- 外部变量不直接使用服务端 Python 表达式或脚本，保持结构化请求边界。
+- 变量只能来自步骤 `extract` 声明的白名单 JSONPath（仅 `$`、`.field`、`[index]`），引用使用 `{{steps.<step_id>.<name>}}`，只能引用当前步骤的祖先依赖。
+- `depends_on` 缺省时依赖前一步，显式 `[]` 表示独立步骤；未定义步骤/变量、越界作用域、非法提取路径、自引用或循环依赖由 Validator 拒绝。
+- 某一步失败后，后续依赖步骤标记为 `skipped` 且不发送请求；每一步单独保存请求/响应摘要、提取变量名、状态与断言证据。
+- 外部变量不直接使用服务端 Python 表达式或脚本，保持结构化请求边界；提取值只在执行内存中按用例作用域保存，证据中仅记录变量名并脱敏。
 
 ### 2.2 业务场景模型
 
@@ -125,13 +125,15 @@ BusinessScenario(id, title, rule_ids, preconditions, steps, expected_outcomes)
 - 真实 LLM 复验（DeepSeek-V4.1-Flash，独立验收报告）：正常目标 52 用例全部通过、0 缺陷、0 误报，五维业务覆盖中需求 15/15、规则 22/22、状态转换 5/5、场景 29/30、API 7/7 达到已验证；缺陷目标 47 用例中 9 条失败、9 个缺陷，覆盖全部 5 类预埋缺陷（越权查询/未认证访问/管理员越权/负数下单/已发货可取消），误报 0；两个任务的业务分析来源均为 `llm`，报告均包含业务覆盖与状态机章节，Langfuse 分别记录 43 / 41 个观测。
 - 验收前修复：补齐 `business` Agent 角色注册；Validator 对占位符断言按响应类型记录 `coerce`，并拒绝与字段类型不兼容的断言操作（如对数值字段使用 `min_length`）；Mock Shop 将数量类型校验失败统一映射为契约声明的 400 `INVALID_QUANTITY`。
 
-### 阶段 3：多 API 执行与跨项目适配
+### 阶段 3：多 API 执行与跨项目适配（已实现，2026-12-29）
 
 1. `steps[]` 多步骤执行、白名单 JSONPath 变量提取与作用域校验。
-2. 依赖失败传播、每步骤证据与 skipped 状态。
-3. 真实链路验证：登录 -> 创建购物车/订单 -> 查询 -> 取消。
-4. 非法依赖、未定义变量与循环依赖拦截。
-5. 陌生 OpenAPI 目标适配验证。
+2. 步骤间通过 `{{steps.<step_id>.<variable>}}` 传递数据；默认依赖上一步，显式 `depends_on` 声明上游依赖并组成无环 DAG，最多 12 步，每步一个 HTTP 请求。
+3. 白名单提取路径仅允许 `$`、`.field` 与 `[index]`；重复/未定义/越界/循环依赖与自引用由 Validator 确定性拦截；同时理解从登录步骤 token 推导出的用户身份，避免误杀合法链路。
+4. 依赖步骤失败后下游步骤标记 `skipped` 且不发送请求；每一步保存请求/响应摘要、提取变量名、状态与断言证据。
+5. 真实链路验证：登录 -> 创建购物车/订单 -> 查询 -> 取消/再次取消；以及陌生 OpenAPI 目标适配（本地自建多步骤 API 服务）。
+6. 验收记录：后端全量 pytest 168 项通过；阶段 3 新增 8 项专项测试覆盖作用域/循环/白名单/失败传播/提取失败/持久化与报告/陌生 OpenAPI 4 步链路。真实 LLM 验收（DeepSeek-V4.1-Flash）在独立正常 Mock Shop 目标上生成 38 条用例（原始 46、拒绝 3、去重 5），38/38 执行通过、0 失败、0 缺陷；其中 6 条多步骤用例共 14 步全部通过，包括 `create_order -> get_order` 的 `order_id` 提取传递、`cancel_first -> cancel_second` 的重复取消 409 链、登录 token 传递到购物车/订单步骤及 4 步独立登录链；需求 6/6 覆盖、业务规则 25/25、状态转换 10/10、业务场景 27/28、API 6/7 已验证，报告含多步骤链路证据表，Langfuse 云端 Trace 22 个观测可查询。
+7. 已知边界：单用例内 DAG 链路，暂不支持条件分支、循环、并行分支、跨用例共享变量、等待/轮询；提取变量只保存在执行内存中，持久化证据只记录变量名与脱敏摘要；真实 LLM 生成质量存在波动（不同轮次需求/用例数量与覆盖波动），质量门会拦截无效用例但无法保证每轮生成最优覆盖。
 
 ### 阶段 4：可靠性、产品收尾与最终验收
 
