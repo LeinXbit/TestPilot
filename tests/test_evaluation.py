@@ -108,6 +108,68 @@ def test_golden_dataset_is_versioned_and_requirement_snapshot_is_reproducible():
 
     with pytest.raises(DatasetError):
         load_dataset("does_not_exist")
+    v2 = load_dataset("mock_shop_v2")
+    assert v2["version"] == "2.0.0"
+    assert v2["expected_requirements"] == [
+        "REQ-001", "REQ-002", "REQ-003", "REQ-004", "REQ-005", "REQ-006", "REQ-007",
+        "NFR-001", "NFR-002", "NFR-003",
+    ]
+    business = v2["expected_business"]
+    assert len(business["rules"]) == 15
+    assert len(business["scenarios"]) == 10
+    assert len(business["transitions"]) == 4
+    assert len(business["api_operations"]) == 7
+    assert len(business["api_mapping"]) == 7
+    v2_text, v2_digest = load_requirement_text(v2, verify_hash=True)
+    assert len(v2_text) > 1500 and v2_digest == v2["requirement_sha256"]
+    v2_bug = get_scenario(v2, "bug")
+    assert [d["id"] for d in v2_bug["expected_defects"]] == ["BUG-01", "BUG-02", "BUG-03", "BUG-04", "BUG-05"]
+    assert v2_bug["expected_results"]["expected_unique_defects"] == 5
+
+
+def test_evaluate_business_analysis_scores_partial_matches_and_missing():
+    from backend.evaluation.metrics import evaluate_business_analysis
+
+    expected = {
+        "rules": [
+            {"id": "R1", "all_keywords": ["购物车", "正整数"]},
+            {"id": "R2", "all_keywords": ["管理员", "403"]},
+        ],
+        "scenarios": [
+            {"id": "S1", "any_keywords": ["创建购物车", "Create Cart"]},
+            {"id": "S2", "any_keywords": ["管理员权限"]},
+        ],
+        "transitions": [
+            {"id": "T1", "transition_kind": "normal", "all_keywords": ["取消订单", "CANCELLED"]},
+            {"id": "T2", "transition_kind": "illegal", "all_keywords": ["取消已发货订单"]},
+        ],
+        "api_operations": [
+            {"id": "A1", "operation": "POST /api/cart"},
+            {"id": "A2", "operation": "GET /api/admin/users"},
+        ],
+        "api_mapping": [
+            {"id": "M1", "requirement_id": "REQ-002", "operation": "POST /api/cart"},
+            {"id": "M2", "requirement_id": "REQ-007", "operation": "GET /api/admin/users"},
+        ],
+    }
+    actual = {
+        "rules": [{"id": "BR-1", "statement": "购物车 POST /api/cart 正整数数量成功"}, {"id": "BR-2", "statement": "管理员接口"}],
+        "scenarios": [{"id": "SC-1", "title": "Create Cart 正常路径"}],
+        "transitions": [
+            {"id": "TR-1", "transition_kind": "normal", "action": "取消订单", "expected_outcome": "CANCELLED"},
+            {"id": "TR-2", "transition_kind": "normal", "action": "取消已发货订单"},
+        ],
+        "actions": [{"id": "ACT-1", "api_operation": "POST /api/cart", "requirement_ids": ["REQ-002"]}],
+    }
+    out = evaluate_business_analysis(actual, expected)
+    assert out["business_rules_matched"] == 1 and out["business_rule_recall"] == 0.5
+    assert out["business_scenarios_matched"] == 1 and out["business_scenario_recall"] == 0.5
+    assert out["business_transitions_matched"] == 1 and out["business_transition_recall"] == 0.5
+    assert out["api_operations_matched"] == 1 and out["api_operation_coverage"] == 0.5
+    assert out["api_mapping_matched"] == 1 and out["api_mapping_coverage"] == 0.5
+    assert {h["id"]: h["matched"] for h in out["api_operation_hits"]} == {"A1": True, "A2": False}
+    empty = evaluate_business_analysis(None, expected)
+    assert empty["business_rules_matched"] == 0 and empty["business_rule_recall"] == 0.0
 
 
 def test_prompt_bundle_metadata_hashes_prompt_files():
@@ -481,6 +543,55 @@ def test_golden_dataset_offline_e2e_scores_real_workflow_artifacts(isolated_env,
 
         missing = client.get("/api/evaluations/not-a-real-evaluation")
         assert missing.status_code == 404
+
+
+def test_golden_dataset_v2_offline_e2e_covers_business_and_five_defects(isolated_env, mock_server, monkeypatch):
+    monkeypatch.setenv("MOCK_BUG_MODE", "0")
+    normal = run_evaluation(
+        "mock_shop_v2",
+        settings=isolated_env,
+        scenario_ids=["normal"],
+        base_url_overrides={"normal": mock_server},
+        label="offline v2 normal",
+        save=False,
+    )
+    nm = normal["metrics"]
+    assert nm["cases_total"] == 18 and nm["cases_executed"] == 18
+    assert nm["pass_rate"] == 1.0
+    assert nm["requirements_total"] == 10 and nm["requirements_covered"] == 10
+    assert nm["requirement_coverage"] == 1.0
+    assert nm["business_rules_expected"] == 15 and nm["business_rules_matched"] == 15
+    assert nm["business_scenarios_expected"] == 10 and nm["business_scenarios_matched"] == 10
+    assert nm["business_transitions_expected"] == 4 and nm["business_transitions_matched"] == 4
+    assert nm["api_operations_expected"] == 7 and nm["api_operations_matched"] == 7
+    assert nm["api_mapping_expected"] == 7 and nm["api_mapping_matched"] == 7
+    assert nm["defect_detection_rate"] == 1.0 and nm["false_positives"] == 0
+    assert normal["scenarios"][0]["passed"] is True, normal["failed_checks"]
+    assert normal["passed"] is True, normal["failed_checks"]
+
+    monkeypatch.setenv("MOCK_BUG_MODE", "1")
+    bug = run_evaluation(
+        "mock_shop_v2",
+        settings=isolated_env,
+        scenario_ids=["bug"],
+        base_url_overrides={"bug": mock_server},
+        label="offline v2 bug",
+        save=False,
+    )
+    bm = bug["metrics"]
+    assert bm["cases_total"] == 18 and bm["cases_executed"] == 18
+    assert bm["failed"] == 6 and bm["passed"] == 12
+    assert bm["expected_defects_total"] == 5
+    assert bm["detected_defects_total"] == 5 and bm["defect_detection_rate"] == 1.0
+    assert bm["false_positives"] == 0 and bm["total_defects_reported"] == 5
+    hits = {h["defect_id"]: h for h in bug["scenarios"][0]["metrics"]["defect_hits"]}
+    assert set(hits) == {"BUG-01", "BUG-02", "BUG-03", "BUG-04", "BUG-05"}
+    assert all(hit["detected"] for hit in hits.values())
+    assert hits["BUG-03"]["matched_case_keys"] == ["TC-A08", "TC-A09"]
+    assert hits["BUG-04"]["matched_case_keys"] == ["TC-A05"]
+    assert hits["BUG-05"]["matched_case_keys"] == ["TC-A16"]
+    assert bug["scenarios"][0]["passed"] is True, bug["failed_checks"]
+    assert bug["passed"] is True, bug["failed_checks"]
 
 
 def test_evaluation_cli_run_compare_and_list(isolated_env, mock_server, monkeypatch, capsys):

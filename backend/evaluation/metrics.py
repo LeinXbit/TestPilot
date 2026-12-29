@@ -18,6 +18,11 @@ _BETTER_HIGHER = {
     "requirement_coverage",
     "defect_detection_rate",
     "pass_rate",
+    "business_rule_recall",
+    "business_scenario_recall",
+    "business_transition_recall",
+    "api_operation_coverage",
+    "api_mapping_coverage",
 }
 _BETTER_LOWER = {
     "dedup_rate",
@@ -41,6 +46,16 @@ INFO_METRICS = {
     "deduplicated_cases",
     "requirements_total",
     "requirements_covered",
+    "business_rules_expected",
+    "business_rules_matched",
+    "business_scenarios_expected",
+    "business_scenarios_matched",
+    "business_transitions_expected",
+    "business_transitions_matched",
+    "api_operations_expected",
+    "api_operations_matched",
+    "api_mapping_expected",
+    "api_mapping_matched",
     "expected_defects_total",
     "detected_defects_total",
     "target_bug_reported",
@@ -175,8 +190,10 @@ def evaluate_defects(defects: list[dict[str, Any]], expected_defects: list[dict[
             if not ok:
                 continue
             case_key = str(defect.get("case_key") or "")
-            if case_key and case_key not in matched_cases:
-                matched_cases.append(case_key)
+            related_keys = [str(key) for key in (defect.get("related_case_keys") or []) if str(key)]
+            for key in [case_key, *related_keys]:
+                if key and key not in matched_cases:
+                    matched_cases.append(key)
             title = str(defect.get("title") or "")
             if title and title not in matched_titles:
                 matched_titles.append(title)
@@ -235,6 +252,257 @@ def _ratio(numerator: int | float, denominator: int | float, default: float = 0.
     return float(numerator) / float(denominator)
 
 
+def _normalize_operation(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    parts = text.split()
+    if len(parts) >= 2 and parts[0].upper() in _HTTP_METHODS:
+        return f"{parts[0].upper()} {normalize_path(' '.join(parts[1:]))}"
+    return text
+
+
+def _lower_text(value: Any) -> str:
+    if isinstance(value, (list, tuple, set)):
+        return " ".join(_lower_text(item) for item in value).lower()
+    if isinstance(value, dict):
+        return " ".join(_lower_text(item) for item in value.values()).lower()
+    return str(value or "").lower()
+
+
+def _matches_expected_text(text: str, expected: dict[str, Any]) -> bool:
+    all_keywords = [str(k).lower() for k in (expected.get("all_keywords") or []) if str(k).strip()]
+    any_keywords = [str(k).lower() for k in (expected.get("any_keywords") or []) if str(k).strip()]
+    groups = expected.get("all_keyword_groups") or []
+    if not all_keywords and not any_keywords:
+        # Fall back to generic "keywords" as ALL terms when present.
+        all_keywords = [str(k).lower() for k in (expected.get("keywords") or []) if str(k).strip()]
+    if not all_keywords and not any_keywords and not groups:
+        return False
+    if all_keywords and not all(keyword in text for keyword in all_keywords):
+        return False
+    if any_keywords and not any(keyword in text for keyword in any_keywords):
+        return False
+    for group in groups:
+        alternatives = [str(k).lower() for k in (group or []) if str(k).strip()]
+        if alternatives and not any(alt in text for alt in alternatives):
+            return False
+    return True
+
+
+def _match_expected_items(
+    expected_items: list[dict[str, Any]],
+    actual_items: list[dict[str, Any]],
+    text_builder,
+    predicate=None,
+    collection: bool = False,
+) -> tuple[int, list[dict[str, Any]]]:
+    """Match expected business-model specs against actual items (ALL/ANY/keyword-group rules)."""
+    hits: list[dict[str, Any]] = []
+    matched = 0
+    collection_text = ""
+    if collection:
+        collection_text = "\n".join(text_builder(actual) for actual in actual_items if isinstance(actual, dict))
+    for expected in expected_items:
+        if not isinstance(expected, dict):
+            continue
+        found_id = ""
+        if collection:
+            if _matches_expected_text(collection_text, expected):
+                found_id = "collection"
+        else:
+            for actual in actual_items:
+                if not isinstance(actual, dict):
+                    continue
+                if predicate is not None and not predicate(expected, actual):
+                    continue
+                if _matches_expected_text(text_builder(actual), expected):
+                    found_id = str(actual.get("id") or actual.get("api_operation") or "")
+                    break
+        if found_id:
+            matched += 1
+        hits.append(
+            {
+                "id": str(expected.get("id") or ""),
+                "title": str(expected.get("title") or expected.get("operation") or expected.get("requirement_id") or ""),
+                "matched": bool(found_id),
+                "actual_id": found_id,
+            }
+        )
+    return matched, hits
+
+
+def evaluate_business_analysis(
+    business: dict[str, Any] | None,
+    expected_business: dict[str, Any] | None,
+    requirements: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Compare persisted business analysis with golden expected rules/scenarios/transitions/API mappings."""
+    expected_business = expected_business or {}
+    actual = business or {}
+    rules = list(actual.get("rules") or []) if isinstance(actual, dict) else []
+    scenarios = list(actual.get("scenarios") or []) if isinstance(actual, dict) else []
+    transitions = list(actual.get("transitions") or []) if isinstance(actual, dict) else []
+    actions = list(actual.get("actions") or []) if isinstance(actual, dict) else []
+    requirements = list(requirements or [])
+    requirement_text_by_id = {
+        str(req.get("req_key") or req.get("id") or req.get("requirement_id") or ""): _lower_text(
+            [
+                req.get("title"),
+                req.get("description"),
+                req.get("statement"),
+                req.get("acceptance_criteria"),
+            ]
+        )
+        for req in requirements
+        if isinstance(req, dict)
+    }
+
+    expected_rules = [item for item in (expected_business.get("rules") or []) if isinstance(item, dict)]
+    expected_scenarios = [item for item in (expected_business.get("scenarios") or []) if isinstance(item, dict)]
+    expected_transitions = [item for item in (expected_business.get("transitions") or []) if isinstance(item, dict)]
+    expected_operations = [
+        item for item in (expected_business.get("api_operations") or []) if isinstance(item, dict) and item.get("operation")
+    ]
+    expected_mapping = [
+        item
+        for item in (expected_business.get("api_mapping") or [])
+        if isinstance(item, dict) and item.get("requirement_id") and item.get("operation")
+    ]
+
+    rule_text = lambda item: _lower_text(
+        [item.get("statement"), item.get("preconditions"), item.get("postconditions")]
+    )
+    scenario_text = lambda item: _lower_text(
+        [
+            item.get("title"),
+            item.get("description"),
+            item.get("expected_outcomes"),
+            item.get("api_operations"),
+            item.get("steps"),
+            item.get("kind"),
+        ]
+    )
+    transition_text = lambda item: _lower_text(
+        [
+            item.get("entity"),
+            item.get("from_state"),
+            item.get("action"),
+            item.get("to_state"),
+            item.get("guard"),
+            item.get("expected_outcome"),
+            item.get("api_operation"),
+        ]
+    )
+
+    rules_matched, rule_hits = _match_expected_items(expected_rules, rules, rule_text, collection=True)
+    scenarios_matched, scenario_hits = _match_expected_items(
+        expected_scenarios, scenarios, scenario_text, collection=True
+    )
+    transitions_matched, transition_hits = _match_expected_items(
+        expected_transitions,
+        transitions,
+        transition_text,
+        predicate=lambda exp, act: (
+            not exp.get("transition_kind")
+            or str(exp.get("transition_kind")).lower() == str(act.get("transition_kind") or "").lower()
+        ),
+    )
+
+    actual_operations = {
+        _normalize_operation(item.get("api_operation"))
+        for item in actions
+        if isinstance(item, dict) and str(item.get("api_operation") or "").strip()
+    }
+    for scenario in scenarios:
+        if isinstance(scenario, dict):
+            for op in scenario.get("api_operations") or []:
+                normalized = _normalize_operation(op)
+                if normalized:
+                    actual_operations.add(normalized)
+    actual_operations.discard("")
+
+    operations_matched = 0
+    operation_hits: list[dict[str, Any]] = []
+    for expected in expected_operations:
+        op = _normalize_operation(expected.get("operation"))
+        matched = bool(op and op in actual_operations)
+        operations_matched += int(matched)
+        operation_hits.append(
+            {
+                "id": str(expected.get("id") or op),
+                "title": str(expected.get("operation") or ""),
+                "matched": matched,
+                "actual_id": str(expected.get("operation") or "") if matched else "",
+            }
+        )
+
+    mapping_matched = 0
+    mapping_hits: list[dict[str, Any]] = []
+    for expected in expected_mapping:
+        req_id = str(expected.get("requirement_id") or "")
+        op = _normalize_operation(expected.get("operation"))
+        req_keywords = [str(k).lower() for k in (expected.get("requirement_keywords") or []) if str(k).strip()]
+        action_keywords = [str(k).lower() for k in (expected.get("action_keywords") or []) if str(k).strip()]
+        matched = False
+        for action in actions:
+            if not isinstance(action, dict):
+                continue
+            action_op = _normalize_operation(action.get("api_operation"))
+            if action_op != op:
+                continue
+            req_ids = {str(rid) for rid in (action.get("requirement_ids") or [])}
+            action_text = _lower_text(
+                [action.get("name"), action.get("description"), action.get("api_operation")]
+            )
+            if req_id and req_id in req_ids:
+                matched = True
+                break
+            if action_keywords and any(keyword in action_text for keyword in action_keywords):
+                matched = True
+                break
+            if req_keywords:
+                if any(keyword in action_text for keyword in req_keywords):
+                    matched = True
+                    break
+                linked_text = " ".join(requirement_text_by_id.get(rid, "") for rid in req_ids)
+                if linked_text and any(keyword in linked_text for keyword in req_keywords):
+                    matched = True
+                    break
+        mapping_matched += int(matched)
+        mapping_hits.append(
+            {
+                "id": str(expected.get("id") or f"{req_id}->{op}"),
+                "title": f"{req_id} -> {expected.get('operation')}",
+                "matched": matched,
+                "actual_id": str(expected.get("operation") or "") if matched else "",
+            }
+        )
+
+    return {
+        "business_rules_expected": len(expected_rules),
+        "business_rules_matched": rules_matched,
+        "business_rule_recall": round(_ratio(rules_matched, len(expected_rules), 1.0), 4),
+        "business_scenarios_expected": len(expected_scenarios),
+        "business_scenarios_matched": scenarios_matched,
+        "business_scenario_recall": round(_ratio(scenarios_matched, len(expected_scenarios), 1.0), 4),
+        "business_transitions_expected": len(expected_transitions),
+        "business_transitions_matched": transitions_matched,
+        "business_transition_recall": round(_ratio(transitions_matched, len(expected_transitions), 1.0), 4),
+        "api_operations_expected": len(expected_operations),
+        "api_operations_matched": operations_matched,
+        "api_operation_coverage": round(_ratio(operations_matched, len(expected_operations), 1.0), 4),
+        "api_mapping_expected": len(expected_mapping),
+        "api_mapping_matched": mapping_matched,
+        "api_mapping_coverage": round(_ratio(mapping_matched, len(expected_mapping), 1.0), 4),
+        "business_rule_hits": rule_hits,
+        "business_scenario_hits": scenario_hits,
+        "business_transition_hits": transition_hits,
+        "api_operation_hits": operation_hits,
+        "api_mapping_hits": mapping_hits,
+    }
+
+
 def compute_scenario_metrics(
     *,
     cases: list[dict[str, Any]],
@@ -243,6 +511,8 @@ def compute_scenario_metrics(
     requirements: list[dict[str, Any]],
     audit: dict[str, Any] | None,
     expected_defects: list[dict[str, Any]],
+    business: dict[str, Any] | None = None,
+    expected_business: dict[str, Any] | None = None,
     token_in: int = 0,
     token_out: int = 0,
     duration_ms: float = 0.0,
@@ -288,6 +558,7 @@ def compute_scenario_metrics(
     requirement_coverage = _ratio(len(covered), requirements_total, default=0.0)
 
     defect_metrics = evaluate_defects(defects, expected_defects)
+    business_metrics = evaluate_business_analysis(business, expected_business, requirements=requirements)
     tokens_total = int(token_in or 0) + int(token_out or 0)
     estimated_cost = (
         (int(token_in or 0) / 1000.0) * float(input_cost_per_1k or 0.0)
@@ -312,6 +583,26 @@ def compute_scenario_metrics(
         "requirements_covered": len(covered),
         "covered_requirement_ids": sorted(covered),
         "requirement_coverage": round(requirement_coverage, 4),
+        "business_rules_expected": business_metrics["business_rules_expected"],
+        "business_rules_matched": business_metrics["business_rules_matched"],
+        "business_rule_recall": business_metrics["business_rule_recall"],
+        "business_scenarios_expected": business_metrics["business_scenarios_expected"],
+        "business_scenarios_matched": business_metrics["business_scenarios_matched"],
+        "business_scenario_recall": business_metrics["business_scenario_recall"],
+        "business_transitions_expected": business_metrics["business_transitions_expected"],
+        "business_transitions_matched": business_metrics["business_transitions_matched"],
+        "business_transition_recall": business_metrics["business_transition_recall"],
+        "api_operations_expected": business_metrics["api_operations_expected"],
+        "api_operations_matched": business_metrics["api_operations_matched"],
+        "api_operation_coverage": business_metrics["api_operation_coverage"],
+        "api_mapping_expected": business_metrics["api_mapping_expected"],
+        "api_mapping_matched": business_metrics["api_mapping_matched"],
+        "api_mapping_coverage": business_metrics["api_mapping_coverage"],
+        "business_rule_hits": business_metrics["business_rule_hits"],
+        "business_scenario_hits": business_metrics["business_scenario_hits"],
+        "business_transition_hits": business_metrics["business_transition_hits"],
+        "api_operation_hits": business_metrics["api_operation_hits"],
+        "api_mapping_hits": business_metrics["api_mapping_hits"],
         "expected_defects_total": defect_metrics["expected_defects_total"],
         "detected_defects_total": defect_metrics["detected_defects_total"],
         "defect_detection_rate": round(defect_metrics["defect_detection_rate"], 4),
@@ -345,6 +636,16 @@ def aggregate_metrics(scenario_metrics: list[dict[str, Any]]) -> dict[str, Any]:
         "deduplicated_cases": 0,
         "requirements_total": 0,
         "requirements_covered": 0,
+        "business_rules_expected": 0,
+        "business_rules_matched": 0,
+        "business_scenarios_expected": 0,
+        "business_scenarios_matched": 0,
+        "business_transitions_expected": 0,
+        "business_transitions_matched": 0,
+        "api_operations_expected": 0,
+        "api_operations_matched": 0,
+        "api_mapping_expected": 0,
+        "api_mapping_matched": 0,
         "expected_defects_total": 0,
         "detected_defects_total": 0,
         "false_positives": 0,
@@ -385,6 +686,31 @@ def aggregate_metrics(scenario_metrics: list[dict[str, Any]]) -> dict[str, Any]:
         "requirements_total": totals["requirements_total"],
         "requirements_covered": totals["requirements_covered"],
         "requirement_coverage": round(_ratio(totals["requirements_covered"], totals["requirements_total"], 0.0), 4),
+        "business_rules_expected": totals["business_rules_expected"],
+        "business_rules_matched": totals["business_rules_matched"],
+        "business_rule_recall": round(
+            _ratio(totals["business_rules_matched"], totals["business_rules_expected"], 1.0), 4
+        ),
+        "business_scenarios_expected": totals["business_scenarios_expected"],
+        "business_scenarios_matched": totals["business_scenarios_matched"],
+        "business_scenario_recall": round(
+            _ratio(totals["business_scenarios_matched"], totals["business_scenarios_expected"], 1.0), 4
+        ),
+        "business_transitions_expected": totals["business_transitions_expected"],
+        "business_transitions_matched": totals["business_transitions_matched"],
+        "business_transition_recall": round(
+            _ratio(totals["business_transitions_matched"], totals["business_transitions_expected"], 1.0), 4
+        ),
+        "api_operations_expected": totals["api_operations_expected"],
+        "api_operations_matched": totals["api_operations_matched"],
+        "api_operation_coverage": round(
+            _ratio(totals["api_operations_matched"], totals["api_operations_expected"], 1.0), 4
+        ),
+        "api_mapping_expected": totals["api_mapping_expected"],
+        "api_mapping_matched": totals["api_mapping_matched"],
+        "api_mapping_coverage": round(
+            _ratio(totals["api_mapping_matched"], totals["api_mapping_expected"], 1.0), 4
+        ),
         "expected_defects_total": totals["expected_defects_total"],
         "detected_defects_total": totals["detected_defects_total"],
         "defect_detection_rate": round(
@@ -407,6 +733,11 @@ _THRESHOLD_SPECS: dict[str, tuple[str, str]] = {
     # threshold key -> (metric name, comparator)
     "min_valid_case_rate": ("valid_case_rate", ">="),
     "min_requirement_coverage": ("requirement_coverage", ">="),
+    "min_business_rule_recall": ("business_rule_recall", ">="),
+    "min_business_scenario_recall": ("business_scenario_recall", ">="),
+    "min_business_transition_recall": ("business_transition_recall", ">="),
+    "min_api_operation_coverage": ("api_operation_coverage", ">="),
+    "min_api_mapping_coverage": ("api_mapping_coverage", ">="),
     "min_defect_detection_rate": ("defect_detection_rate", ">="),
     "min_pass_rate": ("pass_rate", ">="),
     "max_false_positives": ("false_positives", "<="),

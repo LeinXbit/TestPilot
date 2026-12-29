@@ -49,6 +49,41 @@ def list_datasets(dataset_dir: str | Path | None = None) -> list[dict[str, Any]]
     return items
 
 
+def _validate_expected_business(business: Any) -> None:
+    """Validate optional expected business-model coverage specs (golden dataset v2+)."""
+    if business is None:
+        return
+    if not isinstance(business, dict):
+        raise DatasetError("dataset 'expected_business' must be an object")
+    for section in ("rules", "scenarios", "transitions", "api_operations", "api_mapping"):
+        if section in business and not isinstance(business[section], list):
+            raise DatasetError(f"expected_business '{section}' must be a list")
+    for section in ("rules", "scenarios", "transitions"):
+        seen: set[str] = set()
+        for item in business.get(section) or []:
+            if not isinstance(item, dict) or not item.get("id"):
+                raise DatasetError(f"expected_business.{section} items need an id")
+            item_id = str(item["id"])
+            if item_id in seen:
+                raise DatasetError(f"duplicate expected_business.{section} id '{item_id}'")
+            seen.add(item_id)
+            for key in ("title", "all_keywords", "any_keywords", "all_keyword_groups"):
+                if key in item and key != "title" and not isinstance(item[key], list):
+                    raise DatasetError(f"expected_business.{section}.{item_id} '{key}' must be a list")
+            groups = item.get("all_keyword_groups") or []
+            if any(not isinstance(group, list) for group in groups):
+                raise DatasetError(f"expected_business.{section}.{item_id} all_keyword_groups must be a list of lists")
+    for item in business.get("api_operations") or []:
+        if not isinstance(item, dict) or not item.get("operation"):
+            raise DatasetError("expected_business.api_operations items need an operation")
+    for item in business.get("api_mapping") or []:
+        if not isinstance(item, dict) or not item.get("operation"):
+            raise DatasetError("expected_business.api_mapping items need an operation")
+        for key in ("requirement_keywords", "action_keywords"):
+            if key in item and not isinstance(item[key], list):
+                raise DatasetError(f"expected_business.api_mapping '{key}' must be a list")
+
+
 def load_dataset(dataset_id: str, dataset_dir: str | Path | None = None) -> dict[str, Any]:
     """Load one dataset JSON by id and verify structural fields."""
     root = _root(dataset_dir)
@@ -82,6 +117,7 @@ def load_dataset(dataset_id: str, dataset_dir: str | Path | None = None) -> dict
         seen.add(sid)
         if "expected_defects" in scenario and not isinstance(scenario["expected_defects"], list):
             raise DatasetError(f"scenario '{sid}' expected_defects must be a list")
+    _validate_expected_business(data.get("expected_business"))
     data["_dataset_path"] = str(path)
     data["_dataset_dir"] = str(root)
     return data

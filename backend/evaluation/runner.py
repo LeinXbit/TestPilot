@@ -21,6 +21,7 @@ from backend.evaluation.store import EvaluationStore
 from backend.graph.runner import run_task
 from backend.llm import resolve_model
 from backend.schemas.task import TaskCreate
+from backend.services.business import get_business_analysis
 from backend.services.tasks import (
     create_task,
     get_task,
@@ -174,6 +175,13 @@ def run_scenario(
     results = list_results(task_id)
     requirements = list_requirements(task_id)
     audit = _read_design_audit(settings, task_id)
+    business: dict[str, Any] | None = None
+    try:
+        loaded_business = get_business_analysis(task_id, settings)
+        if loaded_business.get("available"):
+            business = loaded_business
+    except Exception:  # noqa: BLE001 - missing business analysis must not abort scoring
+        business = None
     metrics = compute_scenario_metrics(
         cases=cases,
         executions=results.get("executions") or [],
@@ -181,6 +189,8 @@ def run_scenario(
         requirements=requirements,
         audit=audit,
         expected_defects=scenario.get("expected_defects") or [],
+        business=business,
+        expected_business=dataset.get("expected_business") or {},
         token_in=int(task_detail.get("token_in") or 0),
         token_out=int(task_detail.get("token_out") or 0),
         duration_ms=_duration_ms(task_detail),
@@ -241,6 +251,8 @@ def _failed_scenario(
         requirements=[],
         audit=None,
         expected_defects=scenario.get("expected_defects") or [],
+        business=None,
+        expected_business=dataset.get("expected_business") or {},
     )
     thresholds = {**(dataset.get("thresholds") or {}), **(scenario.get("thresholds") or {})}
     checks = evaluate_thresholds(metrics, thresholds, scope=f"scenario:{sid}")

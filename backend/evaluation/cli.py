@@ -63,6 +63,10 @@ def _print_run_result(result: dict[str, Any], saved_path: str | None) -> None:
         f"raw_accept={_fmt_num(m.get('raw_acceptance_rate'))} "
         f"dedup_rate={_fmt_num(m.get('dedup_rate'))} "
         f"coverage={_fmt_num(m.get('requirement_coverage'))} "
+        f"business_rules={_fmt_num(m.get('business_rule_recall'))} "
+        f"business_scenarios={_fmt_num(m.get('business_scenario_recall'))} "
+        f"business_transitions={_fmt_num(m.get('business_transition_recall'))} "
+        f"api_mapping={_fmt_num(m.get('api_mapping_coverage'))} "
         f"detection={_fmt_num(m.get('defect_detection_rate'))} "
         f"false_positives={m.get('false_positives')} "
         f"pass_rate={_fmt_num(m.get('pass_rate'))} "
@@ -77,6 +81,8 @@ def _print_run_result(result: dict[str, Any], saved_path: str | None) -> None:
             f"cases={sm.get('cases_total')} passed={sm.get('passed')} failed={sm.get('failed')} "
             f"valid_rate={_fmt_num(sm.get('valid_case_rate'))} raw_accept={_fmt_num(sm.get('raw_acceptance_rate'))} "
             f"dedup_rate={_fmt_num(sm.get('dedup_rate'))} coverage={_fmt_num(sm.get('requirement_coverage'))} "
+            f"business={_fmt_num(sm.get('business_rule_recall'))}/{_fmt_num(sm.get('business_scenario_recall'))}/"
+            f"{_fmt_num(sm.get('business_transition_recall'))} api_map={_fmt_num(sm.get('api_mapping_coverage'))} "
             f"detected={sm.get('detected_defects_total')}/{sm.get('expected_defects_total')} "
             f"false_positives={sm.get('false_positives')}"
         )
@@ -159,6 +165,11 @@ def _cmd_compare(args: argparse.Namespace) -> int:
         "raw_acceptance_rate",
         "dedup_rate",
         "requirement_coverage",
+        "business_rule_recall",
+        "business_scenario_recall",
+        "business_transition_recall",
+        "api_operation_coverage",
+        "api_mapping_coverage",
         "defect_detection_rate",
         "false_positives",
         "pass_rate",
@@ -228,7 +239,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     run = sub.add_parser("run", help="Run a golden dataset evaluation")
-    run.add_argument("--dataset", "-d", default="mock_shop_v1", help="Dataset id (default: mock_shop_v1)")
+    run.add_argument("--dataset", "-d", default="mock_shop_v2", help="Dataset id (default: mock_shop_v2)")
     run.add_argument("--scenarios", help="Comma-separated scenario ids (default: all in dataset)")
     run.add_argument("--normal-url", help="Override base URL for the normal scenario")
     run.add_argument("--bug-url", help="Override base URL for the bug scenario")

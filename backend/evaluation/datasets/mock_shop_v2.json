@@ -1,0 +1,569 @@
+{
+  "id": "mock_shop_v2",
+  "version": "2.0.0",
+  "name": "Mock Shop Full Acceptance Golden Dataset V2",
+  "description": "端到端验收黄金数据集：覆盖商品、购物车、订单、认证、管理员 7 条功能需求与 3 条非功能需求，固化核心业务规则、业务场景、状态转换与 API 映射，以及 5 个预埋缺陷。",
+  "target_key": "mock_shop",
+  "requirement_file": "mock_shop_v2/requirement.md",
+  "requirement_sha256": "26de08e98f99ccdd49db33fc069f07e58219174df6fe4442941eda984f14bcaf",
+  "expected_requirements": [
+    "REQ-001",
+    "REQ-002",
+    "REQ-003",
+    "REQ-004",
+    "REQ-005",
+    "REQ-006",
+    "REQ-007",
+    "NFR-001",
+    "NFR-002",
+    "NFR-003"
+  ],
+  "expected_business": {
+    "rules": [
+      {
+        "id": "GOLD-RULE-01",
+        "title": "商品列表返回非空数组",
+        "all_keyword_groups": [
+          [
+            "/api/products",
+            "商品列表",
+            "查看商品"
+          ],
+          [
+            "200"
+          ]
+        ]
+      },
+      {
+        "id": "GOLD-RULE-02",
+        "title": "购物车创建要求正整数数量",
+        "all_keyword_groups": [
+          [
+            "/api/cart",
+            "购物车",
+            "cart"
+          ],
+          [
+            "正整数"
+          ]
+        ]
+      },
+      {
+        "id": "GOLD-RULE-03",
+        "title": "购物车非正数量返回 400",
+        "all_keyword_groups": [
+          [
+            "/api/cart",
+            "购物车",
+            "cart"
+          ],
+          [
+            "400",
+            "INVALID_QUANTITY"
+          ]
+        ]
+      },
+      {
+        "id": "GOLD-RULE-04",
+        "title": "订单创建要求正整数数量",
+        "all_keyword_groups": [
+          [
+            "/api/orders",
+            "提交订单",
+            "创建订单",
+            "下单"
+          ],
+          [
+            "正整数"
+          ]
+        ]
+      },
+      {
+        "id": "GOLD-RULE-05",
+        "title": "负数或零数量下单被拒绝",
+        "all_keyword_groups": [
+          [
+            "quantity<=0",
+            "负数",
+            "零",
+            "非正"
+          ],
+          [
+            "400",
+            "INVALID_QUANTITY"
+          ]
+        ]
+      },
+      {
+        "id": "GOLD-RULE-06",
+        "title": "商品不存在返回 404",
+        "all_keyword_groups": [
+          [
+            "PRODUCT_NOT_FOUND"
+          ]
+        ]
+      },
+      {
+        "id": "GOLD-RULE-07",
+        "title": "查询本人订单成功",
+        "all_keyword_groups": [
+          [
+            "本人查询",
+            "查询本人订单",
+            "本人订单查询"
+          ],
+          [
+            "200"
+          ]
+        ]
+      },
+      {
+        "id": "GOLD-RULE-08",
+        "title": "查询他人订单被拒绝",
+        "all_keyword_groups": [
+          [
+            "他人订单",
+            "他人查询",
+            "越权"
+          ],
+          [
+            "403"
+          ]
+        ]
+      },
+      {
+        "id": "GOLD-RULE-09",
+        "title": "PAID 订单可以取消",
+        "all_keyword_groups": [
+          [
+            "PAID"
+          ],
+          [
+            "CANCELLED"
+          ]
+        ]
+      },
+      {
+        "id": "GOLD-RULE-10",
+        "title": "SHIPPED 订单不可取消",
+        "all_keyword_groups": [
+          [
+            "SHIPPED"
+          ],
+          [
+            "ORDER_NOT_CANCELABLE"
+          ]
+        ]
+      },
+      {
+        "id": "GOLD-RULE-11",
+        "title": "已取消订单不可重复取消",
+        "all_keyword_groups": [
+          [
+            "CANCELLED"
+          ],
+          [
+            "ORDER_ALREADY_CANCELLED"
+          ]
+        ]
+      },
+      {
+        "id": "GOLD-RULE-12",
+        "title": "缺少令牌返回 401",
+        "all_keyword_groups": [
+          [
+            "未携带",
+            "缺少",
+            "未认证",
+            "无令牌"
+          ],
+          [
+            "401"
+          ]
+        ]
+      },
+      {
+        "id": "GOLD-RULE-13",
+        "title": "无效令牌返回 401",
+        "all_keyword_groups": [
+          [
+            "无效令牌",
+            "无效"
+          ],
+          [
+            "401"
+          ]
+        ]
+      },
+      {
+        "id": "GOLD-RULE-14",
+        "title": "管理员可以访问用户列表",
+        "all_keyword_groups": [
+          [
+            "/api/admin/users",
+            "管理员",
+            "用户列表"
+          ],
+          [
+            "200"
+          ]
+        ]
+      },
+      {
+        "id": "GOLD-RULE-15",
+        "title": "普通用户访问管理员接口被拒绝",
+        "all_keyword_groups": [
+          [
+            "普通用户",
+            "非管理员"
+          ],
+          [
+            "403"
+          ]
+        ]
+      }
+    ],
+    "scenarios": [
+      {
+        "id": "GOLD-SC-01",
+        "title": "商品浏览正常路径",
+        "any_keywords": [
+          "查看商品",
+          "查询商品",
+          "商品列表",
+          "List Products"
+        ]
+      },
+      {
+        "id": "GOLD-SC-02",
+        "title": "创建购物车",
+        "any_keywords": [
+          "创建购物车",
+          "Create Cart"
+        ]
+      },
+      {
+        "id": "GOLD-SC-03",
+        "title": "提交订单",
+        "any_keywords": [
+          "提交订单",
+          "Create Order"
+        ]
+      },
+      {
+        "id": "GOLD-SC-04",
+        "title": "查询本人订单",
+        "any_keywords": [
+          "查询本人订单",
+          "查询订单与越权",
+          "Get Order"
+        ]
+      },
+      {
+        "id": "GOLD-SC-05",
+        "title": "查询他人订单被拒绝",
+        "any_keywords": [
+          "查询他人订单",
+          "越权"
+        ]
+      },
+      {
+        "id": "GOLD-SC-06",
+        "title": "取消 PAID 订单",
+        "all_keywords": [
+          "PAID"
+        ],
+        "any_keywords": [
+          "取消本人PAID",
+          "可以取消",
+          "PAID订单",
+          "取消订单"
+        ]
+      },
+      {
+        "id": "GOLD-SC-07",
+        "title": "已发货订单不可取消",
+        "any_keywords": [
+          "SHIPPED",
+          "ORDER_NOT_CANCELABLE"
+        ]
+      },
+      {
+        "id": "GOLD-SC-08",
+        "title": "重复取消被拒绝",
+        "any_keywords": [
+          "ORDER_ALREADY_CANCELLED",
+          "重复取消"
+        ]
+      },
+      {
+        "id": "GOLD-SC-09",
+        "title": "认证保护",
+        "any_keywords": [
+          "未认证",
+          "未携带",
+          "无效令牌",
+          "401",
+          "UNAUTHORIZED"
+        ]
+      },
+      {
+        "id": "GOLD-SC-10",
+        "title": "管理员权限隔离",
+        "any_keywords": [
+          "管理员",
+          "普通用户",
+          "admin"
+        ]
+      }
+    ],
+    "transitions": [
+      {
+        "id": "GOLD-TR-01",
+        "title": "创建订单（PAID）",
+        "transition_kind": "normal",
+        "all_keywords": [
+          "创建订单",
+          "PAID"
+        ]
+      },
+      {
+        "id": "GOLD-TR-02",
+        "title": "取消 PAID 订单（CANCELLED）",
+        "transition_kind": "normal",
+        "all_keywords": [
+          "取消订单",
+          "CANCELLED"
+        ]
+      },
+      {
+        "id": "GOLD-TR-03",
+        "title": "已发货订单取消被拒绝",
+        "transition_kind": "illegal",
+        "all_keywords": [
+          "取消已发货订单",
+          "ORDER_NOT_CANCELABLE"
+        ]
+      },
+      {
+        "id": "GOLD-TR-04",
+        "title": "重复取消被拒绝",
+        "transition_kind": "illegal",
+        "all_keywords": [
+          "重复取消订单",
+          "ORDER_ALREADY_CANCELLED"
+        ]
+      }
+    ],
+    "api_operations": [
+      {
+        "id": "GOLD-API-01",
+        "operation": "POST /api/login"
+      },
+      {
+        "id": "GOLD-API-02",
+        "operation": "GET /api/products"
+      },
+      {
+        "id": "GOLD-API-03",
+        "operation": "POST /api/cart"
+      },
+      {
+        "id": "GOLD-API-04",
+        "operation": "POST /api/orders"
+      },
+      {
+        "id": "GOLD-API-05",
+        "operation": "GET /api/orders/{order_id}"
+      },
+      {
+        "id": "GOLD-API-06",
+        "operation": "POST /api/orders/{order_id}/cancel"
+      },
+      {
+        "id": "GOLD-API-07",
+        "operation": "GET /api/admin/users"
+      }
+    ],
+    "api_mapping": [
+      {
+        "id": "GOLD-MAP-01",
+        "requirement_id": "REQ-001",
+        "operation": "GET /api/products",
+        "requirement_keywords": [
+          "商品列表",
+          "查看商品",
+          "商品查询"
+        ]
+      },
+      {
+        "id": "GOLD-MAP-02",
+        "requirement_id": "REQ-002",
+        "operation": "POST /api/cart",
+        "requirement_keywords": [
+          "创建购物车",
+          "购物车"
+        ]
+      },
+      {
+        "id": "GOLD-MAP-03",
+        "requirement_id": "REQ-003",
+        "operation": "POST /api/orders",
+        "requirement_keywords": [
+          "提交订单",
+          "创建订单",
+          "下单"
+        ]
+      },
+      {
+        "id": "GOLD-MAP-04",
+        "requirement_id": "REQ-004",
+        "operation": "GET /api/orders/{order_id}",
+        "requirement_keywords": [
+          "查询本人订单",
+          "查询订单",
+          "订单详情",
+          "越权查询"
+        ]
+      },
+      {
+        "id": "GOLD-MAP-05",
+        "requirement_id": "REQ-005",
+        "operation": "POST /api/orders/{order_id}/cancel",
+        "requirement_keywords": [
+          "取消订单",
+          "取消本人",
+          "已发货订单",
+          "重复取消"
+        ]
+      },
+      {
+        "id": "GOLD-MAP-06",
+        "requirement_id": "REQ-006",
+        "operation": "GET /api/orders/{order_id}",
+        "requirement_keywords": [
+          "认证",
+          "登录",
+          "令牌",
+          "Authorization"
+        ]
+      },
+      {
+        "id": "GOLD-MAP-07",
+        "requirement_id": "REQ-007",
+        "operation": "GET /api/admin/users",
+        "requirement_keywords": [
+          "管理员",
+          "用户列表"
+        ]
+      }
+    ]
+  },
+  "thresholds": {
+    "min_valid_case_rate": 0.8,
+    "min_requirement_coverage": 0.9,
+    "min_defect_detection_rate": 0.8,
+    "min_business_rule_recall": 0.75,
+    "min_business_scenario_recall": 0.8,
+    "min_business_transition_recall": 0.75,
+    "min_api_mapping_coverage": 0.85,
+    "min_api_operation_coverage": 0.85,
+    "max_false_positives": 0,
+    "max_dedup_rate": 0.5
+  },
+  "scenarios": [
+    {
+      "id": "normal",
+      "name": "Normal mode: all requirements should pass",
+      "bug_mode": false,
+      "expected_defects": [],
+      "expected_results": {
+        "all_cases_pass": true,
+        "expected_failed_case_keys": [],
+        "expected_defect_ids": []
+      },
+      "thresholds": {
+        "min_pass_rate": 1.0
+      }
+    },
+    {
+      "id": "bug",
+      "name": "Bug mode: five seeded defects should be detected",
+      "bug_mode": true,
+      "expected_defects": [
+        {
+          "id": "BUG-01",
+          "title": "查询他人订单越权（缺少归属校验）",
+          "category": "target_bug",
+          "severity": "critical",
+          "method": "GET",
+          "path_regex": "^/api/orders/[^/]+$",
+          "expected_status": 403,
+          "actual_status": 200
+        },
+        {
+          "id": "BUG-02",
+          "title": "已发货订单仍允许取消",
+          "category": "target_bug",
+          "severity": "high",
+          "method": "POST",
+          "path_regex": "^/api/orders/[^/]+/cancel$",
+          "expected_status": 409,
+          "actual_status": 200
+        },
+        {
+          "id": "BUG-03",
+          "title": "未认证或无效令牌可读取订单",
+          "category": "target_bug",
+          "severity": "critical",
+          "method": "GET",
+          "path_regex": "^/api/orders/[^/]+$",
+          "expected_status": 401,
+          "actual_status": 200
+        },
+        {
+          "id": "BUG-04",
+          "title": "下单数量允许为负数",
+          "category": "target_bug",
+          "severity": "high",
+          "method": "POST",
+          "path_regex": "^/api/orders$",
+          "expected_status": 400,
+          "actual_status": 201
+        },
+        {
+          "id": "BUG-05",
+          "title": "普通用户可访问管理员接口",
+          "category": "target_bug",
+          "severity": "critical",
+          "method": "GET",
+          "path_regex": "^/api/admin/users$",
+          "expected_status": 403,
+          "actual_status": 200
+        }
+      ],
+      "expected_results": {
+        "all_cases_pass": false,
+        "expected_failed_case_keys": [
+          "TC-A05",
+          "TC-A07",
+          "TC-A08",
+          "TC-A09",
+          "TC-A11",
+          "TC-A16"
+        ],
+        "expected_defect_ids": [
+          "BUG-01",
+          "BUG-02",
+          "BUG-03",
+          "BUG-04",
+          "BUG-05"
+        ],
+        "expected_unique_defects": 5
+      },
+      "thresholds": {
+        "min_defect_detection_rate": 0.8
+      }
+    }
+  ]
+}
