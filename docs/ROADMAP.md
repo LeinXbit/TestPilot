@@ -135,13 +135,22 @@ BusinessScenario(id, title, rule_ids, preconditions, steps, expected_outcomes)
 6. 验收记录：后端全量 pytest 168 项通过；阶段 3 新增 8 项专项测试覆盖作用域/循环/白名单/失败传播/提取失败/持久化与报告/陌生 OpenAPI 4 步链路。真实 LLM 验收（DeepSeek-V4.1-Flash）在独立正常 Mock Shop 目标上生成 38 条用例（原始 46、拒绝 3、去重 5），38/38 执行通过、0 失败、0 缺陷；其中 6 条多步骤用例共 14 步全部通过，包括 `create_order -> get_order` 的 `order_id` 提取传递、`cancel_first -> cancel_second` 的重复取消 409 链、登录 token 传递到购物车/订单步骤及 4 步独立登录链；需求 6/6 覆盖、业务规则 25/25、状态转换 10/10、业务场景 27/28、API 6/7 已验证，报告含多步骤链路证据表，Langfuse 云端 Trace 22 个观测可查询。
 7. 已知边界：单用例内 DAG 链路，暂不支持条件分支、循环、并行分支、跨用例共享变量、等待/轮询；提取变量只保存在执行内存中，持久化证据只记录变量名与脱敏摘要；真实 LLM 生成质量存在波动（不同轮次需求/用例数量与覆盖波动），质量门会拦截无效用例但无法保证每轮生成最优覆盖。
 
-### 阶段 4：可靠性、产品收尾与最终验收
+### 阶段 4：可靠性、产品收尾与最终验收（已实现，2026-12-29）
 
-1. Worker 中断恢复、租约与执行幂等专项测试。
-2. 并发审批、缺陷去重、MCP 版本信息。
-3. Linux 符号链接、Docker 独立部署、GitHub Actions 全量 CI。
-4. Golden Dataset（需求、规则、预期场景、API 映射、预埋缺陷、预期结果）。
-5. README、演示脚本与最终独立验收报告。
+1. Worker 中断恢复、租约与执行幂等专项测试：新增 `tests/test_stage4_reliability.py` 5 项，覆盖租约过期回收为 `interrupted` 且不自动重放、重复提交复用活动 Job、监控超时取消、执行 Job 无重复创建。
+2. 并发审批：`tasks` 增加 `approval_status/approved_at`（迁移 `0006_reliability_metadata`），审批数据库原子占用，并发冲突返回 HTTP 409；Checkpoint 写入失败自动回滚审批占用与用例状态。
+3. 缺陷去重：`defect_dedup.py` 按 `category + method + 规范化 path + expected_status + response_status + error_code` 指纹合并，`defects` 增加 `fingerprint/related_case_keys_json/occurrence_count`；报告展示关联用例与合并次数。
+4. MCP 版本与一致性：stdio `serverInfo.version` 对齐 `settings.app_version`；审批结果与 `approval_status` 在 MCP 查询中一致。
+5. Golden Dataset v2（`backend/evaluation/datasets/mock_shop_v2.json`）：固化 7 条功能需求 + 3 条 NFR 需求快照、15 条核心业务规则、10 个业务场景、4 个状态转换、7 个 API 操作与 7 条需求-API 映射、5 个预埋缺陷、正常/缺陷模式预期结果；新增业务规则/场景/转换/API 覆盖指标与阈值（语义词组匹配，兼容 LLM 需求重编号与同义表述）。
+6. CI、Docker 与演示：CI 迁移校验改为动态单 head 对齐；POSIX 符号链接测试在 Linux 必须真实执行；`Dockerfile` 移除外部 BuildKit 语法指令依赖；`scripts/demo.py` 使用隔离的 demo 数据目录并覆盖 5 缺陷/去重/人工审批流程；README 更新阶段 4 能力与边界。
+
+阶段 4 验证记录（2026-12-29）：
+
+- 自动化测试：后端全量 pytest **175 项通过**（exit 0）；前端 typecheck、17 项 Vitest、build 通过；`scripts/demo.py --hitl` 通过（正常模式、Bug 模式 5 缺陷去重、审批剔除 1 条后执行 17 条）。
+- Golden Dataset v2 离线端到端：normal 18/18 通过、需求 10/10、业务规则 15/15、场景 10/10、状态转换 4/4、API 操作 7/7、API 映射 7/7、0 误报；bug 18 条用例中 12 通过/6 失败、5 个预埋缺陷全部检出（TC-A08/TC-A09 合并为 1 条并保留关联用例），阈值检查全部通过。
+- 真实 LLM 评估（DeepSeek-V4.1-Flash，隔离目录 `phase4`，Langfuse US cloud）：normal 61 条用例（原始 75、拒绝 1、去重 13）全部通过，需求 15/15、业务规则 15/15、场景 10/10、转换 4/4、API 7/7、映射 7/7、误报 0，Langfuse Trace 39 个观测；bug 49 条用例（原始 85、拒绝 5、去重 31）41 通过/8 失败，产出 4 条去重缺陷（覆盖 BUG-01/02/03/05，共关联 8 条失败用例；BUG-04 负数下单未检出），检出率 4/5=0.8 达到阈值、误报 0，需求 16/16、业务规则 15/15、场景 10/10、转换 4/4、API 7/7、映射 7/7，Langfuse Trace 49 个观测。说明：真实运行完成后修正了黄金集业务/API 匹配器以适配 LLM 需求重编号和同义表述，并对同一批持久化任务用当前评分逻辑重新评分；两次业务分析均来自确定性兜底（LLM business 输出未通过校验），且实际需求被 LLM 拆分为 15/16 条而非固定 7+3 条。
+- CI/Docker/Linux：CI YAML 语法校验通过；本地 `docker compose config -q` 通过；Linux 容器内用挂载的当前代码验证 Alembic 升级到 `0006_reliability_metadata` 与符号链接逃逸/目录内符号链接拒绝均通过；本机 Docker 镜像新鲜构建因本机 registry mirror 返回 403/401 为 BLOCKED（需在 GitHub Actions 或可访问 Docker Hub 的机器复核 `docker build`）。
+- 已知边界：真实 LLM 生成用例数量与业务分析来源存在波动；Golden v2 的 `expected_requirements` 目前作为快照元数据，尚未按固定需求清单计算精确抽取召回；Docker 新鲜镜像构建本地未完成；缺陷去重基于响应指纹，需人工复核相似响应是否同根因。
 
 ## 4. Agentic RAG 的边界
 

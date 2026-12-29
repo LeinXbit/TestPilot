@@ -1,4 +1,4 @@
-"""One-command end-to-end demo: normal mode (all pass) + bug mode (2 defects found).
+"""One-command end-to-end demo: normal mode (18/18 pass) + bug mode (5 seeded defects found).
 
 Usage:
   .venv\\Scripts\\python.exe scripts\\demo.py            # both scenarios, auto approve
@@ -57,6 +57,12 @@ def main() -> int:
     os.environ["MOCK_API_BASE_URL"] = mock_url
     os.environ["MOCK_BUG_MODE"] = "0"
     os.environ.setdefault("EMBEDDING_API_KEY", "")
+    # Keep the one-command demo isolated from the user's real control-plane database/config.
+    demo_data = ROOT / "data"
+    demo_data.mkdir(parents=True, exist_ok=True)
+    os.environ["DATABASE_URL"] = f"sqlite:///{(demo_data / 'demo.db').as_posix()}"
+    os.environ["RUNS_DIR"] = str(ROOT / "runs" / "demo")
+    os.environ["REPORTS_DIR"] = str(ROOT / "reports" / "demo")
 
     from backend.config import get_settings, reset_settings_cache
 
@@ -79,7 +85,7 @@ def main() -> int:
     settings.ensure_dirs()
     init_db()
     ensure_kb_indexed(settings)
-    requirement = (PROJECT_ROOT / "sample_docs" / "order_requirement.md").read_text(encoding="utf-8")
+    requirement = (PROJECT_ROOT / "sample_docs" / "acceptance_mock_shop.md").read_text(encoding="utf-8")
     print(f"[demo] LLM_MODE={settings.llm_mode}  mock={mock_url}  db={settings.sqlite_path}")
 
     # ---------------------------------------------------------------- normal run
@@ -95,7 +101,7 @@ def main() -> int:
     print(f"report={normal_detail['report_path']}")
 
     # ------------------------------------------------------------------- bug run
-    print("\n==================== 场景 2：Bug 模式（预埋 2 个缺陷） ====================")
+    print("\n==================== 场景 2：Bug 模式（预埋 5 个缺陷，按指纹去重） ====================")
     os.environ["MOCK_BUG_MODE"] = "1"
     bug_task = create_task(
         TaskCreate(title="Demo · Bug 模式", requirement_text=requirement, target_base_url=mock_url, auto_approve=True),
@@ -106,6 +112,8 @@ def main() -> int:
     print(f"status={bug_result['status']} stats={bug_detail['stats']}")
     for defect in list_results(bug_task["id"])["defects"]:
         print(f"  [{defect['severity'].upper()}] {defect['case_key']} {defect['category']}: {defect['title']}")
+        related = defect.get("related_case_keys") or []
+        print(f"      fingerprint={defect.get('fingerprint', '')} occurrences={defect.get('occurrence_count', 1)} related={related}")
         print(f"      evidence: {defect['evidence']}")
         print(f"      suggestion: {defect['suggestion']}")
     print(f"report={bug_detail['report_path']}")
@@ -115,8 +123,8 @@ def main() -> int:
         and normal_detail["stats"]["failed"] == 0
         and normal_detail["stats"]["passed"] == normal_detail["stats"]["executed"] > 0
         and bug_result["status"] == "completed"
-        and bug_detail["stats"]["failed"] == 2
-        and bug_detail["stats"]["defects"] == 2
+        and bug_detail["stats"]["failed"] == 6
+        and bug_detail["stats"]["defects"] == 5
     )
 
     if args.hitl:
@@ -129,14 +137,14 @@ def main() -> int:
         first = run_task(hitl_task["id"], settings=settings)
         print(f"第一次运行停在: {first['status']}")
         cases = list_cases(hitl_task["id"])
-        approved = [c["case_key"] for c in cases if c["case_key"] != "TC-002"]
-        print(f"审核剔除 TC-002，批准 {len(approved)}/{len(cases)} 条")
+        approved = [c["case_key"] for c in cases if c["case_key"] != "TC-A01"]
+        print(f"审核剔除 TC-A01，批准 {len(approved)}/{len(cases)} 条")
         approve_task(hitl_task["id"], approved_case_ids=approved, settings=settings)
         update_task(hitl_task["id"], status="running")
         second = run_task(hitl_task["id"], resume=True, settings=settings)
         hitl_detail = get_task(hitl_task["id"])
         print(f"恢复后 status={second['status']} stats={hitl_detail['stats']}")
-        ok = ok and first["status"] == "waiting_review" and second["status"] == "completed" and hitl_detail["stats"]["executed"] == 10
+        ok = ok and first["status"] == "waiting_review" and second["status"] == "completed" and hitl_detail["stats"]["executed"] == 17
 
     os.environ["MOCK_BUG_MODE"] = "0"
     server.should_exit = True

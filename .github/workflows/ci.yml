@@ -20,7 +20,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
           pip check
-      - name: Run backend tests
+      - name: Run backend tests (includes POSIX symlink path-safety test)
         env:
           PYTHONIOENCODING: utf-8
         run: pytest -q --disable-warnings
@@ -32,8 +32,15 @@ jobs:
           python -m alembic current | tee /tmp/alembic-current.txt
           grep -q "(head)" /tmp/alembic-current.txt
           python - <<'PY'
+          from alembic.config import Config
+          from alembic.script import ScriptDirectory
           from backend.database.session import current_migration_revision
-          assert current_migration_revision() == "0001_initial"
+
+          heads = ScriptDirectory.from_config(Config("alembic.ini")).get_heads()
+          current = current_migration_revision()
+          assert len(heads) == 1, f"expected a single migration head, got {heads}"
+          assert current == heads[0], f"database revision {current!r} != migration head {heads[0]!r}"
+          print(f"alembic head ok: {current}")
           PY
 
   frontend:

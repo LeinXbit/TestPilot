@@ -193,21 +193,24 @@ def test_openapi_import_path_url_size_and_yaml_safety(isolated_env, tmp_path):
 
     if hasattr(os, "symlink"):
         link = allowed / "link.json"
-        try:
+        inside_link = allowed / "inside-link.json"
+        if os.name == "posix":
+            # Linux CI must exercise the real symlink escape/in-dir rejection path.
             os.symlink(bad, link)
-        except (OSError, NotImplementedError):
-            link = None
+            os.symlink(good, inside_link)
+        else:
+            try:
+                os.symlink(bad, link)
+                os.symlink(good, inside_link)
+            except (OSError, NotImplementedError):
+                link = None
+                inside_link = None
         if link is not None:
             with pytest.raises(ValueError, match="符号链接"):
                 load_openapi_document(str(link), settings)
-            inside_link = allowed / "inside-link.json"
-            try:
-                os.symlink(good, inside_link)
-            except (OSError, NotImplementedError):
-                inside_link = None
-            if inside_link is not None:
-                with pytest.raises(ValueError, match="符号链接"):
-                    load_openapi_document(str(inside_link), settings)
+        if inside_link is not None:
+            with pytest.raises(ValueError, match="符号链接"):
+                load_openapi_document(str(inside_link), settings)
 
     # YAML aliases / anchor bombs are rejected; plain YAML still works.
     alias = allowed / "alias.yaml"
