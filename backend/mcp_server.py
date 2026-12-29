@@ -81,10 +81,13 @@ Safety rules:
 
 
 def create_mcp_server(*, bootstrap: bool = True) -> FastMCP:
+    settings = get_settings()
     mcp = FastMCP(name="testpilot", instructions=SERVER_INSTRUCTIONS, log_level="WARNING")
+    # FastMCP does not expose a version constructor argument in the installed MCP SDK;
+    # the low-level Server reads this attribute when answering initialize (serverInfo.version).
+    mcp._mcp_server.version = settings.app_version
 
     if bootstrap:
-        settings = get_settings()
         settings.ensure_dirs()
         init_db()
         try:

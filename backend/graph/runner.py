@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from backend.config import Settings, get_settings
 from backend.database.models import Task, TestCaseRecord, utcnow
@@ -15,6 +15,10 @@ from backend.services.events import log_event, update_task
 from backend.services.jobs import cancel_reason, is_cancel_requested
 
 logger = logging.getLogger(__name__)
+
+
+class ApprovalConflictError(ValueError):
+    """Raised when a concurrent approval request loses the atomic claim."""
 
 
 def thread_config(task_id: str) -> dict[str, Any]:
@@ -209,12 +213,15 @@ def approve_task(
 ) -> list[str]:
     """Persist review decision, update the paused graph state and return approved case keys."""
     settings = settings or get_settings()
+    now = utcnow()
     with session_scope() as session:
         task = session.get(Task, task_id)
         if task is None:
             raise ValueError(f"task {task_id} not found")
         if task.status != "waiting_review":
             raise ValueError(f"task {task_id} is not waiting for review (status={task.status})")
+        if getattr(task, "approval_status", "") == "approved":
+            raise ApprovalConflictError(f"task {task_id} has already been approved")
         records = session.scalars(
             select(TestCaseRecord).where(TestCaseRecord.task_id == task_id).order_by(TestCaseRecord.id)
         ).all()
@@ -230,15 +237,52 @@ def approve_task(
                 raise ValueError(f"unknown case keys: {', '.join(unknown)}")
             requested_set = set(requested)
             approved = [key for key in all_keys if key in requested_set]
+        # Atomic claim: only one concurrent request can move the task from
+        # waiting_review/unclaimed to approved.  This is enforced in the database
+        # so multi-process workers and MCP/REST/Web callers cannot overwrite each
+        # other's approval decision.
+        claim = session.execute(
+            update(Task)
+            .where(Task.id == task_id, Task.status == "waiting_review", Task.approval_status == "")
+            .values(approval_status="approved", approved_at=now, updated_at=now)
+            .execution_options(synchronize_session=False)
+        )
+        if claim.rowcount == 0:
+            session.expire_all()
+            current = session.get(Task, task_id)
+            raise ApprovalConflictError(
+                f"task {task_id} approval conflict: status={getattr(current, 'status', 'missing')}, "
+                f"approval_status={getattr(current, 'approval_status', '') or 'unknown'}"
+            )
         approved_set = set(approved)
         for record in records:
             record.status = "approved" if record.case_key in approved_set else "rejected"
 
-    graph = build_graph(settings)
     config = thread_config(task_id)
-    graph.update_state(
-        config,
-        {"approved_case_ids": approved, "supervisor_action": "human_review"},
-        as_node="supervisor_gate",
-    )
+    try:
+        graph = build_graph(settings)
+        graph.update_state(
+            config,
+            {"approved_case_ids": approved, "supervisor_action": "human_review"},
+            as_node="supervisor_gate",
+        )
+    except Exception:
+        # Never leave a DB approval claim without the matching checkpoint state.
+        try:
+            with session_scope() as session:
+                session.execute(
+                    update(Task)
+                    .where(Task.id == task_id, Task.status == "waiting_review", Task.approval_status == "approved")
+                    .values(approval_status="", approved_at=None, updated_at=utcnow())
+                    .execution_options(synchronize_session=False)
+                )
+                session.execute(
+                    update(TestCaseRecord)
+                    .where(TestCaseRecord.task_id == task_id)
+                    .values(status="proposed")
+                    .execution_options(synchronize_session=False)
+                )
+        except Exception:  # noqa: BLE001
+            logger.warning("failed to roll back approval claim for task %s", task_id, exc_info=True)
+        raise
     return approved

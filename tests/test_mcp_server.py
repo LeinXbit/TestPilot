@@ -10,7 +10,8 @@ import anyio
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from backend.config import PROJECT_ROOT
+from backend.config import PROJECT_ROOT, get_settings
+from backend.services.project_artifacts import load_approval
 from backend.services.tasks import get_task, latest_event
 
 SAMPLE_REQUIREMENT = (PROJECT_ROOT / "sample_docs" / "order_requirement.md").read_text(encoding="utf-8")
@@ -90,6 +91,7 @@ async def _run_mcp_flow(settings) -> None:
         async with ClientSession(read, write) as session:
             init = await session.initialize()
             assert init.serverInfo.name == "testpilot"
+            assert init.serverInfo.version == settings.app_version
             tools = await session.list_tools()
             tool_names = {tool.name for tool in tools.tools}
             assert EXPECTED_TOOLS <= tool_names, tool_names
@@ -182,6 +184,9 @@ async def _run_mcp_flow(settings) -> None:
             # Same SQLite workspace is visible to the Web/console adapters.
             detail = get_task(project_id)
             assert detail["status"] == "completed"
+            assert detail["approval_status"] == "approved"
+            approval = load_approval(get_settings(), project_id)
+            assert approval and len(approval["approved_case_ids"]) == 11
             created_event = latest_event(project_id, "task_created")
             assert created_event and created_event["payload"]["source"] == "mcp"
             assert latest_event(project_id, "approval_recorded") is not None

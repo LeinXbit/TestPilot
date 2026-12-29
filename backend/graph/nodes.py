@@ -49,6 +49,7 @@ from backend.services.project_artifacts import (
     load_cached_requirement_analysis,
     save_requirement_analysis,
 )
+from backend.services.defect_dedup import deduplicate_defects
 from backend.services.events import log_event, update_task
 from backend.services.tasks import list_requirements, replace_requirements
 from backend.targets import get_adapter
@@ -976,6 +977,15 @@ def defect_analysis_node(state: TestState) -> dict[str, Any]:
             defect = deterministic_defect(preliminary).model_copy(update={"case_key": case_key})
         defects.append(defect.model_dump())
 
+    raw_defect_count = len(defects)
+    defects = deduplicate_defects(defects)
+    if len(defects) != raw_defect_count:
+        log_event(
+            task_id,
+            "defect_analysis_agent",
+            "defects_deduplicated",
+            {"raw_count": raw_defect_count, "unique_count": len(defects)},
+        )
     with session_scope() as session:
         session.execute(delete(DefectRecord).where(DefectRecord.task_id == task_id))
         for item in defects:
@@ -990,6 +1000,9 @@ def defect_analysis_node(state: TestState) -> dict[str, Any]:
                     root_cause=item["root_cause"],
                     suggestion=item["suggestion"],
                     confidence=item["confidence"],
+                    fingerprint=item.get("fingerprint") or "",
+                    related_case_keys_json=item.get("related_case_keys") or [item["case_key"]],
+                    occurrence_count=int(item.get("occurrence_count") or 1),
                 )
             )
     return {"defects": defects, "error": None}

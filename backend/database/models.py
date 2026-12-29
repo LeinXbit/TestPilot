@@ -39,6 +39,8 @@ class Task(Base):
     model_override: Mapped[str | None] = mapped_column(String(160), nullable=True)
     auto_approve: Mapped[bool] = mapped_column(Boolean, default=False)
     status: Mapped[str] = mapped_column(String(30), default="created", index=True)
+    approval_status: Mapped[str] = mapped_column(String(20), default="")
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     current_node: Mapped[str | None] = mapped_column(String(60), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     report_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
@@ -161,6 +163,9 @@ class DefectRecord(Base):
     root_cause: Mapped[str] = mapped_column(Text, default="")
     suggestion: Mapped[str] = mapped_column(Text, default="")
     confidence: Mapped[float] = mapped_column(Float, default=0.0)
+    fingerprint: Mapped[str] = mapped_column(String(120), default="", index=True)
+    related_case_keys_json: Mapped[list] = mapped_column(JSON, default=list)
+    occurrence_count: Mapped[int] = mapped_column(Integer, default=1)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 

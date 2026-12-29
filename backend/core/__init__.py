@@ -1,5 +1,6 @@
 """TestPilot core service facade used by integration adapters (MCP, CLI, future clients)."""
 from backend.core.errors import (
+    ApprovalConflict,
     ApprovalRequired,
     ConfirmationRequired,
     CoreError,
@@ -34,6 +35,7 @@ __all__ = [
     "InvalidOperation",
     "CoreValidationError",
     "ApprovalRequired",
+    "ApprovalConflict",
     "ConfirmationRequired",
     "create_task",
     "create_project",

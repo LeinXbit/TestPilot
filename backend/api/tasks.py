@@ -17,7 +17,7 @@ from backend.core import (
     retry_task as core_retry_task,
     start_workflow_job,
 )
-from backend.graph.runner import approve_task
+from backend.graph.runner import ApprovalConflictError, approve_task
 from backend.observability import get_tracer, trace_id_for_task
 from backend.schemas.task import ApproveRequest, BusinessConfirmRequest, TaskCreate
 from backend.services.analytics import get_task_graph
@@ -267,6 +267,8 @@ def approve_task_endpoint(task_id: str, payload: ApproveRequest) -> dict:
             approved_case_ids=payload.approved_case_ids,
             approve_all=payload.approve_all,
         )
+    except ApprovalConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     log_event(task_id, "api", "approved", {"approved_case_ids": approved})

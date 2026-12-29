@@ -14,7 +14,7 @@ from backend.database.session import (
 )
 
 
-@pytest.mark.parametrize("expected_rev", ["0005_step_execution"])
+@pytest.mark.parametrize("expected_rev", ["0006_reliability_metadata"])
 def test_fresh_database_is_initialized_and_reports_revision(isolated_env, expected_rev):
     assert current_migration_revision() == expected_rev
     engine = sqlite3.connect(isolated_env.sqlite_path)
@@ -91,7 +91,7 @@ def test_legacy_pre_alembic_database_upgrades_without_data_loss(tmp_path):
     try:
         reset_engine(url)
         init_db()
-        assert current_migration_revision() == "0005_step_execution"
+        assert current_migration_revision() == "0006_reliability_metadata"
         check = sqlite3.connect(db_path)
         try:
             task = check.execute(
@@ -106,7 +106,7 @@ def test_legacy_pre_alembic_database_upgrades_without_data_loss(tmp_path):
                 "SELECT active_key, lease_owner, lease_expires_at FROM background_jobs WHERE id='legacy-job-1'"
             ).fetchone()
             assert job == ("legacy-task-1", None, None)
-            assert check.execute("SELECT COUNT(*) FROM alembic_version WHERE version_num='0005_step_execution'").fetchone()[0] == 1
+            assert check.execute("SELECT COUNT(*) FROM alembic_version WHERE version_num='0006_reliability_metadata'").fetchone()[0] == 1
             case_cols = {row[1] for row in check.execute("PRAGMA table_info(test_cases)")}
             exec_cols = {row[1] for row in check.execute("PRAGMA table_info(executions)")}
             biz_tables = {row[0] for row in check.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -114,12 +114,20 @@ def test_legacy_pre_alembic_database_upgrades_without_data_loss(tmp_path):
             assert "preconditions_json" in case_cols
             assert "business_scenario_ids_json" in case_cols
             assert "steps_json" in case_cols
+            defect_cols = {row[1] for row in check.execute("PRAGMA table_info(defects)")}
+            task_cols = {row[1] for row in check.execute("PRAGMA table_info(tasks)")}
+            assert {"fingerprint", "related_case_keys_json", "occurrence_count"} <= defect_cols
+            assert {"approval_status", "approved_at"} <= task_cols
             assert {"attempt", "request_state", "result_unknown", "idempotency_key", "steps_json"} <= exec_cols
+            task_cols = {row[1] for row in check.execute("PRAGMA table_info(tasks)")}
+            defect_cols = {row[1] for row in check.execute("PRAGMA table_info(defects)")}
+            assert {"approval_status", "approved_at"} <= task_cols
+            assert {"fingerprint", "related_case_keys_json", "occurrence_count"} <= defect_cols
         finally:
             check.close()
         # Idempotent second startup must not re-adopt, fail or lose the legacy row.
         init_db()
-        assert current_migration_revision() == "0005_step_execution"
+        assert current_migration_revision() == "0006_reliability_metadata"
         check = sqlite3.connect(db_path)
         try:
             assert check.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 1

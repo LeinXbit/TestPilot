@@ -38,3 +38,8 @@ class ConfirmationRequired(CoreError):
 class ApprovalRequired(CoreError):
     code = "approval_required"
     status_code = 409
+
+
+class ApprovalConflict(CoreError):
+    code = "approval_conflict"
+    status_code = 409

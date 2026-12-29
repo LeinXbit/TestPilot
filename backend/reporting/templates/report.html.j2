@@ -182,6 +182,7 @@
   <div class="panel">
     <h3><span class="badge severity-{{ d.severity }}">{{ d.severity | upper }}</span> {{ d.title }}</h3>
     <div class="kv"><b>用例</b>{{ d.case_key }} · {{ d.case_title }}</div>
+    {% if d.related_case_keys | length > 1 %}<div class="kv"><b>关联用例</b>{{ d.related_case_keys | join(", ") }}（同类缺陷合并 {{ d.occurrence_count }} 次）</div>{% endif %}
     <div class="kv"><b>分类</b><code>{{ d.category }}</code> ｜ <b>置信度</b>{{ "%.2f" | format(d.confidence) }}</div>
     <div class="kv"><b>预期</b>{{ d.evidence.expected }}</div>
     <div class="kv"><b>实际</b>{{ d.evidence.actual }}</div>

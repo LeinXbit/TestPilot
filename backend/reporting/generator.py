@@ -133,6 +133,9 @@ def _build_context(session, task: Task, settings: Settings) -> dict[str, Any]:
                 "root_cause": d.root_cause,
                 "suggestion": d.suggestion,
                 "confidence": d.confidence,
+                "related_case_keys": getattr(d, "related_case_keys_json", None) or [d.case_key],
+                "occurrence_count": int(getattr(d, "occurrence_count", 1) or 1),
+                "fingerprint": getattr(d, "fingerprint", "") or "",
             }
         )
 

@@ -146,5 +146,12 @@ def test_bug_mode_api_flow_reports_defects(isolated_env, mock_server, monkeypatc
         assert detail["status"] == "completed", detail
         assert detail["stats"]["failed"] == 4
         results = client.get(f"/api/tasks/{task_id}/results").json()
-        assert {d["case_key"] for d in results["defects"]} == {"TC-004", "TC-006", "TC-009", "TC-011"}
-        assert all(d["category"] == "target_bug" for d in results["defects"])
+        defects = results["defects"]
+        # Defects with identical failure semantics are merged while retaining every affected case.
+        assert {d["case_key"] for d in defects} == {"TC-004", "TC-006", "TC-009"}
+        assert all(d["category"] == "target_bug" for d in defects)
+        assert all(d["fingerprint"].startswith("dfp-") for d in defects)
+        merged = next(d for d in defects if d["occurrence_count"] == 2)
+        assert set(merged["related_case_keys"]) == {"TC-009", "TC-011"}
+        report_md = client.get(f"/api/tasks/{task_id}/report?format=md").text
+        assert "关联用例" in report_md and "TC-011" in report_md and "同类缺陷合并" in report_md

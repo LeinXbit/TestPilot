@@ -153,7 +153,8 @@
 ### [{{ d.severity | upper }}] {{ d.title }}
 
 - 用例：{{ d.case_key }} · {{ d.case_title }}
-- 分类：`{{ d.category }}`
+{% if d.related_case_keys | length > 1 %}- 关联用例：{{ d.related_case_keys | join(", ") }}（同类缺陷合并 {{ d.occurrence_count }} 次）
+{% endif %}- 分类：`{{ d.category }}`
 - 置信度：{{ "%.2f" | format(d.confidence) }}
 - 预期：{{ d.evidence.expected }}
 - 实际：{{ d.evidence.actual }}

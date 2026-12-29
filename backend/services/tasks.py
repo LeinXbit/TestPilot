@@ -97,6 +97,8 @@ def serialize_task(task: Task, settings: Settings | None = None) -> dict[str, An
         "model_name": getattr(task, "model_name", None) or settings.model_name,
         "model_override": getattr(task, "model_override", None),
         "auto_approve": task.auto_approve,
+        "approval_status": getattr(task, "approval_status", "") or "",
+        "approved_at": _iso(getattr(task, "approved_at", None)),
         "error": task.error,
         "report_path": task.report_path,
         "token_in": task.token_in or 0,
@@ -343,6 +345,9 @@ def list_results(task_id: str) -> dict[str, Any]:
                     "root_cause": d.root_cause,
                     "suggestion": d.suggestion,
                     "confidence": d.confidence,
+                    "fingerprint": getattr(d, "fingerprint", "") or "",
+                    "related_case_keys": getattr(d, "related_case_keys_json", None) or [d.case_key],
+                    "occurrence_count": int(getattr(d, "occurrence_count", 1) or 1),
                 }
                 for d in defects
             ],

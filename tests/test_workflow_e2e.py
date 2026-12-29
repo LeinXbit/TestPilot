@@ -77,7 +77,7 @@ def test_workflow_hitl_approve_subset_then_complete(isolated_env, mock_server, m
     assert "order_business_rules#chunk" in text
 
 
-def test_workflow_bug_mode_finds_two_product_defects_and_generates_report(isolated_env, mock_server, monkeypatch):
+def test_workflow_bug_mode_merges_duplicate_defects_and_generates_report(isolated_env, mock_server, monkeypatch):
     settings = isolated_env
     monkeypatch.setenv("MOCK_BUG_MODE", "1")
     ensure_kb_indexed(settings)
@@ -91,16 +91,20 @@ def test_workflow_bug_mode_finds_two_product_defects_and_generates_report(isolat
     assert stats["executed"] == 11
     assert stats["passed"] == 7
     assert stats["failed"] == 4
-    assert stats["defects"] == 4
+    # TC-009 and TC-011 share the same semantic fingerprint and are merged into one defect.
+    assert stats["defects"] == 3
     assert stats["cases_approved"] == 11
 
     results = list_results(task["id"])
     defect_by_case = {d["case_key"]: d for d in results["defects"]}
-    assert set(defect_by_case) == {"TC-004", "TC-006", "TC-009", "TC-011"}
+    assert set(defect_by_case) == {"TC-004", "TC-006", "TC-009"}
     assert all(d["category"] == "target_bug" for d in defect_by_case.values())
     assert defect_by_case["TC-004"]["severity"] == "critical"
     assert defect_by_case["TC-006"]["severity"] == "high"
     assert defect_by_case["TC-009"]["severity"] == "critical"
+    assert defect_by_case["TC-009"]["occurrence_count"] == 2
+    assert set(defect_by_case["TC-009"]["related_case_keys"]) == {"TC-009", "TC-011"}
+    assert defect_by_case["TC-009"]["fingerprint"].startswith("dfp-")
     assert defect_by_case["TC-006"]["evidence"]["rule_ref"]
     assert "ORDER_NOT_CANCELABLE" in defect_by_case["TC-006"]["evidence"]["expected"]
     assert defect_by_case["TC-004"]["evidence"]["actual"].startswith("HTTP 200")
@@ -109,6 +113,7 @@ def test_workflow_bug_mode_finds_two_product_defects_and_generates_report(isolat
     text = Path(detail["report_path"]).read_text(encoding="utf-8")
     assert "缺陷分析" in text
     assert "TC-004" in text and "TC-006" in text
+    assert "TC-011" in text and "关联用例" in text and "同类缺陷合并" in text
     assert "已发货订单仍可被取消" in text
     assert "越权" in text or "越权访问" in text or "越权" in text
     assert "target_bug" in text

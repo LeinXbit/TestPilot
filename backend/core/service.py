@@ -20,6 +20,7 @@ from backend.core.workers import run_worker as _run_worker
 from backend.core.business import business_brief, confirm_business_items, get_business_understanding
 from backend.core.contract import analyze_contract
 from backend.core.errors import (
+    ApprovalConflict,
     ApprovalRequired,
     ConfirmationRequired,
     CoreError,
@@ -40,7 +41,7 @@ from backend.core.views import (
 )
 from backend.database.models import utcnow
 from backend.database.session import init_db
-from backend.graph.runner import approve_task, run_task
+from backend.graph.runner import ApprovalConflictError, approve_task, run_task
 from backend.graph.workflow import build_graph
 from backend.rag.ingest import ensure_kb_indexed
 from backend.schemas.task import TaskCreate
@@ -370,6 +371,8 @@ def approve_cases(
                 approve_all=bool(approve_all),
                 settings=settings,
             )
+        except ApprovalConflictError as exc:
+            raise ApprovalConflict(str(exc)) from exc
         except ValueError as exc:
             raise CoreValidationError(str(exc)) from exc
         if not approved:
