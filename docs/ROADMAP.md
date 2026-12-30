@@ -195,7 +195,22 @@ BusinessScenario(id, title, rule_ids, preconditions, steps, expected_outcomes)
 - 真实 LLM bug：任务 `75d6d522-cfc1-47e8-965b-c7e1ba53efb7`，业务分析 `source=llm`；原始 58 条、有效 54 条、拒绝 1 条、去重 3 条（去重率 5.17%，阶段 4 为 36.5%），54 条全部执行，44 通过/10 失败；5/5 预埋缺陷全部检出（含 BUG-04 负数下单），总缺陷 5 条、误报 0；需求抽取召回 10/10=1.0、规则 15/15、场景 10/10、状态转换 3/4=0.75（达到阈值）、API 操作/映射 7/7；Golden v2 全部阈值检查通过，Langfuse Trace `71cd426b1da6f2ba49ef51af03700dab`。
 - 真实质量门修复过程：阶段 6 早期 bug 轮次暴露 LLM 生成的“不存在商品”用例实际使用有效商品夹具（`{{product:keyboard}}`）导致 1 条误报；现已由 Validator 404 夹具语义校验确定性拒绝，复跑后误报归零。
 - 缺口状态：GAP-4-02/03/04/05 在 [GAPS.md](./GAPS.md) 标记为 RESOLVED；GAP-4-01 仍为 OPEN/BLOCKED（本机 Docker registry mirror 401/403，CI YAML 已包含 docker job，待推送后核对 GitHub Actions 远端构建结果）。
-- 已知边界：真实 LLM 每轮需求拆分数量与状态转换表达存在波动；需求抽取召回基于夹具固定规格，陌生目标需结合真实需求文档复核；Docker 新鲜镜像构建仍待远端 CI 证据。
+- 已知边界：真实 LLM 每轮需求拆分数量与状态转换表达存在波动；需求抽取召回基于夹具固定规格，陌生目标需结合真实需求文档复核；Docker 新鲜镜像构建已由远端 CI（含 Docker job）确认通过。
+
+### 阶段 6 补充：审计缺陷修复与加固（2026-12-30）
+
+在阶段 6 质量补强之后，针对补充审计发现的缺陷完成一轮不改变核心架构的修复：
+
+1. 凭据与敏感响应脱敏：suite 临时化、历史 `runs/**/suite.json` 清理、harness/runner/assertions 全链路脱敏（`pytest.log`、`junit.xml`、observations、DB/报告证据）。
+2. 审批一致性：`approve_task` 统一写 sidecar，Core Service/Report/Job Control 使用 `effective_approval` 并支持数据库回退；REST 空审批列表返回 400。
+3. 取消/超时：job id 上下文传到执行节点，Executor 轮询取消标记并终止子进程树；被取消的写请求标记 `request_state=unknown`。
+4. MCP 生命周期：新增 `retry_project_task`、`cancel_project_task` 两个工具，MCP 工具总数为 13。
+5. Validator 鉴权：Header/Query/Cookie API Key 成功用例强制有效 fixture 占位符，401 场景禁止有效 Key。
+6. 多步骤 Cookie 会话保持；知识库自定义目标 scope 归一化匹配与缺陷分析按目标范围检索。
+7. 低优先级加固：`/health` 移除内部 base URL；回环管理员引导不信任代理头；Target 更新 endpoints 校验；EvaluationStore 拒绝外部路径。
+8. 新增 `tests/test_audit_fixes.py`（脱敏、取消终止、Cookie 链路、审批一致性、Query/Cookie API Key、知识库 scope、Target 校验、评估路径保护），并同步更新 GAPS/README 文档。
+
+验收记录：新增回归测试与后端全量测试通过；残留边界为 HTTP 客户端连接级 DNS 固定未实现（授权 scope 校验与禁止重定向仍生效，已在 README 与 GAPS 说明）。
 
 ## 4. Agentic RAG 的边界
 
