@@ -174,6 +174,29 @@ BusinessScenario(id, title, rule_ids, preconditions, steps, expected_outcomes)
 - 数据库迁移：新增 `0007_target_variables`，全新库与旧库升级测试通过（单 head 对齐）。
 - 已知边界：Postman 导入忽略 Collection 中的 Pre-request/Test 脚本与 JavaScript 断言，以显式 Base URL 为准；OpenAPI `servers` 前缀不自动拼接；multipart 仅解析元数据，执行器支持 JSON 与 form-urlencoded，二进制文件/文本 multipart 上传未实现；stage 4 缺口（真实 LLM 业务分析兜底、BUG-04 漏检、Docker 本机构建 BLOCKED、需求抽取召回指标、去重人工复核）仍保留在 [GAPS.md](./GAPS.md)，不在阶段 5 关闭。
 
+### 阶段 6：Agent 测试质量与阶段 4 验收缺口补强（已实现，2026-12-30）
+
+目标：在阶段 5 通用接入能力之上，补强真实 LLM 业务理解与测试设计质量，关闭阶段 4 验收留下的核心质量缺口（详见 [GAPS.md](./GAPS.md)）。
+
+实现范围：
+
+1. **GAP-4-02 业务分析 LLM 主路径**：`BusinessAnalysis` 相关 Schema 对空值、空文本、对象列表与步骤字段做归一化容错；OpenAI 客户端超时下限提高至 240 秒并正确关闭客户端；业务分析 Prompt 增加输出规模预算，减少超时与校验失败后落入确定性兜底。
+2. **GAP-4-03 生成质量与 BUG-04**：测试设计 Prompt 强制覆盖数字字段负数与零边界并断言文档化 `error_code`；跨需求累计已生成用例摘要避免重复；Validator 对唯一契约错误码的 4xx 场景自动补齐 `$.error_code` 断言，并新增 404/不存在资源夹具语义校验（拒绝使用有效夹具占位符的自相矛盾用例）；Review 增加 `critical_scenario_gaps` 确定性质量门，检查异常/认证/权限/非法状态转换/负数边界的有效 4xx 用例覆盖，缺口生成带需求/场景关联的定向补测反馈并触发有限修复。
+3. **GAP-4-04 固定需求抽取召回**：Golden Dataset v2 增加 10 条固定需求语义规格与 1:1 精确抽取召回指标（`requirement_extraction_recall`）并纳入阈值（≥0.8）；状态转换匹配支持 `from_state/to_state/error_code/api_operation/action` 等结构化语义字段，兼容 LLM 的状态命名与描述差异。
+4. **GAP-4-05 缺陷去重复核**：去重指纹加入期望错误码，避免不同期望错误码缺陷被合并；Markdown/HTML 报告合并缺陷增加“合并审阅”说明、指纹与关联用例提示。
+5. **文档与测试**：新增 `tests/test_stage6_quality.py` 覆盖 Schema 容错、Validator 自动补齐与夹具语义、关键场景质量门、需求抽取召回与转换匹配、去重指纹；更新 README、GAPS 与 ROADMAP。
+
+验收标准：真实 LLM normal 与 bug 两个场景业务分析均为 `source=llm`；bug 场景 5/5 预埋缺陷检出、误报 0、用例去重率较阶段 4 明显下降；需求抽取召回指标纳入 Golden v2 阈值且达到目标；Validator/Review/去重相关自动化测试与后端全量 pytest、前端检查通过；除 GAP-4-01 需远端 CI/Docker 证据外，阶段 4 缺口关闭。
+
+阶段 6 验证记录（2026-12-30）：
+
+- 自动化测试：后端全量 pytest **189 项通过**（exit 0，含新增 `tests/test_stage6_quality.py` 9 项）；前端 typecheck、17 项 Vitest、build 通过（无前端源码改动）。
+- 真实 LLM normal（DeepSeek-V4.1-Flash，隔离验收目录）：任务 `ee20a9fd-db70-4616-8096-e9001bb46a76`，业务分析 `source=llm`；36 条有效用例 36/36 通过、0 拒绝、0 去重、0 缺陷；需求抽取召回 10/10=1.0、业务规则 15/15、场景 10/10、API 操作/映射 7/7；状态转换按新语义匹配器对持久化结果重评分为 4/4=1.0。
+- 真实 LLM bug：任务 `75d6d522-cfc1-47e8-965b-c7e1ba53efb7`，业务分析 `source=llm`；原始 58 条、有效 54 条、拒绝 1 条、去重 3 条（去重率 5.17%，阶段 4 为 36.5%），54 条全部执行，44 通过/10 失败；5/5 预埋缺陷全部检出（含 BUG-04 负数下单），总缺陷 5 条、误报 0；需求抽取召回 10/10=1.0、规则 15/15、场景 10/10、状态转换 3/4=0.75（达到阈值）、API 操作/映射 7/7；Golden v2 全部阈值检查通过，Langfuse Trace `71cd426b1da6f2ba49ef51af03700dab`。
+- 真实质量门修复过程：阶段 6 早期 bug 轮次暴露 LLM 生成的“不存在商品”用例实际使用有效商品夹具（`{{product:keyboard}}`）导致 1 条误报；现已由 Validator 404 夹具语义校验确定性拒绝，复跑后误报归零。
+- 缺口状态：GAP-4-02/03/04/05 在 [GAPS.md](./GAPS.md) 标记为 RESOLVED；GAP-4-01 仍为 OPEN/BLOCKED（本机 Docker registry mirror 401/403，CI YAML 已包含 docker job，待推送后核对 GitHub Actions 远端构建结果）。
+- 已知边界：真实 LLM 每轮需求拆分数量与状态转换表达存在波动；需求抽取召回基于夹具固定规格，陌生目标需结合真实需求文档复核；Docker 新鲜镜像构建仍待远端 CI 证据。
+
 ## 4. Agentic RAG 的边界
 
 Agentic RAG 服务于业务理解和测试设计，不单独成为阶段目标。优先检索和引用项目知识（需求、业务规则、API 契约、历史用例），再评估证据充分性与缺口补查。只有系统确实能自主规划检索、评估结果并进行多轮补查时，才对外宣称完整的 Agentic RAG；离线桩路径不能作为多轮补查已验证的依据。
