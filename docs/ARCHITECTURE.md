@@ -27,7 +27,7 @@ Frontend (React/Vite console, frontend/dist) ──► FastAPI routes (backend/a
                                                                  └── Prompt templates (backend/agents/prompts)
                                 ├── Target Adapter contract (backend/targets)
                                 │       ├── optional fixtures: gin_vue_admin, mock_shop
-                                │       └── configurable: OpenAPI / manual HTTP adapter (TestTarget rows)
+                                │       └── configurable: OpenAPI / Postman / manual HTTP adapter (TestTarget rows)
                                 ├── Writable control plane (versioned + rollback)
                                 │       ├── Model Provider profiles / role routing (backend/llm/management.py)
                                 │       ├── Agent Runtime profiles / bindings / fallback (backend/services/runtime_config.py)
@@ -63,10 +63,10 @@ Frontend (React/Vite console, frontend/dist) ──► FastAPI routes (backend/a
 
 `TestTarget` rows in SQLite represent user-configured systems under test:
 
-- `adapter_type`: `openapi` (imports Swagger/OpenAPI JSON or YAML from file path or URL) or `http` (manually listed endpoints).
-- `base_url`, `spec_url`, `auth_type` (`none`/`bearer`/`basic`/`api_key`), `auth_config` (encrypted at rest, decrypted only inside adapters, masked as `***` in API responses), static `headers` (sensitive headers masked, encrypted at rest).
+- `adapter_type`: `openapi` (imports Swagger/OpenAPI 2.0/3.0/3.1 JSON or YAML from file path or URL), `postman` (imports Postman Collection v2.x JSON using the same path/SSRF/size safety rules), or `http` (manually listed endpoints).
+- `base_url`, `spec_url`, `auth_type` (`none`/`bearer`/`basic`/`api_key`), `auth_config` (encrypted at rest, decrypted only inside adapters, masked as `***` in API responses; `api_key` supports `location=header|query|cookie` and `name`), static `headers` and `variables` (target variables referenced as `{{var:<name>}}`, encrypted at rest, sensitive names masked, exposed to Test Design/Validator as placeholder keys and injected deterministically by the suite builder).
 - `environment` (`development`/`testing`/`staging`/`production`), `allow_write`, `authorized` (default `false`; must be explicitly granted before use).
-- `endpoints_json`: normalized endpoint catalogue; for OpenAPI it is regenerated from the spec on create/update.
+- `endpoints_json`: normalized endpoint catalogue; for OpenAPI/Postman it is regenerated from the spec on create/update. Endpoint entries include `parameters` (path/query/header/cookie), `query_params`, `request_content_type`, `request_form_schema`, `request_body`, required fields, success/error descriptions, and `safe_mutating`. RequestSpec supports `json`, `form`, `cookies`, `headers`, `params`, `path_params`; JSON and form-urlencoded bodies are executed deterministically, multipart metadata is parsed but multipart/binary upload is out of scope.
 
 At runtime a row is exposed under the adapter key `tgt:<target_id>` through `get_adapter(key)`. `Task.target_key` stores that key, so the workflow stays unaware that the target came from the database.
 
@@ -81,11 +81,11 @@ At runtime a row is exposed under the adapter key `tgt:<target_id>` through `get
 ### Adding a new adapter type
 
 1. Create `backend/targets/<name>.py` subclassing `TargetAdapter`.
-2. Normalize its inputs into the endpoint dict shape (`method`, `path`, `description`, `auth`, `request_body`, `success`, `errors`, `safe_mutating`).
+2. Normalize its inputs into the endpoint dict shape (`method`, `path`, `description`, `auth`, `request_body`, `request_content_type`, `request_form_schema`, `parameters`, `query_params`, `success`, `errors`, `safe_mutating`).
 3. Register it in `backend/targets/base.py` if it is a preset; or extend `ConfigurableHttpAdapter`/`services/targets.py` if it is user-configured.
 4. No changes are required in `backend/graph` or `backend/agents`.
 
-Future adapters explicitly reserved: Docker Compose environment lifecycle, Postman collections, MCP tools.
+Future adapters explicitly reserved: Docker Compose environment lifecycle, MCP tools.
 
 ## 3. Model Provider layer
 

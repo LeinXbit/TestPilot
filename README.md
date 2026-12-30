@@ -7,7 +7,7 @@ TestPilot 不是“套着 Dashboard 的 Agent Demo”。它把控制面、运行
 - **控制面可配置**：测试目标、模型 Provider、Agent Runtime、MCP 配置、知识库与系统设置均可通过 Web 控制台或 REST API 管理，支持版本历史与回滚。
 - **证据面只读**：运行状态、执行证据、Trace、审批记录、缺陷、报告与评估结果作为不可变审计资料保存。
 - **同一套业务能力**：Web 控制台、REST API 与 MCP Server 共享 Core Service、项目空间、审批记录与报告。
-- **显式测试目标**：不设隐含默认项目；OpenAPI/手工 HTTP Target 由用户显式接入并授权，内置 Mock Shop 只作为可选示例/回归夹具。
+- **显式测试目标**：不设隐含默认项目；OpenAPI/Postman/手工 HTTP Target 由用户显式接入并授权，内置 Mock Shop 只作为可选示例/回归夹具。
 - **确定性核心不可替换**：TestCase Validator、HTTP 执行器、断言、去重、人工审批门与报告模板始终在进程内运行；LLM 只参与推理与生成，不决定 PASS/FAIL。
 
 > 默认产品路径是通过任意 OpenAI-compatible API（如 SiliconFlow、DeepSeek）调用 LLM；本地 Ollama 是可选 Provider，离线桩仅用于自动化测试。
@@ -24,7 +24,7 @@ flowchart LR
     WF --> RT["Agent Runtime 层<br/>内置 LLM Runtime / 外部命令 Runtime"]
     RT --> ML["Model Provider 层<br/>OpenAI-compatible API / 可选 Ollama"]
     WF --> RAG["Agentic RAG 知识库"]
-    WF --> TA["TargetAdapter<br/>OpenAPI / HTTP"]
+    WF --> TA["TargetAdapter<br/>OpenAPI / Postman / HTTP"]
     WF --> EXE["确定性 Executor<br/>HTTPX + 断言"]
     WF --> OBS["可观测性<br/>local JSONL / Langfuse 降级"]
     API --> CP["可写控制面<br/>Provider / Runtime / MCP / 知识库 / 设置"]
@@ -58,12 +58,12 @@ Web 控制台适合人工操作与审阅；MCP 适合让外部 Coding Agent 调�
 
 | 领域 | 能力 |
 | --- | --- |
-| 测试目标 | OpenAPI/Swagger 导入、手工 HTTP 端点配置；显式授权与 scope 固定；Environment Inspector；未授权目标拒绝创建与执行；执行前重新校验授权；内置 Mock Shop 可选验收夹具覆盖 7 条业务规则与 5 个可切换预埋缺陷 |
-| API 契约 | OpenAPI 深层契约解析与透传：请求/响应嵌套对象、数组 item、字段类型与枚举、必填字段、query 参数、业务错误码、`Idempotency-Key` 幂等声明；Validator 按文档响应类型/枚举拒绝错误断言 |
+| 测试目标 | OpenAPI/Swagger（含 3.1）导入、Postman Collection v2.1 导入、手工 HTTP 端点配置；目标变量 `{{var:name}}` 加密存储与 `{{var:name}}` 占位符注入；Bearer/Basic/API Key（Header/Query/Cookie）；显式授权与 scope 固定；Environment Inspector；未授权目标拒绝创建与执行；执行前重新校验授权；内置 Mock Shop 可选验收夹具覆盖 7 条业务规则与 5 个可切换预埋缺陷 |
+| API 契约 | OpenAPI 深层契约解析与透传：请求/响应嵌套对象、数组 item、字段类型与枚举、必填字段、path/query/header/cookie 参数、JSON 与 `application/x-www-form-urlencoded` 请求体（multipart 仅解析元数据）、业务错误码、`Idempotency-Key` 幂等声明；JSON Pointer 转义与 `$ref` 循环保护；Validator 按文档响应类型/枚举拒绝错误断言 |
 | 需求与业务理解 | 需求文档上传/解析、Requirement Agent（区分功能需求与非功能需求 NFR）、Agentic RAG；Business Understanding Agent 抽取实体/关系/带来源与置信度的业务规则、正常与非法状态转换、动作到 API 映射及正常/异常业务场景；规则与场景支持人工确认并持久化 |
 | 测试生成与覆盖 | Test Design Agent 结合深层契约与业务场景生成单请求用例，以及带 `steps[]`、`depends_on` 与变量提取的多步骤业务链路用例；Review/Critic 质量门；需求、业务规则、状态转换、业务场景与 API 五维覆盖，区分「已生成 / 已审批 / 已执行 / 已验证」并回溯到具体用例与执行证据；`preconditions`、`business_scenario_ids`、`steps` 全链路持久化 |
 | 质量门 | 确定性 TestCase Validator（2xx 正例必须声明确定性断言、响应字段类型/枚举校验、多步骤依赖非法/未定义变量/越界作用域/循环依赖拦截、JSONPath 提取白名单）、重复场景合并、人工审批门、有限修复重试；被驳回用例不会进入 Executor |
-| 执行与缺陷 | 真实 HTTPX 执行、fixture 占位符、单请求与多步骤用例统一执行；多步骤按 DAG 顺序发送请求，支持 `{{steps.<step_id>.<variable>}}` 作用域传递、`$.field`/`[index]` JSONPath 提取；依赖失败或提取失败时下游步骤标记 `skipped` 且不发请求，每步保留 HTTP 状态、请求/响应摘要、提取变量名与耗时；写请求在目标支持时携带幂等键，未发送允许一次有限重试，已发送结果未知则记录 `request_state=unknown` 且单次执行内不再自动重放；确定性失败预分类；缺陷分析按语义指纹去重合并（保留 `related_case_keys` 与 `occurrence_count`）并生成 Markdown/HTML 报告（含多步骤链路证据表） |
+| 执行与缺陷 | 真实 HTTPX 执行、fixture 占位符、单请求与多步骤用例统一执行；请求体支持 JSON、form-urlencoded 与 cookies；多步骤按 DAG 顺序发送请求，支持 `{{steps.<step_id>.<variable>}}` 作用域传递、`$.field`/`[index]` JSONPath 提取；依赖失败或提取失败时下游步骤标记 `skipped` 且不发请求，每步保留 HTTP 状态、请求/响应摘要、提取变量名与耗时；写请求在目标支持时携带幂等键，未发送允许一次有限重试，已发送结果未知则记录 `request_state=unknown` 且单次执行内不再自动重放；确定性失败预分类；缺陷分析按语义指纹去重合并（保留 `related_case_keys` 与 `occurrence_count`）并生成 Markdown/HTML 报告（含多步骤链路证据表） |
 | Web 控制台 | React 18 + TypeScript + Vite；中文界面；浅色/深色/跟随系统主题；项目与目标、业务理解与场景覆盖、需求与用例（多步骤链路与变量提取展示）、运行详情（每步执行证据）、工作流、缺陷与报告、评估、控制面配置等页面 |
 | MCP 集成 | 本地 stdio Server，11 个业务级工具（含业务理解查询与人工确认）；`serverInfo.version` 对齐应用版本；异步任务 + 状态轮询；审批门不可绕过；与 Web/REST 共享任务、业务理解、覆盖统计、审批、执行证据和报告 |
 | 控制面 | 模型 Provider 与 Agent Runtime Profile 的新增/修改/删除/连接测试/版本回滚；MCP 配置诊断；知识库管理；系统设置；凭据加密落库与脱敏 |
@@ -80,6 +80,8 @@ Web 控制台适合人工操作与审阅；MCP 适合让外部 Coding Agent 调�
 - 写请求结果未知时会记录并在本次执行内禁止自动重放，但人工对账/解除标记的专用交互尚未实现；记录为结果未知的写操作需人工核实后再决定是否重跑，没有服务端幂等键目标的高风险写操作请先在隔离环境验证。
 - 审批并发冲突返回 HTTP 409，客户端需刷新任务状态后再决策；缺陷去重按 `category + method + 规范化 path + expected_status + response_status + error_code` 指纹合并，不同根因但同响应指纹的缺陷可能被合并，报告保留关联用例供人工复核。
 - 真实云端 LLM 与 Langfuse 云端上报需要用户自行配置凭据；离线桩仅验证系统逻辑，不代表模型生成质量。Golden Dataset v2 的离线端到端验证可重复达到全部阈值，真实 LLM 轮次间仍存在需求/用例数量与召回率波动，结果以每次评估落盘记录为准。
+- 目标变量与凭据不会明文回显；Postman/OpenAPI 导入以显式 Base URL 为准，不自动执行 Collection 中的脚本或预请求，也不解析 Postman 的 JavaScript 测试断言；`multipart/form-data` 仅解析契约元数据，执行器当前支持 JSON 与 `application/x-www-form-urlencoded`，二进制文件/文本 multipart 上传与 OpenAPI `servers` 前缀自动拼接暂不支持。
+- 阶段 4 独立验收识别的遗留缺口保留在 [docs/GAPS.md](./docs/GAPS.md)，阶段 5 不修改其状态，后续质量阶段按优先级补足。
 
 ## 快速开始
 
@@ -119,7 +121,7 @@ Docker 部署、数据库迁移与完整环境变量说明见 [docs/ARCHITECTURE
 ## 扩展与测试
 
 - **接入自己的 Agent Runtime**：在控制台“Agent Runtime”创建外部命令 Profile，实现 `testpilot.agent.v1` 协议并绑定到 `requirement`、`knowledge`、`business`、`test_design`、`review` 或 `defect` 角色；协议校验失败时按配置回退内置 Runtime 或明确失败。Validator、执行器、审批门与报告模板不可替换。
-- **接入自己的测试目标**：在“项目与测试目标”创建 OpenAPI 或 HTTP Target，配置 Base URL、鉴权与写范围后显式授权。
+- **接入自己的测试目标**：在“项目与测试目标”创建 OpenAPI、Postman Collection 或 HTTP Target，配置 Base URL、鉴权（API Key 可选 Header/Query/Cookie）与目标变量后显式授权。
 - **运行测试与评估**：
 
 ```powershell

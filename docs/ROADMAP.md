@@ -152,6 +152,28 @@ BusinessScenario(id, title, rule_ids, preconditions, steps, expected_outcomes)
 - CI/Docker/Linux：CI YAML 语法校验通过；本地 `docker compose config -q` 通过；Linux 容器内用挂载的当前代码验证 Alembic 升级到 `0006_reliability_metadata` 与符号链接逃逸/目录内符号链接拒绝均通过；本机 Docker 镜像新鲜构建因本机 registry mirror 返回 403/401 为 BLOCKED（需在 GitHub Actions 或可访问 Docker Hub 的机器复核 `docker build`）。
 - 已知边界：真实 LLM 生成用例数量与业务分析来源存在波动；Golden v2 的 `expected_requirements` 目前作为快照元数据，尚未按固定需求清单计算精确抽取召回；Docker 新鲜镜像构建本地未完成；缺陷去重基于响应指纹，需人工复核相似响应是否同根因。
 
+### 阶段 5：通用 API 契约与目标接入（已实现，2026-12-30）
+
+目标：让 TestPilot 不再只适配类 Mock Shop 的 JSON API，能够显式接入常见真实 HTTP 服务并生成/执行符合其契约的用例。阶段 4 缺口保留在 [GAPS.md](./GAPS.md)，本阶段不改变其状态。
+
+实现范围：
+
+1. Postman Collection v2.1 导入：支持本地路径/URL（沿用允许目录、符号链接拒绝、SSRF/重定向与大小限制），解析嵌套 folder、路径/查询/请求头/Cookie 参数、JSON 与 `x-www-form-urlencoded` 请求体、集合/请求级鉴权标记；统一转换为 endpoint 白名单目录。
+2. OpenAPI 3.1 契约增强：JSON Pointer 转义与 `$ref` 循环保护；统一解析 path/query/header/cookie 参数；识别 `application/json`、`application/x-www-form-urlencoded`、`multipart/form-data` 请求体类型并输出 `request_content_type`、`request_form_schema`；向后兼容现有 Swagger/OpenAPI 2.0/3.0。
+3. 目标变量：`variables` 持久化加密、API/Web 脱敏展示，以 `{{var:<name>}}` 暴露给 Test Design 与 Validator，执行前由确定性 suite builder 注入具体值；变量名受白名单格式约束。
+4. 多位置 API Key 与 Cookie：`api_key` 支持 `location=header|query|cookie` 与自定义参数名；RequestSpec/Executor 支持 `cookies` 与 `form` 请求体；校验器按接口契约检查必填 form 字段与请求形态。
+5. Web 控制台：目标接入表单支持 Postman Collection、目标变量 JSON、API Key 位置/名称配置；目标卡片展示变量数量与导入类型。
+6. 测试与文档：新增阶段 5 自动化测试（契约解析、安全路径、目标变量加密脱敏、form/cookie/query key 真实本地 HTTP 执行、前端构建与单元测试），更新 README 能力/边界和 ROADMAP 验证记录。
+
+验收标准：Postman/OpenAPI 3.1 契约字段解析正确；阶段 5 新增测试与后端全量 pytest 通过；无凭据/变量值泄漏；form 请求体与 cookies 真实发送并被本地测试服务接收；目标变量占位符经过 Validator 与 Executor 完整链路；前端 typecheck、Vitest、build 通过；提交并推送到 `origin/main`。
+
+阶段 5 验证记录（2026-12-30）：
+
+- 自动化测试：后端全量 pytest **180 项通过**（exit 0，含新增 `tests/test_stage5_general_api.py` 5 项：OpenAPI 3.1 `$ref` 转义/多位置参数/form 契约、Postman Collection 嵌套导入与目标创建/路径安全、目标变量加密脱敏与占位符目录、真实本地 HTTP 服务的 form-urlencoded + query API Key + Cookie 执行链路、JSON/form 双请求体拒绝）；前端 typecheck、17 项 Vitest、build 通过，`frontend/dist` 已重建。
+- 离线演示：`LLM_MODE=offline scripts/demo.py --hitl` 通过（正常模式 18/18；Bug 模式 5 个预埋缺陷去重检出；人工审批暂停后剔除 1 条，剩余 17 条执行通过）；未设置 `LLM_MODE=offline` 时若 `.env` 指向未启动的本地 Ollama，demo 会按配置失败，需显式使用离线桩或可用 Provider。
+- 数据库迁移：新增 `0007_target_variables`，全新库与旧库升级测试通过（单 head 对齐）。
+- 已知边界：Postman 导入忽略 Collection 中的 Pre-request/Test 脚本与 JavaScript 断言，以显式 Base URL 为准；OpenAPI `servers` 前缀不自动拼接；multipart 仅解析元数据，执行器支持 JSON 与 form-urlencoded，二进制文件/文本 multipart 上传未实现；stage 4 缺口（真实 LLM 业务分析兜底、BUG-04 漏检、Docker 本机构建 BLOCKED、需求抽取召回指标、去重人工复核）仍保留在 [GAPS.md](./GAPS.md)，不在阶段 5 关闭。
+
 ## 4. Agentic RAG 的边界
 
 Agentic RAG 服务于业务理解和测试设计，不单独成为阶段目标。优先检索和引用项目知识（需求、业务规则、API 契约、历史用例），再评估证据充分性与缺口补查。只有系统确实能自主规划检索、评估结果并进行多轮补查时，才对外宣称完整的 Agentic RAG；离线桩路径不能作为多轮补查已验证的依据。
