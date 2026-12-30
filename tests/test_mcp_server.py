@@ -26,6 +26,8 @@ EXPECTED_TOOLS = {
     "run_api_tests",
     "get_project_status",
     "get_test_report",
+    "retry_project_task",
+    "cancel_project_task",
 }
 
 

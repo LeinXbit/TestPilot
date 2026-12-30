@@ -12,7 +12,13 @@ from backend.database.session import session_scope
 from backend.graph.workflow import build_graph
 from backend.observability import tracing
 from backend.services.events import log_event, update_task
-from backend.services.jobs import cancel_reason, is_cancel_requested
+from backend.services.jobs import (
+    bind_current_job,
+    cancel_reason,
+    is_cancel_requested,
+    reset_current_job,
+)
+from backend.services.project_artifacts import save_approval
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +108,7 @@ def run_task(
         "requirement_chars": len(initial.get("requirement_text") or ""),
         "resume": bool(resume),
     }
+    job_token = bind_current_job(job_id)
     try:
         with tracer.task_context(
             task_id,
@@ -202,6 +209,7 @@ def run_task(
             logger.warning("failed to log workflow error", exc_info=True)
         return {"status": "failed", "task_id": task_id, "error": message}
     finally:
+        reset_current_job(job_token)
         tracer.flush_async()
 
 
@@ -210,6 +218,9 @@ def approve_task(
     approved_case_ids: list[str] | None = None,
     approve_all: bool = False,
     settings: Settings | None = None,
+    *,
+    source: str = "web",
+    note: str = "",
 ) -> list[str]:
     """Persist review decision, update the paused graph state and return approved case keys."""
     settings = settings or get_settings()
@@ -255,6 +266,7 @@ def approve_task(
                 f"approval_status={getattr(current, 'approval_status', '') or 'unknown'}"
             )
         approved_set = set(approved)
+        rejected = [record.case_key for record in records if record.case_key not in approved_set]
         for record in records:
             record.status = "approved" if record.case_key in approved_set else "rejected"
 
@@ -285,4 +297,17 @@ def approve_task(
         except Exception:  # noqa: BLE001
             logger.warning("failed to roll back approval claim for task %s", task_id, exc_info=True)
         raise
+    # Persist the unified approval audit record after DB + checkpoint both succeed.
+    # Core/views also falls back to DB approval state if this best-effort write fails.
+    try:
+        save_approval(
+            settings,
+            task_id,
+            approved_case_ids=approved,
+            rejected_case_ids=rejected,
+            source=source,
+            note=note,
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("failed to persist approval sidecar for task %s", task_id, exc_info=True)
     return approved

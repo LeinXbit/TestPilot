@@ -22,6 +22,7 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta
 from typing import Any, Iterator
 
@@ -389,6 +390,21 @@ def request_cancel(
             row.error = "任务已超时" if reason == "timeout" else "任务已取消"
         row.updated_at = now
         return _view(row)
+
+
+_CURRENT_JOB_ID: ContextVar[str | None] = ContextVar("testpilot_current_job_id", default=None)
+
+
+def bind_current_job(job_id: str | None):
+    return _CURRENT_JOB_ID.set(job_id)
+
+
+def reset_current_job(token) -> None:
+    _CURRENT_JOB_ID.reset(token)
+
+
+def get_current_job_id() -> str | None:
+    return _CURRENT_JOB_ID.get()
 
 
 def cancel_reason(job_id: str) -> str:

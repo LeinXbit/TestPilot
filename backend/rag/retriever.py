@@ -49,6 +49,13 @@ def keyword_score(query: str, content: str) -> float:
     return matched / len(terms)
 
 
+def _scope_slug(scope: str) -> str:
+    import unicodedata
+
+    normalized = unicodedata.normalize("NFKC", str(scope or "")).strip()
+    return re.sub(r"[^\w\u4e00-\u9fff-]+", "-", normalized).strip("-").lower()
+
+
 def _scope_matches(doc_name: str, scope: str | None) -> bool:
     if not scope or scope in {"all", "auto"}:
         return True
@@ -59,7 +66,19 @@ def _scope_matches(doc_name: str, scope: str | None) -> bool:
         return "gin_vue" in name or "gva" in name or "gin-vue" in name
     if scope == "mock_shop":
         return "order_" in name or "mock" in name or "shop" in name
-    return scope.lower() in name
+    if scope.lower() in name:
+        return True
+    slug = _scope_slug(scope)
+    if not slug:
+        return False
+    basename = name.replace("\\", "/").rsplit("/", 1)[-1]
+    # Custom target scopes are materialised as custom/<slug>-<title>.md or <slug>-<title>.md.
+    return (
+        f"custom/{slug}-" in name
+        or basename.startswith(f"{slug}-")
+        or basename.startswith(f"{slug}_")
+        or basename == f"{slug}.md"
+    )
 
 
 def _cosine(a: np.ndarray, b: np.ndarray) -> float:

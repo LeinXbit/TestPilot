@@ -259,13 +259,14 @@ def approve_task_endpoint(task_id: str, payload: ApproveRequest) -> dict:
     task = _ensure_task_exists(task_id)
     if task["status"] != "waiting_review":
         raise HTTPException(status_code=409, detail=f"task status is {task['status']}, not waiting for review")
-    if not payload.approve_all and payload.approved_case_ids is None:
-        raise HTTPException(status_code=400, detail="provide approved_case_ids or set approve_all=true")
+    if not payload.approve_all and not payload.approved_case_ids:
+        raise HTTPException(status_code=400, detail="provide a non-empty approved_case_ids list or set approve_all=true")
     try:
         approved = approve_task(
             task_id,
             approved_case_ids=payload.approved_case_ids,
             approve_all=payload.approve_all,
+            source="web",
         )
     except ApprovalConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

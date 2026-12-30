@@ -27,7 +27,7 @@ def evaluation_datasets_endpoint() -> dict:
 
 @router.get("/compare")
 def evaluation_compare_endpoint(
-    old: str = Query(..., description="Older evaluation id or JSON path"),
+    old: str = Query(..., description="Older saved evaluation id"),
     new: str | None = Query(default=None, description="Newer evaluation id (default: latest)"),
 ) -> dict:
     store = EvaluationStore(get_settings())

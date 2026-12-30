@@ -106,6 +106,9 @@ def _host_name(host_header: str) -> str:
 def is_loopback_request(request: Request) -> bool:
     client_host = (request.client.host if request.client else "").strip().lower()
     host = _host_name(request.headers.get("host", ""))
+    forwarded = [name for name in ("x-forwarded-for", "x-forwarded-host", "x-real-ip", "forwarded") if request.headers.get(name)]
+    if forwarded:
+        return False
     return client_host in LOOPBACK_HOSTS and host in LOOPBACK_HOSTS
 
 

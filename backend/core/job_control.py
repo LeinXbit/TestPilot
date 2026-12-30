@@ -14,7 +14,7 @@ from backend.config import Settings, get_settings
 from backend.core import state
 from backend.core.errors import InvalidOperation
 from backend.core.requirements import analysis_running
-from backend.core.views import require_project
+from backend.core.views import effective_approval, require_project
 from backend.database.models import utcnow
 from backend.database.session import init_db
 from backend.graph.workflow import build_graph
@@ -28,7 +28,6 @@ from backend.services.jobs import (
     reconcile_job_if_stale,
     request_cancel,
 )
-from backend.services.project_artifacts import load_approval
 from backend.services.task_state import RETRYABLE_TASK_STATUSES, can_cancel, transition_task
 
 WorkerFn = Callable[[str, str, Settings], None]
@@ -209,7 +208,7 @@ def retry_task(
         if approved and next_nodes and "human_review" not in next_nodes:
             return starter(project_id, resume=True, settings=settings, source="retry")
         if "human_review" in next_nodes and values.get("test_cases"):
-            approval = load_approval(settings, project_id)
+            approval = effective_approval(settings, project_id, task)
             if approval and approval.get("approved_case_ids"):
                 return starter(project_id, resume=True, settings=settings, source="retry")
             if not transition_task(

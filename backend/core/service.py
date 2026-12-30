@@ -35,6 +35,7 @@ from backend.core.views import (
     analysis_response,
     approval_view,
     compact_task,
+    effective_approval,
     next_actions,
     phase,
     require_project,
@@ -65,6 +66,7 @@ from backend.services.task_state import (
     transition_task,
 )
 from backend.services.project_artifacts import (
+    load_analysis_job,
     load_approval,
     requirement_analysis_info,
     save_approval,
@@ -143,7 +145,7 @@ def get_project_status(project_id: str, settings: Settings | None = None) -> dic
             task = _require_project(project_id, settings)
     analysis_job = _analysis_job_view(project_id, settings)
     analysis_info = requirement_analysis_info(settings, project_id)
-    approval = load_approval(settings, project_id)
+    approval = effective_approval(settings, project_id, task)
     phase = _phase(task, analysis_job, analysis_info, approval)
     requirements = task_service.list_requirements(project_id)
     report_path = task.get("report_path")
@@ -208,7 +210,7 @@ def generate_test_cases(project_id: str, settings: Settings | None = None) -> di
                 "project_id": project_id,
                 "operation": "generate_test_cases",
                 "message": "test cases are already generated for this project",
-                "next_actions": _next_actions(_phase(task, load_analysis_job(settings, project_id), requirement_analysis_info(settings, project_id), load_approval(settings, project_id)), task),
+                "next_actions": _next_actions(_phase(task, load_analysis_job(settings, project_id), requirement_analysis_info(settings, project_id), effective_approval(settings, project_id, task)), task),
             }
         try:
             ensure_kb_indexed(settings)
@@ -295,7 +297,7 @@ def get_generated_cases(project_id: str, settings: Settings | None = None) -> di
             "coverage": payload.get("coverage") or {},
             "validation": payload.get("validation") or {},
         }
-    approval = load_approval(settings, project_id)
+    approval = effective_approval(settings, project_id, task)
     analysis_job = _analysis_job_view(project_id, settings)
     analysis_info = requirement_analysis_info(settings, project_id)
     phase = _phase(task, analysis_job, analysis_info, approval)
@@ -340,7 +342,7 @@ def approve_cases(
             raise InvalidOperation(
                 f"project status is {task.get('status')}; only a project waiting_review can be approved"
             )
-        existing = load_approval(settings, project_id)
+        existing = effective_approval(settings, project_id, task)
         if existing and existing.get("approved_case_ids"):
             return {
                 "status": "already_approved",
@@ -370,6 +372,8 @@ def approve_cases(
                 approved_case_ids=selected,
                 approve_all=bool(approve_all),
                 settings=settings,
+                source=source,
+                note=note,
             )
         except ApprovalConflictError as exc:
             raise ApprovalConflict(str(exc)) from exc
@@ -379,14 +383,16 @@ def approve_cases(
             raise CoreValidationError("at least one case must be approved")
         approved_set = set(approved)
         rejected = [key for key in all_keys if key not in approved_set]
-        approval = save_approval(
-            settings,
-            project_id,
-            approved_case_ids=approved,
-            rejected_case_ids=rejected,
-            source=source,
-            note=note,
-        )
+        approval = effective_approval(settings, project_id)
+        if not approval or approval.get("approved_case_ids") != approved:
+            approval = save_approval(
+                settings,
+                project_id,
+                approved_case_ids=approved,
+                rejected_case_ids=rejected,
+                source=source,
+                note=note,
+            )
         try:
             log_event(
                 project_id,
@@ -454,7 +460,7 @@ def run_api_tests(project_id: str, settings: Settings | None = None) -> dict[str
             raise InvalidOperation(
                 f"project status is {status}; generate_test_cases and wait for waiting_review before execution"
             )
-        approval = load_approval(settings, project_id)
+        approval = effective_approval(settings, project_id, task)
         if not approval or not approval.get("approved_case_ids"):
             raise ApprovalRequired(
                 "no approved cases recorded for this project. Call get_generated_cases, obtain explicit user confirmation, then call approve_test_cases(confirmed=true)."

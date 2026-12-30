@@ -110,6 +110,29 @@ def serialize_target(row: TestTarget) -> dict[str, Any]:
     }
 
 
+_ALLOWED_HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
+
+
+def _normalize_endpoint_items(items: Any) -> list[dict[str, Any]]:
+    if not isinstance(items, list):
+        raise ValueError("endpoints 必须是接口对象数组")
+    normalized: list[dict[str, Any]] = []
+    for index, item in enumerate(items, start=1):
+        if not isinstance(item, dict):
+            raise ValueError(f"第 {index} 个接口必须是对象")
+        endpoint = dict(item)
+        method = str(endpoint.get("method") or "GET").strip().upper()
+        if method not in _ALLOWED_HTTP_METHODS:
+            raise ValueError(f"第 {index} 个接口的 HTTP 方法不合法：{method or '(empty)'}")
+        path = str(endpoint.get("path") or "").strip()
+        if not path.startswith("/"):
+            raise ValueError(f"接口路径必须以 / 开头：{path}")
+        endpoint["method"] = method
+        endpoint["path"] = path
+        normalized.append(endpoint)
+    return normalized
+
+
 def _validate_base_url(base_url: str, settings: Settings) -> str:
     try:
         return validate_target_url(base_url, settings)
@@ -122,20 +145,16 @@ def create_target(payload: TargetCreate, settings: Settings | None = None) -> di
     base_url = _validate_base_url(payload.base_url, settings)
     endpoints = [e.model_dump() for e in payload.endpoints] if payload.endpoints else []
     spec_url = (payload.spec_url or "").strip() or None
+    endpoints_validate = endpoints
     if payload.adapter_type in {"openapi", "postman"}:
         if not spec_url:
             label = "Postman Collection" if payload.adapter_type == "postman" else "OpenAPI"
             raise ValueError(f"{label} 目标必须提供 spec_url（本地 JSON 路径或 URL）")
         endpoints = _import_endpoints(payload.adapter_type, spec_url, settings, payload.timeout_s, base_url, payload.allow_write)
+        endpoints_validate = endpoints
     elif not endpoints:
         raise ValueError("HTTP 目标至少需要配置一个接口（method + path）")
-    for ep in endpoints:
-        method = str(ep.get("method") or "GET").upper()
-        path = str(ep.get("path") or "")
-        if not path.startswith("/"):
-            raise ValueError(f"接口路径必须以 / 开头：{path}")
-        ep["method"] = method
-        ep["path"] = path
+    endpoints = _normalize_endpoint_items(endpoints_validate)
     scope: dict[str, Any] | None = None
     if payload.authorized:
         try:
@@ -233,7 +252,7 @@ def update_target(target_id: str, payload: TargetUpdate, settings: Settings | No
         if "authorized" in data and data["authorized"] is not None:
             row.authorized = bool(data["authorized"])
         if data.get("endpoints") is not None:
-            row.endpoints_json = [e.model_dump() if hasattr(e, "model_dump") else dict(e) for e in data["endpoints"]]
+            row.endpoints_json = _normalize_endpoint_items(data["endpoints"])
         if row.authorized:
             if base_changed or auth_requested is True or not row.authorized_scope_json:
                 try:

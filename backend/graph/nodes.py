@@ -556,6 +556,9 @@ def post_validate_node(state: TestState) -> dict[str, Any]:
         error_codes=adapter.error_codes(settings),
         scenario_ids=scenario_ids if business_analysis else None,
         audit=audit,
+        auth_scheme=str(getattr(adapter, "auth_scheme", "") or ""),
+        auth_location=str(getattr(adapter, "auth_location", "") or ""),
+        auth_name=str(getattr(adapter, "auth_name", "") or ""),
     )
     if business_analysis:
         attach_scenarios_to_cases(valid, business_analysis)
@@ -878,7 +881,18 @@ def execute_tests_node(state: TestState) -> dict[str, Any]:
     if not selected:
         return {"error": "没有可执行的已批准用例"}
 
-    results = run_suite(task_id, selected, state["target_base_url"], settings, target_key=target_key)
+    from backend.services.jobs import get_current_job_id, is_cancel_requested
+
+    job_id = get_current_job_id()
+    cancel_check = (lambda: is_cancel_requested(job_id)) if job_id else None
+    results = run_suite(
+        task_id,
+        selected,
+        state["target_base_url"],
+        settings,
+        target_key=target_key,
+        cancel_check=cancel_check,
+    )
     approved_set = set(approved_keys)
 
     with session_scope() as session:
@@ -991,7 +1005,11 @@ def defect_analysis_node(state: TestState) -> dict[str, Any]:
         chunks = list(state_chunks)
         try:
             with session_scope() as session:
-                extra = Retriever(session, settings).search(f"{case.get('title', '')} {execution.get('assertion_message') or ''}", top_k=3)
+                extra = Retriever(session, settings).search(
+                    f"{case.get('title', '')} {execution.get('assertion_message') or ''}",
+                    top_k=3,
+                    scope=target_key,
+                )
             if extra:
                 chunks = [c.to_dict() for c in extra]
         except Exception:  # noqa: BLE001

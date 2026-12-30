@@ -52,9 +52,10 @@ def _record(record: dict) -> None:
 
 def _fail(record: dict, message: str) -> None:
     record["status"] = "failed" if record["status"] != "error" else "error"
-    record["assertion_message"] = message
+    safe_message = redact_secrets(str(message))
+    record["assertion_message"] = safe_message
     _record(record)
-    pytest.fail(message, pytrace=False)
+    pytest.fail(safe_message, pytrace=False)
 
 
 def _redact_headers(headers: dict) -> dict:
@@ -246,7 +247,7 @@ def _run_case(case: dict) -> None:
 
     expected_status = expected["status_code"]
     if response.status_code != expected_status:
-        _fail(record, f"Expected status {expected_status}, got {response.status_code}. Body: {response.text[:300]}")
+        _fail(record, f"Expected status {expected_status}, got {response.status_code}. Body: {_redact_response(response.text)[:300]}")
         return
 
     assertions = expected.get("json_assertions") or []
@@ -254,7 +255,7 @@ def _run_case(case: dict) -> None:
         try:
             payload = response.json()
         except ValueError:
-            _fail(record, f"Response is not valid JSON: {response.text[:300]}")
+            _fail(record, f"Response is not valid JSON: {_redact_response(response.text)[:300]}")
             return
         message = evaluate_assertions(payload, assertions)
         if message:
@@ -336,7 +337,7 @@ def _aggregate_steps(case_record: dict, ordered_records: list[dict]) -> None:
         primary = failed or errored
         case_record["status"] = "failed" if failed is not None else "error"
         prefix = "STEP"
-        message = primary.get("assertion_message") or ""
+        message = redact_secrets(str(primary.get("assertion_message") or ""))
         case_record["assertion_message"] = f"{prefix} {primary.get('step_id')}: {message}"
         case_record["http_status"] = primary.get("http_status")
         case_record["attempt"] = primary.get("attempt") or 1
@@ -391,6 +392,7 @@ def _run_step_case(case: dict) -> None:
     scope: dict[str, dict[str, Any]] = {}
     step_records: dict[str, dict] = {}
     ordered_records: list[dict] = []
+    session_cookies: dict[str, str] = {}
     reset_done = False
     for step in ordered:
         sid = str(step.get("step_id") or "")
@@ -449,6 +451,7 @@ def _run_step_case(case: dict) -> None:
             continue
 
         try:
+            merged_cookies = {**(resolved_request.get("cookies") or {}), **session_cookies}
             with _new_client() as client:
                 response, error = _send_request(
                     client,
@@ -460,15 +463,18 @@ def _run_step_case(case: dict) -> None:
                     step_record,
                     reset_url=RESET_URL if not reset_done else "",
                     form_body=resolved_request.get("form"),
-                    cookies=resolved_request.get("cookies"),
+                    cookies=merged_cookies or None,
                 )
+                # Keep Set-Cookie values across steps of the same case so login/session
+                # chains work, while each case still gets a fresh isolated client.
+                session_cookies.update({str(k): str(v) for k, v in client.cookies.items()})
             reset_done = True
         except httpx.HTTPError as exc:
             response, error = None, f"ENV_NETWORK: request setup failed before send: {exc}"
             step_record["request_state"] = "not_sent"
         if response is None:
             step_record["status"] = "error"
-            step_record["assertion_message"] = error or "ENV_NETWORK: request failed"
+            step_record["assertion_message"] = redact_secrets(error or "ENV_NETWORK: request failed")
             _aggregate_steps(case_record, ordered_records)
             _record(case_record)
             continue
@@ -477,7 +483,7 @@ def _run_step_case(case: dict) -> None:
         if response.status_code != expected_status:
             step_record["status"] = "failed"
             step_record["assertion_message"] = (
-                f"Expected status {expected_status}, got {response.status_code}. Body: {response.text[:300]}"
+                f"Expected status {expected_status}, got {response.status_code}. Body: {_redact_response(response.text)[:300]}"
             )
             _aggregate_steps(case_record, ordered_records)
             _record(case_record)
@@ -493,7 +499,7 @@ def _run_step_case(case: dict) -> None:
                 payload = response.json()
                 payload_parsed = True
             except ValueError:
-                payload_error = f"Response is not valid JSON: {response.text[:300]}"
+                payload_error = f"Response is not valid JSON: {_redact_response(response.text)[:300]}"
 
         if payload_error:
             step_record["status"] = "failed"
@@ -506,7 +512,7 @@ def _run_step_case(case: dict) -> None:
             message = evaluate_assertions(payload, assertions)
             if message:
                 step_record["status"] = "failed"
-                step_record["assertion_message"] = message
+                step_record["assertion_message"] = redact_secrets(message)
                 _aggregate_steps(case_record, ordered_records)
                 _record(case_record)
                 continue
@@ -547,7 +553,7 @@ def _run_step_case(case: dict) -> None:
     _aggregate_steps(case_record, ordered_records)
     _record(case_record)
     if case_record["status"] != "passed":
-        pytest.fail(case_record.get("assertion_message") or "multi-step case failed", pytrace=False)
+        pytest.fail(redact_secrets(case_record.get("assertion_message") or "multi-step case failed"), pytrace=False)
 
 
 @pytest.mark.parametrize("case", CASES, ids=[c["case_key"] for c in CASES])

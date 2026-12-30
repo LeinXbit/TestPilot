@@ -19,6 +19,7 @@ import re
 from typing import Any
 
 from backend.schemas.test_case import ALLOWED_ASSERTION_OPS
+from backend.security.redaction import is_sensitive_key, redact_secrets
 
 _KEY_RE = re.compile(r"[A-Za-z0-9_-]+")
 
@@ -100,6 +101,17 @@ def _short(value: Any, limit: int = 120) -> str:
     return text if len(text) <= limit else text[:limit] + "..."
 
 
+def _sensitive_path(path: str) -> bool:
+    tokens = re.findall(r"[A-Za-z0-9_-]+", str(path or ""))
+    return any(is_sensitive_key(token) for token in tokens)
+
+
+def _safe_short(value: Any, *, sensitive: bool, limit: int = 120) -> str:
+    if sensitive and value not in (None, ""):
+        return "'***'"
+    return redact_secrets(_short(value, limit=limit))
+
+
 def _type_matches(actual: Any, expected: Any) -> bool:
     expected_name = str(expected or "").strip().lower()
     if expected_name in {"object", "dict", "map"}:
@@ -128,10 +140,11 @@ def evaluate_assertion(payload: Any, assertion: dict[str, Any]) -> str | None:
         return f"unsupported assertion operator: {op!r}"
 
     found, actual = get_json_path(payload, path)
+    sensitive = _sensitive_path(path)
     if op == "exists":
         return None if found else f"assertion failed: {path} expected to exist"
     if op == "not_exists":
-        return None if not found else f"assertion failed: {path} expected to be absent, got {_short(actual)}"
+        return None if not found else f"assertion failed: {path} expected to be absent, got {_safe_short(actual, sensitive=sensitive)}"
     if not found:
         return f"assertion failed: path {path} not found in response"
 
@@ -159,11 +172,16 @@ def evaluate_assertion(payload: Any, assertion: dict[str, Any]) -> str | None:
         else:  # pragma: no cover - guarded above
             ok = False
     except (TypeError, ValueError, re.error) as exc:
-        return f"assertion error at {path} ({op}): {exc}"
+        if sensitive:
+            return f"assertion error at {path} ({op}): invalid value for a sensitive field"
+        return f"assertion error at {path} ({op}): {redact_secrets(str(exc))}"
 
     if ok:
         return None
-    return f"assertion failed at {path}: expected {op} {_short(expected)}, got {_short(actual)}"
+    return (
+        f"assertion failed at {path}: expected {op} {_safe_short(expected, sensitive=sensitive)}, "
+        f"got {_safe_short(actual, sensitive=sensitive)}"
+    )
 
 
 def evaluate_assertions(payload: Any, assertions: list[dict[str, Any]]) -> str | None:

@@ -64,7 +64,12 @@ def analyze_contract(
         "name": profile.get("name") or key,
         "description": str(profile.get("description") or "")[:500],
         "base_url": base_url or profile.get("default_base_url") or adapter.default_base_url,
-        "auth": {"scheme": profile.get("auth_scheme"), "header": profile.get("auth_header")},
+        "auth": {
+            "scheme": profile.get("auth_scheme"),
+            "header": profile.get("auth_header"),
+            "location": profile.get("auth_location"),
+            "name": profile.get("auth_name"),
+        },
         "operation_count": len(raw_endpoints),
         "operations": operations,
         "fixtures": [

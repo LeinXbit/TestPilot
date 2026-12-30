@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from backend.config import Settings
 from backend.core.errors import CoreValidationError, ProjectNotFound
 from backend.services import tasks as task_service
+from backend.services.project_artifacts import load_approval
 
 
 class ProjectCreateInput(BaseModel):
@@ -53,6 +54,38 @@ def compact_task(task: dict[str, Any]) -> dict[str, Any]:
         "finished_at",
     )
     return {key: task.get(key) for key in keys}
+
+
+def effective_approval(
+    settings: Settings,
+    task_id: str,
+    task: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Return the recorded approval regardless of whether it was created by Web/REST or MCP.
+
+    The sidecar file is the richer audit record, but database/checkpoint approval
+    state is authoritative for consistency across adapters (including legacy tasks
+    approved before the sidecar was written from Web/REST).
+    """
+    sidecar = load_approval(settings, task_id)
+    if sidecar and sidecar.get("approved_case_ids"):
+        return sidecar
+    task_data = task if task is not None else task_service.get_task(task_id)
+    if not task_data or str(task_data.get("approval_status") or "") != "approved":
+        return sidecar
+    cases = task_service.list_cases(task_id)
+    approved = [str(c["case_key"]) for c in cases if str(c.get("status") or "") == "approved"]
+    rejected = [str(c["case_key"]) for c in cases if str(c.get("status") or "") == "rejected"]
+    if not approved:
+        return sidecar
+    return {
+        "task_id": task_id,
+        "approved_case_ids": approved,
+        "rejected_case_ids": rejected,
+        "source": "database",
+        "note": "",
+        "approved_at": task_data.get("approved_at"),
+    }
 
 
 def approval_view(approval: dict[str, Any] | None) -> dict[str, Any]:

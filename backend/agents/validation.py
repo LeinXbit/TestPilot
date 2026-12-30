@@ -808,6 +808,20 @@ def _auth_uses_valid_credential(auth_value: str) -> bool:
     return not any(marker in lower for marker in ("invalid", "expired", "wrong", "missing", "notexist", "nonexistent"))
 
 
+def _api_key_is_valid(value: str) -> bool:
+    """Best-effort deterministic validation of an API key placeholder/value."""
+    text = str(value or "").strip()
+    if not text:
+        return False
+    lower = text.lower()
+    invalid_markers = ("invalid", "expired", "wrong", "missing", "notexist", "nonexistent")
+    matches = list(_ANY_PLACEHOLDER_RE.finditer(text))
+    if matches:
+        keys = [m.group(1).strip().lower() for m in matches]
+        return any(not any(marker in key for marker in invalid_markers) for key in keys)
+    return not any(marker in lower for marker in invalid_markers)
+
+
 def _step_token_actor(dumped: dict[str, Any], auth_value: str) -> str | None:
     """Resolve the acting user for a {{steps.<id>.token}} auth header from that step's login body.
 
@@ -994,6 +1008,10 @@ def _validate_contract_semantics(
     allowed_placeholders: set[str],
     auth_header: str,
     reasons: list[str],
+    *,
+    auth_scheme: str = "",
+    auth_location: str = "",
+    auth_name: str = "",
 ) -> None:
     request = dumped["request"]
     method = str(request.get("method") or "").upper()
@@ -1002,6 +1020,7 @@ def _validate_contract_semantics(
     headers = request.get("headers") or {}
     path_params = request.get("path_params") or {}
     params = request.get("params") or {}
+    cookies = request.get("cookies") or {}
     request_content_type = str(contract.get("request_content_type") or "").lower()
     form_contract = request_content_type in {"application/x-www-form-urlencoded", "multipart/form-data"} or isinstance(
         contract.get("request_form_schema"), dict
@@ -1143,20 +1162,54 @@ def _validate_contract_semantics(
             reasons.append("invalid/wrong password paired with a success expectation; negative login must expect 401")
 
     # Auth requirement vs expected success.
-    requires_auth = _auth_required(contract, auth_header)
-    if requires_auth and auth_header:
-        if expected_status < 400:
-            if not auth_value.strip():
-                reasons.append(f"endpoint requires auth header {auth_header} but the case expects success {expected_status}")
-            elif "{{token:invalid}}" in auth_value:
-                reasons.append("invalid token placeholder paired with a success expectation")
-        elif expected_status in {401, 403} and auth_value and "{{token:invalid}}" not in auth_value and not _is_placeholder(auth_value):
-            reasons.append("negative auth case should omit the token or use {{token:invalid}}")
+    is_api_key = str(auth_scheme or "").strip().lower() == "api_key" and bool(auth_name or auth_header)
+    if is_api_key:
+        location = str(auth_location or ("header" if auth_header else "query")).strip().lower()
+        if location not in {"header", "query", "cookie"}:
+            location = "header"
+        key_name = str(auth_name or auth_header or "X-API-Key").strip()
+        if location == "query":
+            key_value = str((params or {}).get(key_name) or "") if isinstance(params, dict) else ""
+        elif location == "cookie":
+            key_value = str((cookies or {}).get(key_name) or "") if isinstance(cookies, dict) else ""
+        else:
+            header_lower = {str(k).lower(): str(v) for k, v in headers.items()}
+            key_value = header_lower.get(key_name.lower(), "")
+        requires_api_key = _auth_required(contract, key_name)
+        if requires_api_key and expected_status < 400:
+            if not key_value.strip():
+                reasons.append(
+                    f"endpoint requires API key in {location} `{key_name}` but the case expects success {expected_status}"
+                )
+            elif not _api_key_is_valid(key_value):
+                reasons.append(f"invalid API key paired with a success expectation in {location} `{key_name}`")
+            elif not _is_placeholder(key_value):
+                reasons.append(
+                    f"API key in {location} `{key_name}` must use a fixture placeholder such as {{{{api_key:valid}}}}"
+                )
+        elif requires_api_key and expected_status in {401, 403} and key_value.strip() and _api_key_is_valid(key_value):
+            reasons.append(
+                f"negative auth case should omit the API key in {location} `{key_name}` or use {{{{api_key:invalid}}}}"
+            )
+        if expected_status == 401 and key_value.strip() and _api_key_is_valid(key_value):
+            reasons.append(
+                "401 UNAUTHORIZED case must omit the API key or use {{api_key:invalid}}; a valid key would be authenticated"
+            )
+    else:
+        requires_auth = _auth_required(contract, auth_header)
+        if requires_auth and auth_header:
+            if expected_status < 400:
+                if not auth_value.strip():
+                    reasons.append(f"endpoint requires auth header {auth_header} but the case expects success {expected_status}")
+                elif "{{token:invalid}}" in auth_value:
+                    reasons.append("invalid token placeholder paired with a success expectation")
+            elif expected_status in {401, 403} and auth_value and "{{token:invalid}}" not in auth_value and not _is_placeholder(auth_value):
+                reasons.append("negative auth case should omit the token or use {{token:invalid}}")
 
-    # A 401 expectation cannot carry a valid credential: valid fixture/step tokens prove authentication.
-    if expected_status == 401 and auth_value.strip():
-        if _auth_uses_valid_credential(auth_value):
-            reasons.append("401 UNAUTHORIZED case must omit the auth header or use {{token:invalid}}; a valid token would be authenticated")
+        # A 401 expectation cannot carry a valid credential: valid fixture/step tokens prove authentication.
+        if expected_status == 401 and auth_value.strip():
+            if _auth_uses_valid_credential(auth_value):
+                reasons.append("401 UNAUTHORIZED case must omit the auth header or use {{token:invalid}}; a valid token would be authenticated")
 
     # Status code must be documented by the endpoint contract (when statuses are known).
     allowed_statuses = _allowed_statuses(contract)
@@ -1253,6 +1306,10 @@ def _validate_steps_case(
     error_codes: list[str] | None,
     reasons: list[str],
     actions: list[str],
+    *,
+    auth_scheme: str = "",
+    auth_location: str = "",
+    auth_name: str = "",
 ) -> None:
     """Validate a multi-step case: DAG dependencies, variable scope and per-step HTTP contracts."""
     steps = dumped.get("steps") or []
@@ -1376,7 +1433,16 @@ def _validate_steps_case(
                 expected["json_assertions"] = []
             _validate_error_assertions(request_view, contract, allowed_placeholders, error_codes, step_reasons, step_actions)
             _validate_success_assertions(request_view, contract, step_reasons, text_response=is_text_operation)
-            _validate_contract_semantics(request_view, contract, allowed_placeholders, auth_header, step_reasons)
+            _validate_contract_semantics(
+                request_view,
+                contract,
+                allowed_placeholders,
+                auth_header,
+                step_reasons,
+                auth_scheme=auth_scheme,
+                auth_location=auth_location,
+                auth_name=auth_name,
+            )
             for assertion in expected.get("json_assertions", []) or []:
                 if not _is_valid_json_path(str(assertion.get("path", ""))):
                     step_reasons.append(f"invalid assertion path: {assertion.get('path')!r}")
@@ -1398,6 +1464,9 @@ def validate_cases(
     error_codes: list[str] | None = None,
     scenario_ids: set[str] | None = None,
     audit: dict[str, Any] | None = None,
+    auth_scheme: str = "",
+    auth_location: str = "",
+    auth_name: str = "",
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Return (valid case dicts, rejected entries with reasons).
 
@@ -1437,6 +1506,9 @@ def validate_cases(
                 error_codes,
                 reasons,
                 actions,
+                auth_scheme=auth_scheme,
+                auth_location=auth_location,
+                auth_name=auth_name,
             )
         else:
             actions.extend(_normalize_headers(dumped, auth_header, allowed_placeholders))
@@ -1474,7 +1546,16 @@ def validate_cases(
             if contract is not None:
                 _validate_error_assertions(dumped, contract, allowed_placeholders, error_codes, reasons, actions)
                 _validate_success_assertions(dumped, contract, reasons, text_response=is_text_operation)
-                _validate_contract_semantics(dumped, contract, allowed_placeholders, auth_header, reasons)
+                _validate_contract_semantics(
+                    dumped,
+                    contract,
+                    allowed_placeholders,
+                    auth_header,
+                    reasons,
+                    auth_scheme=auth_scheme,
+                    auth_location=auth_location,
+                    auth_name=auth_name,
+                )
                 _validate_not_found_fixture_semantics(dumped, allowed_placeholders, reasons)
 
         # Only executable fields are scanned for fixture placeholders; rationale/preconditions

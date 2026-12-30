@@ -7,9 +7,9 @@ from typing import Any
 from backend.config import Settings, get_settings
 from backend.core.business import business_brief
 from backend.core.requirements import analysis_job_view
-from backend.core.views import approval_view, next_actions, phase, require_project
+from backend.core.views import approval_view, effective_approval, next_actions, phase, require_project
 from backend.services import tasks as task_service
-from backend.services.project_artifacts import load_approval, requirement_analysis_info
+from backend.services.project_artifacts import requirement_analysis_info
 
 
 def get_test_report(project_id: str, *, include_html: bool = False, settings: Settings | None = None) -> dict[str, Any]:
@@ -17,7 +17,7 @@ def get_test_report(project_id: str, *, include_html: bool = False, settings: Se
     task = require_project(project_id, settings)
     analysis_job = analysis_job_view(project_id, settings)
     analysis_info = requirement_analysis_info(settings, project_id)
-    approval = load_approval(settings, project_id)
+    approval = effective_approval(settings, project_id, task)
     phase_name = phase(task, analysis_job, analysis_info, approval)
     results = task_service.list_results(project_id)
     report_path = task.get("report_path")

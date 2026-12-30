@@ -34,17 +34,22 @@ class EvaluationStore:
         return path
 
     def load(self, identifier: str) -> dict[str, Any]:
-        candidate = Path(identifier)
-        if candidate.exists() and candidate.is_file():
-            path = candidate
-        else:
-            path = self.path_for(identifier)
-            if not path.exists():
-                # Allow suffix matching for short ids if unambiguous.
-                matches = sorted(p for p in self.root.glob("*.json") if p.stem.startswith(identifier))
-                if not matches:
-                    raise FileNotFoundError(f"evaluation '{identifier}' not found")
-                path = matches[-1]
+        raw_identifier = str(identifier or "").strip()
+        if (
+            not raw_identifier
+            or "/" in raw_identifier
+            or "\\" in raw_identifier
+            or ".." in raw_identifier
+            or Path(raw_identifier).is_absolute()
+        ):
+            raise ValueError("evaluation identifier must be an evaluation id, not a filesystem path")
+        path = self.path_for(raw_identifier)
+        if not path.exists():
+            # Allow suffix matching for short ids if unambiguous.
+            matches = sorted(p for p in self.root.glob("*.json") if p.stem.startswith(raw_identifier))
+            if not matches:
+                raise FileNotFoundError(f"evaluation '{raw_identifier}' not found")
+            path = matches[-1]
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             raise ValueError(f"evaluation file {path} is not a JSON object")

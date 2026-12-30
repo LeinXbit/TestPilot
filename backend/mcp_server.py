@@ -35,6 +35,7 @@ from backend.core import (
     analyze_contract,
     analyze_requirements,
     approve_cases,
+    cancel_task,
     confirm_business_items,
     create_project,
     generate_test_cases,
@@ -42,6 +43,7 @@ from backend.core import (
     get_generated_cases,
     get_project_status,
     get_test_report,
+    retry_task,
     run_api_tests,
 )
 from backend.database.session import init_db
@@ -69,6 +71,9 @@ Recommended flow:
 7. Ask the user to approve; only then call approve_test_cases(project_id, confirmed=true, ...)
 8. run_api_tests(project_id) (long-running -> poll get_project_status)
 9. get_test_report(project_id) -> summarize defects, evidence and report for the user
+10. If a job fails, is interrupted or cancelled: inspect get_project_status next_actions, then use
+    retry_project_task(project_id) to resume/restart safely or cancel_project_task(project_id)
+    to stop an active job. Interrupted write requests are never replayed automatically.
 
 Safety rules:
 - Never claim user approval yourself. approve_test_cases requires confirmed=true only after
@@ -324,6 +329,37 @@ def create_mcp_server(*, bootstrap: bool = True) -> FastMCP:
             return run_api_tests(project_id)
         except (ApprovalRequired, InvalidOperation, CoreError) as exc:
             raise ToolError(f"{exc.code}: {exc}") from exc
+
+    @mcp.tool(
+        name="retry_project_task",
+        description=(
+            "Resume or restart a failed/interrupted/cancelled project safely from its persisted checkpoint. "
+            "If execution already started it resumes from the checkpoint; if design never completed it restarts design. "
+            "Never replays an interrupted write request automatically; inspect request_state=unknown first."
+        ),
+    )
+    def retry_project_task_tool(
+        project_id: Annotated[str, Field(description="Project id in a failed, interrupted or cancelled state.")],
+    ) -> dict[str, Any]:
+        try:
+            return retry_task(project_id)
+        except (CoreError, ValueError) as exc:
+            raise ToolError(f"{getattr(exc, 'code', 'invalid_operation')}: {exc}") from exc
+
+    @mcp.tool(
+        name="cancel_project_task",
+        description=(
+            "Request cancellation of an active TestPilot background job (design or execution). "
+            "The worker is stopped as soon as the executor detects the cancellation flag; tasks already completed are unchanged."
+        ),
+    )
+    def cancel_project_task_tool(
+        project_id: Annotated[str, Field(description="Project id whose active job should be cancelled.")],
+    ) -> dict[str, Any]:
+        try:
+            return cancel_task(project_id, reason="user")
+        except (CoreError, ValueError) as exc:
+            raise ToolError(f"{getattr(exc, 'code', 'invalid_operation')}: {exc}") from exc
 
     @mcp.tool(
         name="get_project_status",

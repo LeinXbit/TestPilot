@@ -4,11 +4,14 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlparse
 
 from backend.config import PROJECT_ROOT, Settings, get_settings
@@ -16,19 +19,102 @@ from backend.executor.fixtures import FixtureError, build_placeholder_map
 from backend.executor.request_builder import RequestBuildError
 from backend.executor.suite_builder import build_suite
 from backend.schemas.result import ExecutionResult
+from backend.security.redaction import is_sensitive_key, redact_payload, redact_secrets
 
 HARNESS_SOURCE = Path(__file__).resolve().parent / "pytest_harness.py"
 
 
 def _error_results(cases: list[dict[str, Any]], message: str) -> list[ExecutionResult]:
+    safe_message = redact_secrets(str(message))
     return [
         ExecutionResult(
             case_key=case["case_key"],
             status="error",
-            assertion_message=message,
+            assertion_message=safe_message,
         )
         for case in cases
     ]
+
+
+def _sanitize_text(text: str) -> str:
+    return redact_secrets(str(text or ""))
+
+
+def _sanitize_file(path: Path) -> None:
+    """Best-effort redaction for subprocess artifacts such as pytest.log / junit.xml."""
+    try:
+        if not path.exists():
+            return
+        raw = path.read_text(encoding="utf-8", errors="replace")
+        safe = redact_secrets(raw)
+        if safe != raw:
+            path.write_text(safe, encoding="utf-8")
+    except OSError:
+        return
+
+
+def _sanitize_observation(record: dict[str, Any]) -> dict[str, Any]:
+    """Defense-in-depth redaction before observations reach DB/report/API layers."""
+    cleaned: dict[str, Any] = {}
+    for key, value in dict(record or {}).items():
+        if key == "request_excerpt" or key == "response_excerpt":
+            cleaned[key] = redact_secrets(str(value or ""))
+        elif key == "assertion_message":
+            cleaned[key] = redact_secrets(str(value)) if value is not None else None
+        elif key == "steps" and isinstance(value, list):
+            cleaned[key] = [_sanitize_observation(item) for item in value if isinstance(item, dict)]
+        else:
+            cleaned[key] = redact_payload(value)
+    return cleaned
+
+
+def _harness_env(extra: dict[str, str]) -> dict[str, str]:
+    """Keep subprocess env minimal; never forward provider/admin/database credentials."""
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not is_sensitive_key(key) and key.upper() not in {"DATABASE_URL", "ADMIN_TOKEN_FILE"}
+    }
+    env.update(extra)
+    return env
+
+
+def _terminate_process(proc: subprocess.Popen[Any], *, grace_s: float = 2.0) -> None:
+    """Terminate the pytest subprocess (and its group when supported)."""
+    if proc.poll() is not None:
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+            )
+            if proc.poll() is None:
+                proc.kill()
+        else:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+            except (ProcessLookupError, PermissionError, OSError):
+                proc.kill()
+            try:
+                proc.wait(timeout=grace_s)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                except (ProcessLookupError, PermissionError, OSError):
+                    proc.kill()
+    except Exception:  # noqa: BLE001 - best-effort process cleanup
+        try:
+            proc.kill()
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        proc.wait(timeout=5)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _request_summary(case: dict[str, Any]) -> str:
@@ -80,10 +166,10 @@ def _parse_junit(path: Path) -> dict[str, dict[str, Any]]:
         error = testcase.find("error")
         if failure is not None:
             status = "failed"
-            message = failure.attrib.get("message") or (failure.text or "").strip()[:500]
+            message = redact_secrets(failure.attrib.get("message") or (failure.text or "").strip()[:500])
         elif error is not None:
             status = "error"
-            message = error.attrib.get("message") or (error.text or "").strip()[:500]
+            message = redact_secrets(error.attrib.get("message") or (error.text or "").strip()[:500])
         results[case_key] = {"status": status, "message": message}
     return results
 
@@ -101,7 +187,7 @@ def _parse_observations(path: Path) -> dict[str, dict[str, Any]]:
         except json.JSONDecodeError:
             continue
         if "case_key" in record:
-            observations[record["case_key"]] = record
+            observations[record["case_key"]] = _sanitize_observation(record)
     return observations
 
 
@@ -128,6 +214,7 @@ def run_suite(
     target_base_url: str,
     settings: Settings | None = None,
     target_key: str = "mock_shop",
+    cancel_check: Callable[[], bool] | None = None,
 ) -> list[ExecutionResult]:
     settings = settings or get_settings()
     if not cases:
@@ -207,53 +294,90 @@ def run_suite(
         return blocked_results
     cases = runnable_cases
 
-    suite_path = run_dir / "suite.json"
     results_path = run_dir / "observations.jsonl"
     junit_path = run_dir / "junit.xml"
     harness_path = run_dir / "test_generated_suite.py"
-    suite_path.write_text(json.dumps(suite, ensure_ascii=False, indent=2), encoding="utf-8")
     shutil.copyfile(HARNESS_SOURCE, harness_path)
 
-    env = os.environ.copy()
-    env.update(
-        {
-            "TESTPILOT_SUITE": str(suite_path),
-            "TESTPILOT_BASE_URL": target_base_url.rstrip("/"),
-            "TESTPILOT_RESULTS": str(results_path),
-            "TESTPILOT_REQUEST_TIMEOUT": str(settings.request_timeout_s),
-            "TESTPILOT_PROJECT_ROOT": str(PROJECT_ROOT),
-            "TESTPILOT_RESET_URL": adapter.reset_before_case_url(settings) or "",
-            "PYTHONDONTWRITEBYTECODE": "1",
-        }
-    )
-    command = [
-        sys.executable,
-        "-m",
-        "pytest",
-        str(harness_path),
-        "-q",
-        "--tb=short",
-        "-p",
-        "no:cacheprovider",
-        f"--junitxml={junit_path}",
-    ]
+    # Resolved suites contain live credentials. Keep them in a private temp dir
+    # (never under runs/{task_id}) and remove them immediately after the run.
+    suite_dir = Path(tempfile.mkdtemp(prefix="testpilot-suite-"))
+    suite_path = suite_dir / "suite.json"
     timed_out = False
+    cancelled = False
     try:
-        completed = subprocess.run(
-            command,
-            cwd=str(run_dir),
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=settings.suite_timeout_s,
+        suite_path.write_text(json.dumps(suite, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            os.chmod(suite_path, 0o600)
+            os.chmod(suite_dir, 0o700)
+        except OSError:
+            pass
+        env = _harness_env(
+            {
+                "TESTPILOT_SUITE": str(suite_path),
+                "TESTPILOT_BASE_URL": target_base_url.rstrip("/"),
+                "TESTPILOT_RESULTS": str(results_path),
+                "TESTPILOT_REQUEST_TIMEOUT": str(settings.request_timeout_s),
+                "TESTPILOT_PROJECT_ROOT": str(PROJECT_ROOT),
+                "TESTPILOT_RESET_URL": adapter.reset_before_case_url(settings) or "",
+                "PYTHONDONTWRITEBYTECODE": "1",
+            }
         )
-        (run_dir / "pytest.log").write_text((completed.stdout or "") + "\n" + (completed.stderr or ""), encoding="utf-8")
-    except subprocess.TimeoutExpired as exc:
-        timed_out = True
-        log = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
-        (run_dir / "pytest.log").write_text(log + f"\n[runner] suite timed out after {settings.suite_timeout_s}s", encoding="utf-8")
+        command = [
+            sys.executable,
+            "-m",
+            "pytest",
+            str(harness_path),
+            "-q",
+            "--tb=short",
+            "-p",
+            "no:cacheprovider",
+            f"--junitxml={junit_path}",
+        ]
+        log_path = run_dir / "pytest.log"
+        if cancel_check and cancel_check():
+            cancelled = True
+            log_path.write_text("[runner] suite cancelled before execution\n", encoding="utf-8")
+        else:
+            with log_path.open("w", encoding="utf-8") as log_handle:
+                popen_kwargs: dict[str, Any] = {
+                    "cwd": str(run_dir),
+                    "env": env,
+                    "stdout": log_handle,
+                    "stderr": subprocess.STDOUT,
+                }
+                if os.name == "nt":
+                    popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                else:
+                    popen_kwargs["start_new_session"] = True
+                proc = subprocess.Popen(command, **popen_kwargs)
+                deadline = time.monotonic() + float(settings.suite_timeout_s)
+                while proc.poll() is None:
+                    # Cancellation/timeout is polled here so an in-flight suite is
+                    # actually stopped instead of continuing until all cases finish.
+                    if cancel_check and cancel_check():
+                        cancelled = True
+                        _terminate_process(proc)
+                        break
+                    if time.monotonic() >= deadline:
+                        timed_out = True
+                        _terminate_process(proc)
+                        break
+                    time.sleep(0.1)
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    _terminate_process(proc)
+                if cancelled:
+                    log_handle.write("\n[runner] suite cancelled by user/timeout; subprocess terminated\n")
+                elif timed_out:
+                    log_handle.write(f"\n[runner] suite timed out after {settings.suite_timeout_s}s; subprocess terminated\n")
+        _sanitize_file(log_path)
+        _sanitize_file(junit_path)
+    except OSError as exc:
+        return _error_results(cases, f"ENV_EXECUTOR: failed to start suite: {exc}")
+    finally:
+        shutil.rmtree(suite_dir, ignore_errors=True)
 
     observations = _parse_observations(results_path)
     junit = _parse_junit(junit_path)
@@ -289,13 +413,16 @@ def run_suite(
                 )
             )
         else:
-            message = (
-                f"ENV_TIMEOUT: suite exceeded {settings.suite_timeout_s}s"
-                if timed_out
-                else "ENV_ERROR: no execution result recorded for this case"
-            )
+            if cancelled:
+                message = "EXECUTOR_CANCELLED: suite interrupted before completion"
+            elif timed_out:
+                message = f"ENV_TIMEOUT: suite exceeded {settings.suite_timeout_s}s"
+            else:
+                message = "ENV_ERROR: no execution result recorded for this case"
             method = str((case.get("request") or {}).get("method") or "GET").upper()
-            unknown = bool(timed_out and method in {"POST", "PUT", "PATCH", "DELETE"})
+            unknown = bool((timed_out or cancelled) and method in {"POST", "PUT", "PATCH", "DELETE"})
+            if unknown and cancelled:
+                message += "; write request state unknown, reconcile target state manually before rerun"
             results.append(
                 ExecutionResult(
                     case_key=key,
