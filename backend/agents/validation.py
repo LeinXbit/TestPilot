@@ -658,6 +658,28 @@ def _validate_request_shape(dumped: dict[str, Any], reasons: list[str]) -> None:
         reasons.append(f"{method} request must not send a form body")
 
 
+def _documented_codes_for_status(contract: dict[str, Any], field: str, status: int) -> list[str]:
+    """Return unique documented error codes for one status, preserving contract order."""
+    codes: list[str] = []
+    for error in contract.get("errors") or []:
+        if not isinstance(error, dict):
+            continue
+        raw_status = error.get("http_status", error.get("status"))
+        try:
+            error_status = int(raw_status)
+        except (TypeError, ValueError):
+            continue
+        if error_status != status:
+            continue
+        value = error.get(field)
+        if value is None or isinstance(value, (dict, list)):
+            continue
+        text = str(value)
+        if text and text not in codes:
+            codes.append(text)
+    return codes
+
+
 def _validate_error_assertions(
     dumped: dict[str, Any],
     contract: dict[str, Any],
@@ -722,7 +744,22 @@ def _validate_error_assertions(
             for a in assertions
         )
         if not has_error_assertion:
-            reasons.append(f"4xx response requires an assertion on $.{field_name} (use the documented error code)")
+            # Deterministic contract completion: when this HTTP status maps to exactly one
+            # documented business error code, attach that assertion before validation so a
+            # correct case is not discarded merely for omitting a boilerplate field.  Ambiguous
+            # statuses (several documented codes) still require the model to choose explicitly.
+            documented = _documented_codes_for_status(contract, field_name, status)
+            if len(documented) == 1:
+                value: Any = documented[0]
+                if field_name == "code" and str(value).isdigit():
+                    value = int(value)
+                assertions.append({"path": f"$.{field_name}", "op": "eq", "value": value})
+                expected["json_assertions"] = assertions
+                actions.append(
+                    f"added documented ${field_name}={value} assertion for HTTP {status}"
+                )
+            else:
+                reasons.append(f"4xx response requires an assertion on $.{field_name} (use the documented error code)")
 
 
 def _validate_success_assertions(
@@ -903,6 +940,52 @@ def _validate_order_fixture_semantics(
             reasons.append(f"409 ORDER_NOT_CANCELABLE requires {{order:{owner}_shipped}}; got {{{{order:{order_key}}}}}")
         elif "ORDER_ALREADY_CANCELLED" in error_values and state != "cancelled":
             reasons.append(f"409 ORDER_ALREADY_CANCELLED requires {{order:{owner}_cancelled}}; got {{{{order:{order_key}}}}}")
+
+
+def _validate_not_found_fixture_semantics(
+    dumped: dict[str, Any],
+    allowed_placeholders: set[str],
+    reasons: list[str],
+) -> None:
+    """Reject 404/not-found cases that still reference a valid fixture placeholder.
+
+    Mock Shop fixtures expose ``{{product:not_exist}}`` / ``{{order:not_exist}}`` for
+    not-found scenarios. Using ``{{product:keyboard}}`` while expecting 404 is a
+    self-contradictory case that would be misread as a target defect on a buggy target.
+    """
+    expected = dumped.get("expected") or {}
+    status = int(expected.get("status_code") or 0)
+    expected_codes = {
+        str(a.get("value")).upper()
+        for a in (expected.get("json_assertions") or [])
+        if str(a.get("path") or "").endswith("error_code") and a.get("value") not in (None, "")
+    }
+    is_not_found = status == 404 or any(code.endswith("NOT_FOUND") for code in expected_codes)
+    if not is_not_found:
+        return
+    placeholders: set[tuple[str, str]] = set()
+
+    def collect(value: Any) -> None:
+        if isinstance(value, dict):
+            for item in value.values():
+                collect(item)
+        elif isinstance(value, list):
+            for item in value:
+                collect(item)
+        elif isinstance(value, str):
+            for kind, key in re.findall(r"\{\{\s*(product|order|user)\s*:\s*([^{}]+?)\s*\}\}", value):
+                placeholders.add((kind.lower(), key.strip()))
+
+    collect(dumped.get("request") or {})
+    invalid_names = {"not_exist", "not-exist", "nonexistent", "non_existent", "missing", "unknown", "invalid"}
+    for kind, key in sorted(placeholders):
+        if f"{kind}:not_exist" not in allowed_placeholders:
+            continue
+        if key.lower() not in invalid_names:
+            reasons.append(
+                f"404/not-found case must use {{{{{kind}:not_exist}}}} fixture placeholder, "
+                f"not {{{{{kind}:{key}}}}} (a valid fixture would create a false positive)"
+            )
 
 
 def _validate_contract_semantics(
@@ -1392,6 +1475,7 @@ def validate_cases(
                 _validate_error_assertions(dumped, contract, allowed_placeholders, error_codes, reasons, actions)
                 _validate_success_assertions(dumped, contract, reasons, text_response=is_text_operation)
                 _validate_contract_semantics(dumped, contract, allowed_placeholders, auth_header, reasons)
+                _validate_not_found_fixture_semantics(dumped, allowed_placeholders, reasons)
 
         # Only executable fields are scanned for fixture placeholders; rationale/preconditions
         # prose may legitimately mention template syntax such as "不使用 {{order:*}}".
@@ -1433,7 +1517,13 @@ def validate_cases(
             ]
 
         if reasons:
-            entry = {"case_key": dumped.get("case_key") or raw_key or f"TC-{index + 1:03d}", "title": dumped.get("title", ""), "reasons": reasons}
+            entry = {
+                "case_key": dumped.get("case_key") or raw_key or f"TC-{index + 1:03d}",
+                "title": dumped.get("title", ""),
+                "category": dumped.get("category") or "positive",
+                "requirement_ids": list(dumped.get("requirement_ids") or []),
+                "reasons": reasons,
+            }
             rejected.append(entry)
             audit_items.append({"index": index, "raw_case_key": raw_key, "raw": raw_item, "normalized": dumped, "status": "rejected", "reasons": reasons, "actions": actions})
             continue
@@ -1447,6 +1537,8 @@ def validate_cases(
                 entry = {
                     "case_key": dumped.get("case_key") or raw_key or f"TC-{index + 1:03d}",
                     "title": dumped.get("title", ""),
+                    "category": dumped.get("category") or "positive",
+                    "requirement_ids": list(dumped.get("requirement_ids") or []),
                     "reasons": [f"conflicting duplicate of {duplicate_of}: {conflict}"],
                 }
                 rejected.append(entry)

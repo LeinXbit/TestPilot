@@ -500,6 +500,7 @@ def test_design_agent_node(state: TestState) -> dict[str, Any]:
         adapter=adapter,
         requirements_subset=requirements_subset,
         business_analysis=state.get("business_analysis") or {},
+        existing_cases=existing,
     )
     if outcome.errors:
         log_event(task_id, "test_design_agent", "warning", {"errors": outcome.errors[:5], "calls": outcome.calls})
@@ -660,7 +661,22 @@ def review_agent_node(state: TestState) -> dict[str, Any]:
     validation_report = dict(state.get("validation_report") or {})
     required_min_cases = _required_min_cases(analysis, settings)
     coverage = _coverage(analysis, cases, required_min_cases)
-    deterministic = deterministic_review(requirements, coverage, required_min_cases, validation_report)
+    business_payload: dict[str, Any] = {}
+    try:
+        loaded_business = get_business_analysis(task_id, settings)
+        if loaded_business.get("available"):
+            business_payload = loaded_business
+    except Exception as exc:  # noqa: BLE001 - missing business analysis must not block review
+        log_event(task_id, "review_agent", "warning", {"business_analysis_unavailable": str(exc)[:200]})
+        business_payload = {}
+    deterministic = deterministic_review(
+        requirements,
+        coverage,
+        required_min_cases,
+        validation_report,
+        business_analysis=business_payload or None,
+        cases=cases,
+    )
     llm = get_agent_client("review", settings, task_id=task_id, model_override=state.get("model_override"))
     llm_review: ReviewResult | None = None
     try:
@@ -722,13 +738,12 @@ def review_agent_node(state: TestState) -> dict[str, Any]:
         "deduplicated_count": validation_report.get("deduplicated_count"),
         "audit_path": validation_report.get("audit_path", ""),
     }
-    try:
-        business = get_business_analysis(task_id, settings)
-        if business.get("available"):
-            review_payload["business_coverage"] = business.get("coverage", {}).get("summary") or {}
-            review_payload["business_confirmation"] = business.get("confirmation_summary") or {}
-    except Exception:  # noqa: BLE001 - business coverage is advisory to review
-        pass
+    review_payload["scenario_gaps"] = [
+        issue.model_dump() for issue in deterministic.issues if issue.scenario_ids
+    ]
+    if business_payload:
+        review_payload["business_coverage"] = business_payload.get("coverage", {}).get("summary") or {}
+        review_payload["business_confirmation"] = business_payload.get("confirmation_summary") or {}
     log_event(task_id, "review_agent", "review_result", review_payload)
 
     with session_scope() as session:
@@ -752,11 +767,15 @@ def supervisor_gate_node(state: TestState) -> dict[str, Any]:
     missing = sorted(set(review.get("missing_requirement_ids") or []) | set(coverage["missing_requirement_ids"]))
     review_repair_count = int(state.get("review_repair_count") or 0)
     blocking_issues: list[str] = []
+    scenario_requirement_ids: list[str] = []
     for issue in review.get("issues") or []:
         if isinstance(issue, dict) and not issue.get("advisory") and str(issue.get("severity")) in {"critical", "high"}:
             text = str(issue.get("issue") or "").strip()
             if text:
                 blocking_issues.append(text)
+            for rid in issue.get("requirement_ids") or []:
+                if str(rid) and str(rid) not in scenario_requirement_ids:
+                    scenario_requirement_ids.append(str(rid))
     supervisor = SupervisorAgent(max_design_repair=settings.max_repair, max_review_repair=settings.review_max_repair)
     decision = supervisor.after_review(
         total_cases=len(cases),
@@ -773,6 +792,8 @@ def supervisor_gate_node(state: TestState) -> dict[str, Any]:
         under_two = sorted([rid for rid, count in counts.items() if int(count) < 2])
         if missing:
             subset = missing
+        elif scenario_requirement_ids:
+            subset = scenario_requirement_ids
         elif len(cases) < required_min_cases:
             subset = all_ids
         elif under_two:
@@ -782,6 +803,15 @@ def supervisor_gate_node(state: TestState) -> dict[str, Any]:
         feedback_parts: list[str] = []
         if missing:
             feedback_parts.append(f"Missing requirements: {', '.join(missing)}.")
+        scenario_gaps = [i for i in (review.get("issues") or []) if isinstance(i, dict) and i.get("scenario_ids")]
+        if scenario_gaps:
+            gap_text = "；".join(
+                f"{','.join(i.get('scenario_ids') or [])}: {i.get('issue')}" for i in scenario_gaps[:4]
+            )
+            feedback_parts.append(
+                "Uncovered critical business scenarios (generate missing cases with documented 4xx status and error_code; for positive-integer constraints include quantity=-1 and quantity=0): "
+                + gap_text
+            )
         if len(cases) < required_min_cases:
             feedback_parts.append(f"Need at least {required_min_cases} valid cases, currently {len(cases)}; add distinct scenarios for requirements: {', '.join(subset)}.")
         if under_two:

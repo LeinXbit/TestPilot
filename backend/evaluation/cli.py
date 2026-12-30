@@ -63,6 +63,7 @@ def _print_run_result(result: dict[str, Any], saved_path: str | None) -> None:
         f"raw_accept={_fmt_num(m.get('raw_acceptance_rate'))} "
         f"dedup_rate={_fmt_num(m.get('dedup_rate'))} "
         f"coverage={_fmt_num(m.get('requirement_coverage'))} "
+        f"req_extraction={_fmt_num(m.get('requirement_extraction_recall'))} "
         f"business_rules={_fmt_num(m.get('business_rule_recall'))} "
         f"business_scenarios={_fmt_num(m.get('business_scenario_recall'))} "
         f"business_transitions={_fmt_num(m.get('business_transition_recall'))} "
@@ -83,6 +84,7 @@ def _print_run_result(result: dict[str, Any], saved_path: str | None) -> None:
             f"dedup_rate={_fmt_num(sm.get('dedup_rate'))} coverage={_fmt_num(sm.get('requirement_coverage'))} "
             f"business={_fmt_num(sm.get('business_rule_recall'))}/{_fmt_num(sm.get('business_scenario_recall'))}/"
             f"{_fmt_num(sm.get('business_transition_recall'))} api_map={_fmt_num(sm.get('api_mapping_coverage'))} "
+            f"req_extract={_fmt_num(sm.get('requirement_extraction_recall'))} "
             f"detected={sm.get('detected_defects_total')}/{sm.get('expected_defects_total')} "
             f"false_positives={sm.get('false_positives')}"
         )
@@ -165,6 +167,7 @@ def _cmd_compare(args: argparse.Namespace) -> int:
         "raw_acceptance_rate",
         "dedup_rate",
         "requirement_coverage",
+        "requirement_extraction_recall",
         "business_rule_recall",
         "business_scenario_recall",
         "business_transition_recall",

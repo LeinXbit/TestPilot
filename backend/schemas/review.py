@@ -13,6 +13,8 @@ class ReviewIssue(BaseModel):
     issue: str
     suggestion: str = ""
     advisory: bool = False
+    requirement_ids: list[str] = Field(default_factory=list)
+    scenario_ids: list[str] = Field(default_factory=list)
 
 
 class ReviewResult(BaseModel):

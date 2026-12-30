@@ -1,8 +1,41 @@
 from __future__ import annotations
 
+import json
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
+
+
+def _text(value: Any, default: str = "") -> str:
+    """Coerce null/None-ish LLM fields to stable strings instead of failing the whole model."""
+    if value is None:
+        return default
+    text = str(value).strip()
+    return text if text else default
+
+
+def _stringify_item(value: Any) -> str:
+    if isinstance(value, dict):
+        parts: list[str] = []
+        for key in ("requirement_id", "id", "title", "reason", "description", "gap", "statement"):
+            if value.get(key) not in (None, ""):
+                parts.append(str(value[key]))
+        if parts:
+            return ": ".join(dict.fromkeys(parts))
+        return json.dumps(value, ensure_ascii=False, sort_keys=True)
+    if isinstance(value, list):
+        return json.dumps(value, ensure_ascii=False)
+    return str(value)
+
+
+def _as_str_list(value: Any) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value] if value.strip() else []
+    if isinstance(value, dict):
+        return [_stringify_item(value)] if value else []
+    return [text for text in (_stringify_item(v).strip() for v in value if v is not None) if text]
 
 
 def _as_list(value: Any) -> list[Any]:
@@ -31,10 +64,16 @@ class BusinessEntity(BaseModel):
     source_ref: str = ""
     confidence: float = 0.8
 
+    @field_validator("id", "name", "description", "source_ref", mode="before")
+    @classmethod
+    def _texts(cls, value: Any, info: ValidationInfo) -> str:
+        default = "Entity" if info.field_name == "name" else ""
+        return _text(value, default)
+
     @field_validator("key_attributes", mode="before")
     @classmethod
     def _listify(cls, value: Any) -> list[str]:
-        return [str(v) for v in _as_list(value)]
+        return _as_str_list(value)
 
     @field_validator("confidence", mode="before")
     @classmethod
@@ -64,6 +103,12 @@ class EntityRelation(BaseModel):
     source_ref: str = ""
     confidence: float = 0.8
 
+    @field_validator("id", "source", "target", "kind", "description", "source_ref", mode="before")
+    @classmethod
+    def _texts(cls, value: Any, info: ValidationInfo) -> str:
+        defaults = {"source": "User", "target": "Order", "kind": "association"}
+        return _text(value, defaults.get(info.field_name, ""))
+
     @field_validator("confidence", mode="before")
     @classmethod
     def _confidence(cls, value: Any) -> float:
@@ -74,11 +119,11 @@ class EntityRelation(BaseModel):
     def _aliases(cls, data: Any) -> Any:
         if isinstance(data, dict):
             data = dict(data)
-            if "source" not in data:
+            if "source" not in data or data.get("source") is None:
                 data["source"] = data.get("from") or data.get("source_entity") or "User"
-            if "target" not in data:
+            if "target" not in data or data.get("target") is None:
                 data["target"] = data.get("to") or data.get("target_entity") or "Order"
-            if "kind" not in data:
+            if "kind" not in data or data.get("kind") is None:
                 data["kind"] = data.get("type") or data.get("relation") or "association"
         return data
 
@@ -100,10 +145,16 @@ class BusinessRule(BaseModel):
     confirmed_at: str | None = None
     confirmed_by: str = ""
 
+    @field_validator("id", "statement", "source_ref", mode="before")
+    @classmethod
+    def _texts(cls, value: Any, info: ValidationInfo) -> str:
+        default = "Business rule" if info.field_name == "statement" else ""
+        return _text(value, default)
+
     @field_validator("requirement_ids", "entity_ids", "preconditions", "postconditions", mode="before")
     @classmethod
     def _listify(cls, value: Any) -> list[str]:
-        return [str(v) for v in _as_list(value)]
+        return _as_str_list(value)
 
     @field_validator("kind", mode="before")
     @classmethod
@@ -172,10 +223,19 @@ class StateTransition(BaseModel):
     confirmed_at: str | None = None
     confirmed_by: str = ""
 
+    @field_validator(
+        "id", "entity", "from_state", "action", "to_state", "guard",
+        "expected_outcome", "api_operation", "source_ref", mode="before",
+    )
+    @classmethod
+    def _texts(cls, value: Any, info: ValidationInfo) -> str:
+        defaults = {"entity": "Entity", "action": "transition"}
+        return _text(value, defaults.get(info.field_name, ""))
+
     @field_validator("requirement_ids", "rule_ids", mode="before")
     @classmethod
     def _listify(cls, value: Any) -> list[str]:
-        return [str(v) for v in _as_list(value)]
+        return _as_str_list(value)
 
     @field_validator("transition_kind", mode="before")
     @classmethod
@@ -225,10 +285,16 @@ class BusinessAction(BaseModel):
     source_ref: str = ""
     confidence: float = 0.85
 
+    @field_validator("id", "name", "entity", "api_operation", "description", "source_ref", mode="before")
+    @classmethod
+    def _texts(cls, value: Any, info: ValidationInfo) -> str:
+        default = "Action" if info.field_name == "name" else ""
+        return _text(value, default)
+
     @field_validator("requirement_ids", "rule_ids", mode="before")
     @classmethod
     def _listify(cls, value: Any) -> list[str]:
-        return [str(v) for v in _as_list(value)]
+        return _as_str_list(value)
 
     @field_validator("confidence", mode="before")
     @classmethod
@@ -261,6 +327,12 @@ class ScenarioStep(BaseModel):
     api_operation: str = ""
     expected_outcome: str = ""
 
+    @field_validator("action", "api_operation", "expected_outcome", mode="before")
+    @classmethod
+    def _texts(cls, value: Any, info: ValidationInfo) -> str:
+        default = "step" if info.field_name == "action" else ""
+        return _text(value, default)
+
     @model_validator(mode="before")
     @classmethod
     def _coerce(cls, data: Any) -> Any:
@@ -268,9 +340,9 @@ class ScenarioStep(BaseModel):
             return {"action": data}
         if isinstance(data, dict):
             data = dict(data)
-            if "action" not in data:
+            if data.get("action") is None:
                 data["action"] = data.get("name") or data.get("step") or data.get("description") or "step"
-            if "expected_outcome" not in data:
+            if data.get("expected_outcome") is None:
                 data["expected_outcome"] = data.get("expected") or ""
         return data
 
@@ -296,12 +368,20 @@ class BusinessScenario(BaseModel):
     confirmed_at: str | None = None
     confirmed_by: str = ""
 
-    @field_validator(
-        "requirement_ids", "rule_ids", "transition_ids", "api_operations", "preconditions", "steps", "expected_outcomes",
-        mode="before",
-    )
+    @field_validator("id", "title", "description", "source_ref", "source", mode="before")
     @classmethod
-    def _listify(cls, value: Any) -> list[Any]:
+    def _texts(cls, value: Any, info: ValidationInfo) -> str:
+        defaults = {"title": "Scenario", "source": "llm"}
+        return _text(value, defaults.get(info.field_name, ""))
+
+    @field_validator("requirement_ids", "rule_ids", "transition_ids", "api_operations", "preconditions", "expected_outcomes", mode="before")
+    @classmethod
+    def _listify(cls, value: Any) -> list[str]:
+        return _as_str_list(value)
+
+    @field_validator("steps", mode="before")
+    @classmethod
+    def _steps(cls, value: Any) -> list[Any]:
         return _as_list(value)
 
     @field_validator("kind", mode="before")
@@ -330,19 +410,19 @@ class BusinessScenario(BaseModel):
     def _aliases(cls, data: Any) -> Any:
         if isinstance(data, dict):
             data = dict(data)
-            if "title" not in data:
+            if not data.get("title"):
                 data["title"] = data.get("name") or data.get("description") or "Scenario"
-            if "kind" not in data:
+            if not data.get("kind"):
                 data["kind"] = data.get("type") or data.get("category") or "normal"
-            if "requirement_ids" not in data:
+            if data.get("requirement_ids") is None:
                 data["requirement_ids"] = data.get("requirements") or []
-            if "rule_ids" not in data:
+            if data.get("rule_ids") is None:
                 data["rule_ids"] = data.get("rules") or []
-            if "transition_ids" not in data:
+            if data.get("transition_ids") is None:
                 data["transition_ids"] = data.get("transitions") or []
-            if "api_operations" not in data:
+            if data.get("api_operations") is None:
                 data["api_operations"] = data.get("operations") or data.get("apis") or []
-            if "expected_outcomes" not in data:
+            if data.get("expected_outcomes") is None:
                 data["expected_outcomes"] = data.get("expected") or data.get("expected_outcome") or []
         return data
 
@@ -360,10 +440,20 @@ class BusinessAnalysis(BaseModel):
     unmapped_requirements: list[str] = Field(default_factory=list)
     gaps: list[str] = Field(default_factory=list)
 
-    @field_validator("entities", "relations", "rules", "transitions", "actions", "scenarios", "unmapped_requirements", "gaps", mode="before")
+    @field_validator("summary", mode="before")
+    @classmethod
+    def _summary(cls, value: Any) -> str:
+        return _text(value, "")
+
+    @field_validator("entities", "relations", "rules", "transitions", "actions", "scenarios", mode="before")
     @classmethod
     def _listify(cls, value: Any) -> list[Any]:
         return _as_list(value)
+
+    @field_validator("unmapped_requirements", "gaps", mode="before")
+    @classmethod
+    def _text_listify(cls, value: Any) -> list[str]:
+        return _as_str_list(value)
 
     @model_validator(mode="before")
     @classmethod

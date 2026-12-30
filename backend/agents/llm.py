@@ -389,10 +389,13 @@ class LLMClient:
             raise LLMConfigurationError("LLM_API_KEY 未配置")
         from openai import OpenAI
 
+        # OpenAI-compatible endpoints can spend >120s generating large structured
+        # business/test designs; keep a generous floor while honoring larger configs.
+        timeout = max(float(self.resolved.timeout_s or 120.0), 240.0)
         self._client = OpenAI(
             api_key=self.resolved.api_key,
             base_url=self.resolved.base_url,
-            timeout=120.0,
+            timeout=timeout,
             max_retries=1,
         )
         return self._client
@@ -501,3 +504,9 @@ class LLMClient:
         if self._http is not None:
             self._http.close()
             self._http = None
+        if self._client is not None and hasattr(self._client, "close"):
+            try:
+                self._client.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self._client = None

@@ -1,10 +1,221 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from backend.agents.llm import LLMClient, LLMResult
 from backend.agents.prompts import load_prompt
 from backend.schemas.review import ReviewIssue, ReviewResult
+
+_HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
+_REJECTION_4XX_RE = re.compile(r"(?:返回|returns?|must\s+return)\s*(?:HTTP\s*)?4\d\d|error_code|INVALID_[A-Z_]+|<=|>=|负数|negative|非法|invalid|reject", re.I)
+_NEGATIVE_VALUE_RE = re.compile(r"负数|negative|小于\s*0|<\s*0", re.I)
+
+
+def _normalize_op_path(path: str) -> str:
+    value = str(path or "").strip().split("?", 1)[0].split("#", 1)[0]
+    if value.lower().startswith(("http://", "https://")):
+        rest = value.split("://", 1)[1]
+        value = "/" + rest.split("/", 1)[1] if "/" in rest else "/"
+    value = re.sub(r"\{\{[^{}]+\}\}", "{id}", value)
+    value = re.sub(r"\{[^{}]+\}", "{id}", value)
+    value = re.sub(r"/\d+(?=/|$)", "/{id}", value)
+    if not value.startswith("/"):
+        value = "/" + value
+    if len(value) > 1:
+        value = value.rstrip("/") or "/"
+    return value
+
+
+def _case_operations(case: dict[str, Any]) -> set[str]:
+    ops: set[str] = set()
+    requests = [case.get("request") or {}]
+    for step in case.get("steps") or []:
+        if isinstance(step, dict):
+            requests.append(step.get("request") or {})
+    for request in requests:
+        if not isinstance(request, dict):
+            continue
+        method = str(request.get("method") or "").upper()
+        path = str(request.get("path") or "").strip()
+        if not path:
+            continue
+        path = _normalize_op_path(path).upper()
+        if method:
+            ops.add(f"{method} {path}")
+        else:
+            ops.add(path)
+    return ops
+
+
+def _scenario_operations(scenario: dict[str, Any]) -> set[str]:
+    ops: set[str] = set()
+    for raw in scenario.get("api_operations") or []:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        parts = text.split()
+        if parts[0].upper() in _HTTP_METHODS and len(parts) >= 2:
+            ops.add(f"{parts[0].upper()} {_normalize_op_path(parts[1]).upper()}")
+        else:
+            ops.add(_normalize_op_path(parts[-1]).upper())
+    return ops
+
+
+def _ops_overlap(case_ops: set[str], scenario_ops: set[str]) -> bool:
+    if not scenario_ops:
+        return True
+    for expected in scenario_ops:
+        for actual in case_ops:
+            if actual == expected:
+                return True
+            if " " not in expected and actual.endswith(" " + expected):
+                return True
+    return False
+
+
+def _contains_negative_number(value: Any) -> bool:
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, (int, float)):
+        return value < 0
+    if isinstance(value, dict):
+        return any(_contains_negative_number(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_contains_negative_number(v) for v in value)
+    return False
+
+
+def _case_has_negative_value(case: dict[str, Any]) -> bool:
+    requests = [case.get("request") or {}]
+    for step in case.get("steps") or []:
+        if isinstance(step, dict):
+            requests.append(step.get("request") or {})
+    for request in requests:
+        if not isinstance(request, dict):
+            continue
+        for key in ("json", "form"):
+            if _contains_negative_number(request.get(key)):
+                return True
+    return False
+
+
+def critical_scenario_gaps(
+    business_analysis: dict[str, Any] | None,
+    cases: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Deterministically detect uncovered rejection/negative business scenarios.
+
+    Normal/happy-path coverage is already handled by requirement coverage; this gate
+    focuses on high-risk scenarios (exception/auth/permission/security/illegal state
+    transitions and numeric rejection boundaries) so a suite cannot pass review with
+    only happy-path cases.
+    """
+    if not isinstance(business_analysis, dict):
+        return []
+    scenarios = [s for s in (business_analysis.get("scenarios") or []) if isinstance(s, dict) and s.get("id")]
+    if not scenarios:
+        return []
+    rule_by_id = {
+        str(r.get("id")): str(r.get("statement") or "")
+        for r in (business_analysis.get("rules") or [])
+        if isinstance(r, dict) and r.get("id")
+    }
+    transition_by_id = {
+        str(t.get("id")): t
+        for t in (business_analysis.get("transitions") or [])
+        if isinstance(t, dict) and t.get("id")
+    }
+    prepared_cases = []
+    for case in cases:
+        if not isinstance(case, dict):
+            continue
+        prepared_cases.append(
+            {
+                "raw": case,
+                "requirements": {str(x) for x in (case.get("requirement_ids") or [])},
+                "ops": _case_operations(case),
+                "category": str(case.get("category") or "positive").lower(),
+                "status": int(((case.get("expected") or {}).get("status_code")) or 0),
+                "has_negative": _case_has_negative_value(case),
+            }
+        )
+
+    allowed_categories = {
+        "exception": {"negative", "boundary"},
+        "boundary": {"negative", "boundary"},
+        "authentication": {"auth", "security", "negative", "boundary"},
+        "permission": {"permission", "security", "negative", "boundary"},
+        "security": {"security", "auth", "permission", "negative", "boundary"},
+        "state_transition": {"negative", "boundary"},
+        "normal": {"positive", "negative", "boundary", "auth", "permission", "security"},
+    }
+    gaps: list[dict[str, Any]] = []
+    for scenario in scenarios:
+        kind = str(scenario.get("kind") or "normal").lower()
+        if kind == "normal":
+            continue
+        own_text_parts = [
+            str(scenario.get("title") or ""),
+            str(scenario.get("description") or ""),
+            " ".join(str(x) for x in (scenario.get("expected_outcomes") or [])),
+        ]
+        for step in scenario.get("steps") or []:
+            if isinstance(step, dict):
+                own_text_parts.extend(
+                    [str(step.get("action") or ""), str(step.get("expected_outcome") or "")]
+                )
+        own_text = " ".join(own_text_parts)
+        text_parts = list(own_text_parts)
+        for rid in scenario.get("rule_ids") or []:
+            text_parts.append(rule_by_id.get(str(rid), ""))
+        base_text = " ".join(text_parts)
+        for tid in scenario.get("transition_ids") or []:
+            transition = transition_by_id.get(str(tid)) or {}
+            text_parts.extend(
+                str(transition.get(k) or "") for k in ("expected_outcome", "guard", "from_state", "to_state", "action")
+            )
+        text = " ".join(text_parts)
+        is_high_risk = kind in {"exception", "authentication", "permission", "security"}
+        if kind == "state_transition":
+            # NFR/persistence scenarios are sometimes tagged as state_transition. Judge
+            # rejection risk by this scenario's own wording/outcomes, not unrelated rules
+            # or linked transitions that may describe other error branches.
+            is_high_risk = bool(_REJECTION_4XX_RE.search(own_text))
+        if kind == "boundary":
+            is_high_risk = bool(_REJECTION_4XX_RE.search(own_text))
+        if not is_high_risk:
+            continue
+        req_ids = {str(x) for x in (scenario.get("requirement_ids") or [])}
+        sc_ops = _scenario_operations(scenario)
+        matched = []
+        for item in prepared_cases:
+            if req_ids and not (item["requirements"] & req_ids):
+                continue
+            if not _ops_overlap(item["ops"], sc_ops):
+                continue
+            if item["status"] < 400:
+                continue
+            if item["category"] not in allowed_categories.get(kind, {"negative", "boundary"}):
+                continue
+            matched.append(item)
+        reason = "" if matched else "没有覆盖该场景的 4xx 有效用例（类别/接口/需求需匹配）"
+        if not reason and _NEGATIVE_VALUE_RE.search(base_text):
+            if not any(item["has_negative"] for item in matched):
+                reason = "缺少负数边界取值用例（例如 quantity=-1）"
+        if not reason:
+            continue
+        gaps.append(
+            {
+                "scenario_id": str(scenario.get("id") or ""),
+                "title": str(scenario.get("title") or "")[:160],
+                "kind": kind,
+                "requirement_ids": sorted(req_ids),
+                "reason": reason,
+                "expected": "；".join(str(x) for x in (scenario.get("expected_outcomes") or [])[:2])[:200],
+            }
+        )
+    return gaps
 
 
 def review_cases(
@@ -83,6 +294,8 @@ def deterministic_review(
     coverage: dict[str, Any],
     required_min_cases: int = 0,
     validation_report: dict[str, Any] | None = None,
+    business_analysis: dict[str, Any] | None = None,
+    cases: list[dict[str, Any]] | None = None,
 ) -> ReviewResult:
     """Purely deterministic quality gate; no LLM. Issues block approval/execution."""
     missing = list(coverage.get("missing_requirement_ids") or [])
@@ -127,11 +340,26 @@ def deterministic_review(
                     suggestion="修复被拒绝用例的路径/断言/占位符问题",
                 )
             )
+    gaps = critical_scenario_gaps(business_analysis, cases or []) if business_analysis else []
+    for gap in gaps[:6]:
+        expected = f"，期望：{gap['expected']}" if gap.get("expected") else ""
+        issues.append(
+            ReviewIssue(
+                case_key="",
+                severity="high",
+                issue=(
+                    f"关键业务场景 {gap['scenario_id']}（{gap['title']}）覆盖不足：{gap['reason']}{expected}"
+                ),
+                suggestion="为该需求/接口补充覆盖该业务场景的有效 4xx 用例，并显式关联 business_scenario_ids",
+                requirement_ids=list(gap.get("requirement_ids") or []),
+                scenario_ids=[str(gap.get("scenario_id") or "")],
+            )
+        )
     blocking = any(i.severity in {"critical", "high"} for i in issues)
     verdict = "revise" if blocking or missing else "approve"
     score = max(0, min(100, 86 - 15 * len([i for i in issues if i.severity == "critical"]) - 8 * len([i for i in issues if i.severity == "high"]) - 3 * len([i for i in issues if i.severity == "medium"])))
     if blocking:
-        summary = "确定性质量门未通过：覆盖或用例数量不足"
+        summary = "确定性质量门未通过：覆盖、用例数量或关键业务场景不足"
     elif issues:
         summary = "确定性质量门通过：有非阻断提示"
     else:

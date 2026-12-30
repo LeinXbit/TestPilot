@@ -191,6 +191,7 @@ def run_scenario(
         expected_defects=scenario.get("expected_defects") or [],
         business=business,
         expected_business=dataset.get("expected_business") or {},
+        expected_requirement_specs=dataset.get("expected_requirement_specs") or [],
         token_in=int(task_detail.get("token_in") or 0),
         token_out=int(task_detail.get("token_out") or 0),
         duration_ms=_duration_ms(task_detail),
@@ -253,6 +254,7 @@ def _failed_scenario(
         expected_defects=scenario.get("expected_defects") or [],
         business=None,
         expected_business=dataset.get("expected_business") or {},
+        expected_requirement_specs=dataset.get("expected_requirement_specs") or [],
     )
     thresholds = {**(dataset.get("thresholds") or {}), **(scenario.get("thresholds") or {})}
     checks = evaluate_thresholds(metrics, thresholds, scope=f"scenario:{sid}")

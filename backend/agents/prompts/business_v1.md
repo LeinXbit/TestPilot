@@ -17,3 +17,4 @@ Grounding rules:
 - If a requirement cannot be mapped to an API operation, leave its action links empty and list it in `unmapped_requirements` / `gaps` rather than guessing.
 - All generated rules/scenarios/transitions start with `confirmed: false`.
 - Keep output compact; return ONE valid JSON object matching the BusinessAnalysis schema with keys: summary, entities, relations, rules, transitions, actions, scenarios, unmapped_requirements, gaps.
+- Size budget: at most 12 entities, 16 rules, 24 scenarios, 12 actions; keep every text field under 120 characters, avoid duplicating scenarios that verify the same rule, and prefer one representative scenario per rule/transition over exhaustive repetition. This is a schema/response-time guard, not a request to omit any requirement.

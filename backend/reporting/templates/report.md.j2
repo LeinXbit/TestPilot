@@ -154,6 +154,7 @@
 
 - 用例：{{ d.case_key }} · {{ d.case_title }}
 {% if d.related_case_keys | length > 1 %}- 关联用例：{{ d.related_case_keys | join(", ") }}（同类缺陷合并 {{ d.occurrence_count }} 次）
+- 合并审阅：按响应指纹 `{{ d.fingerprint }}` 合并（类别/方法/归一化路径/期望状态/实际状态/响应错误码/期望错误码）；若同一入口存在多个根因，请结合关联用例逐条复核。
 {% endif %}- 分类：`{{ d.category }}`
 - 置信度：{{ "%.2f" | format(d.confidence) }}
 - 预期：{{ d.evidence.expected }}

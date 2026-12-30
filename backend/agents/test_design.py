@@ -86,6 +86,7 @@ def design_test_cases(
     adapter: TargetAdapter | None = None,
     requirements_subset: list[dict[str, Any]] | None = None,
     business_analysis: dict[str, Any] | None = None,
+    existing_cases: list[dict[str, Any]] | None = None,
 ) -> DesignOutcome:
     """Design cases per requirement so small local models keep prompts/outputs compact."""
     from backend.targets import get_adapter
@@ -181,6 +182,22 @@ def design_test_cases(
         return [name for name in all_fixture_names if any(f"{{{w}}}" in name for w in wanted)]
 
     # Keep per-call context bounded: split requirements one by one.
+    def _digest_case(case: dict[str, Any]) -> str:
+        request = case.get("request") or {}
+        expected = case.get("expected") or {}
+        method = str(request.get("method") or "")
+        path = str(request.get("path") or "")
+        if not method and case.get("steps"):
+            first = (case.get("steps") or [{}])[0]
+            request = first.get("request") or {}
+            expected = first.get("expected") or {}
+            method, path = str(request.get("method") or ""), str(request.get("path") or "")
+        return (
+            f"{str(case.get('category') or 'positive')} {method.upper()} {path} "
+            f"-> {expected.get('status_code', '?')} | {str(case.get('title') or '')[:70]}"
+        )
+
+    seen_case_digests = [_digest_case(c) for c in (existing_cases or []) if isinstance(c, dict)]
     for req in requirements:
         req_id = req.get("req_key") or req.get("id") or "REQ"
         req_title = str(req.get("title") or "").strip()
@@ -241,6 +258,7 @@ def design_test_cases(
             "target": profile.get("key"),
             "catalog": compact_endpoints,
             "business_scenarios": scenario_slice,
+            "existing_cases_avoid_duplicates": seen_case_digests[-16:],
             "fixtures": _pick_fixtures(selected_endpoints),
             "knowledge": compact_chunks,
             "feedback": design_feedback[:600] if design_feedback else "",
@@ -276,6 +294,7 @@ def design_test_cases(
             elif title == req_title:
                 dumped["title"] = f"{title}验证"
             outcome.cases.append(dumped)
+            seen_case_digests.append(_digest_case(dumped))
     if not outcome.cases and outcome.errors:
         raise RuntimeError("test design failed for all requirements: " + "; ".join(outcome.errors)[:500])
     return outcome

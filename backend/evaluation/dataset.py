@@ -49,6 +49,34 @@ def list_datasets(dataset_dir: str | Path | None = None) -> list[dict[str, Any]]
     return items
 
 
+def _validate_expected_requirement_specs(specs: Any) -> None:
+    """Validate optional fixed requirement-extraction specs (golden dataset v2+)."""
+    if specs is None:
+        return
+    if not isinstance(specs, list):
+        raise DatasetError("dataset 'expected_requirement_specs' must be a list")
+    seen: set[str] = set()
+    for item in specs:
+        if not isinstance(item, dict) or not item.get("id"):
+            raise DatasetError("expected_requirement_specs items need an id")
+        item_id = str(item["id"])
+        if item_id in seen:
+            raise DatasetError(f"duplicate expected_requirement_specs id '{item_id}'")
+        seen.add(item_id)
+        for key in ("all_keywords", "any_keywords", "all_keyword_groups", "keywords"):
+            if key in item and not isinstance(item[key], list):
+                raise DatasetError(f"expected_requirement_specs.{item_id} '{key}' must be a list")
+        groups = item.get("all_keyword_groups") or []
+        if any(not isinstance(group, list) for group in groups):
+            raise DatasetError(
+                f"expected_requirement_specs.{item_id} all_keyword_groups must be a list of lists"
+            )
+        if not any(item.get(key) for key in ("all_keywords", "any_keywords", "all_keyword_groups", "keywords")):
+            raise DatasetError(
+                f"expected_requirement_specs.{item_id} needs at least one keyword matcher"
+            )
+
+
 def _validate_expected_business(business: Any) -> None:
     """Validate optional expected business-model coverage specs (golden dataset v2+)."""
     if business is None:
@@ -117,6 +145,7 @@ def load_dataset(dataset_id: str, dataset_dir: str | Path | None = None) -> dict
         seen.add(sid)
         if "expected_defects" in scenario and not isinstance(scenario["expected_defects"], list):
             raise DatasetError(f"scenario '{sid}' expected_defects must be a list")
+    _validate_expected_requirement_specs(data.get("expected_requirement_specs"))
     _validate_expected_business(data.get("expected_business"))
     data["_dataset_path"] = str(path)
     data["_dataset_dir"] = str(root)

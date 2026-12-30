@@ -320,38 +320,51 @@
     "transitions": [
       {
         "id": "GOLD-TR-01",
-        "title": "创建订单（PAID）",
+        "title": "提交订单（PAID）",
         "transition_kind": "normal",
-        "all_keywords": [
+        "to_state": "PAID",
+        "api_operation_contains": "POST /api/orders",
+        "action_any": [
+          "提交订单",
           "创建订单",
-          "PAID"
+          "下单"
         ]
       },
       {
         "id": "GOLD-TR-02",
         "title": "取消 PAID 订单（CANCELLED）",
         "transition_kind": "normal",
-        "all_keywords": [
+        "from_state": "PAID",
+        "to_state": "CANCELLED",
+        "api_operation_contains": "/cancel",
+        "action_any": [
           "取消订单",
-          "CANCELLED"
+          "取消",
+          "cancel"
         ]
       },
       {
         "id": "GOLD-TR-03",
         "title": "已发货订单取消被拒绝",
         "transition_kind": "illegal",
-        "all_keywords": [
-          "取消已发货订单",
-          "ORDER_NOT_CANCELABLE"
+        "from_state": "SHIPPED",
+        "error_code": "ORDER_NOT_CANCELABLE",
+        "action_any": [
+          "取消订单",
+          "取消",
+          "cancel"
         ]
       },
       {
         "id": "GOLD-TR-04",
         "title": "重复取消被拒绝",
         "transition_kind": "illegal",
-        "all_keywords": [
-          "重复取消订单",
-          "ORDER_ALREADY_CANCELLED"
+        "from_state": "CANCELLED",
+        "error_code": "ORDER_ALREADY_CANCELLED",
+        "action_any": [
+          "取消订单",
+          "取消",
+          "cancel"
         ]
       }
     ],
@@ -469,7 +482,8 @@
     "min_api_mapping_coverage": 0.85,
     "min_api_operation_coverage": 0.85,
     "max_false_positives": 0,
-    "max_dedup_rate": 0.5
+    "max_dedup_rate": 0.5,
+    "min_requirement_extraction_recall": 0.8
   },
   "scenarios": [
     {
@@ -564,6 +578,166 @@
       "thresholds": {
         "min_defect_detection_rate": 0.8
       }
+    }
+  ],
+  "expected_requirement_specs": [
+    {
+      "id": "REQ-001",
+      "title": "查看商品",
+      "all_keyword_groups": [
+        [
+          "商品"
+        ],
+        [
+          "/api/products",
+          "商品列表",
+          "查看商品",
+          "products"
+        ]
+      ]
+    },
+    {
+      "id": "REQ-002",
+      "title": "创建购物车",
+      "all_keyword_groups": [
+        [
+          "购物车",
+          "cart"
+        ],
+        [
+          "201",
+          "cart_id",
+          "OPEN",
+          "创建"
+        ]
+      ]
+    },
+    {
+      "id": "REQ-003",
+      "title": "提交订单",
+      "all_keyword_groups": [
+        [
+          "订单",
+          "order"
+        ],
+        [
+          "POST /api/orders",
+          "提交订单",
+          "下单",
+          "order_id"
+        ],
+        [
+          "数量",
+          "quantity",
+          "201",
+          "PAID"
+        ]
+      ]
+    },
+    {
+      "id": "REQ-004",
+      "title": "查询订单与越权保护",
+      "all_keyword_groups": [
+        [
+          "订单",
+          "order"
+        ],
+        [
+          "403",
+          "FORBIDDEN",
+          "他人",
+          "越权",
+          "查询"
+        ]
+      ]
+    },
+    {
+      "id": "REQ-005",
+      "title": "取消订单规则",
+      "all_keyword_groups": [
+        [
+          "取消",
+          "cancel"
+        ],
+        [
+          "SHIPPED",
+          "已发货",
+          "ORDER_NOT_CANCELABLE",
+          "409"
+        ]
+      ]
+    },
+    {
+      "id": "REQ-006",
+      "title": "认证保护",
+      "all_keyword_groups": [
+        [
+          "认证",
+          "未认证",
+          "令牌",
+          "登录"
+        ],
+        [
+          "401",
+          "UNAUTHORIZED"
+        ]
+      ]
+    },
+    {
+      "id": "REQ-007",
+      "title": "管理员权限",
+      "all_keyword_groups": [
+        [
+          "管理员",
+          "admin"
+        ],
+        [
+          "403",
+          "FORBIDDEN",
+          "普通用户"
+        ]
+      ]
+    },
+    {
+      "id": "NFR-001",
+      "title": "错误响应字段",
+      "all_keywords": [
+        "error_code",
+        "message"
+      ]
+    },
+    {
+      "id": "NFR-002",
+      "title": "响应时间小于1秒",
+      "all_keyword_groups": [
+        [
+          "响应时间",
+          "延迟",
+          "latency",
+          "响应"
+        ],
+        [
+          "1 秒",
+          "秒",
+          "1000",
+          "ms",
+          "毫秒"
+        ]
+      ]
+    },
+    {
+      "id": "NFR-003",
+      "title": "订单状态持久化",
+      "all_keyword_groups": [
+        [
+          "持久化",
+          "persistence"
+        ],
+        [
+          "订单",
+          "状态"
+        ]
+      ]
     }
   ]
 }

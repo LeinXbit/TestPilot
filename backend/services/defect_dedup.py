@@ -59,6 +59,18 @@ def _error_code_from_response(response_text: str) -> str:
     return match.group(1).upper() if match else ""
 
 
+def _expected_error_code(evidence: dict[str, Any]) -> str:
+    explicit = str(evidence.get("expected_error_code") or "").strip().upper()
+    if explicit:
+        return explicit
+    expected = str(evidence.get("expected") or "")
+    # Evidence text commonly looks like: "HTTP 400; $.error_code eq 'INVALID_QUANTITY'".
+    match = re.search(r"error_code[^'\"]{0,30}['\"]([A-Z][A-Z0-9_]{2,})['\"]", expected)
+    if match:
+        return match.group(1).upper()
+    return ""
+
+
 def defect_fingerprint(defect: dict[str, Any]) -> str:
     evidence = defect.get("evidence") or {}
     method, path = _extract_method_path(evidence)
@@ -80,6 +92,7 @@ def defect_fingerprint(defect: dict[str, Any]) -> str:
         str(evidence.get("expected_status") if evidence.get("expected_status") is not None else ""),
         str(evidence.get("response_status") if evidence.get("response_status") is not None else ""),
         error_code,
+        _expected_error_code(evidence),
     ]
     digest = hashlib.sha1("|".join(parts).encode("utf-8")).hexdigest()[:16]
     return f"dfp-{digest}"
