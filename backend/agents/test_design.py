@@ -51,6 +51,8 @@ def _catalog_slice(profile: dict[str, Any]) -> dict[str, Any]:
         "target": profile["key"],
         "auth_header": profile.get("auth_header"),
         "auth_scheme": profile.get("auth_scheme"),
+        "auth_location": profile.get("auth_location"),
+        "auth_name": profile.get("auth_name"),
         "endpoints": [
             {
                 "method": e["method"],
@@ -58,7 +60,11 @@ def _catalog_slice(profile: dict[str, Any]) -> dict[str, Any]:
                 "auth": e.get("auth"),
                 "safe_mutating": e.get("safe_mutating", False),
                 "request_body": e.get("request_body"),
+                "request_body_required": e.get("request_body_required"),
                 "request_body_schema": e.get("request_body_schema"),
+                "request_content_type": e.get("request_content_type"),
+                "request_form_schema": e.get("request_form_schema"),
+                "parameters": e.get("parameters"),
                 "query_params": e.get("query_params"),
                 "success": e.get("success"),
                 "response_schema": e.get("response_schema"),

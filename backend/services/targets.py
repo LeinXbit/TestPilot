@@ -13,7 +13,7 @@ from sqlalchemy import select
 from backend.config import Settings, get_settings
 from backend.database.models import TestTarget
 from backend.database.session import session_scope
-from backend.schemas.target import TargetCreate, TargetUpdate
+from backend.schemas.target import TargetCreate, TargetUpdate, normalize_variables
 from backend.security.network import NetworkPolicyError, inspect_url, parse_http_url
 from backend.security.redaction import is_sensitive_key, mask_mapping, merge_masked_mapping
 from backend.security.secrets import decrypt_sensitive, encrypt_sensitive
@@ -25,7 +25,14 @@ from backend.services.target_access import (
     verify_configured_target,
 )
 from backend.services import target_inspector, target_probes
-from backend.targets.configurable import ConfigurableHttpAdapter, build_configured_adapter, load_openapi_document, parse_openapi_endpoints
+from backend.targets.configurable import (
+    ConfigurableHttpAdapter,
+    build_configured_adapter,
+    load_openapi_document,
+    load_postman_document,
+    parse_openapi_endpoints,
+    parse_postman_endpoints,
+)
 
 SECRET_KEYS = {"token", "api_key", "password"}
 
@@ -54,6 +61,24 @@ def _stored_headers(row: TestTarget) -> dict[str, Any]:
     return dict(decrypt_sensitive(dict(row.headers_json or {})))
 
 
+def _stored_variables(row: TestTarget) -> dict[str, Any]:
+    return dict(decrypt_sensitive(dict(getattr(row, "variables_json", None) or {})))
+
+
+def _import_endpoints(adapter_type: str, spec_url: str, settings: Settings, timeout_s: float, base_url: str, allow_write: bool) -> list[dict[str, Any]]:
+    if adapter_type == "postman":
+        doc = load_postman_document(spec_url, settings, timeout_s=timeout_s, target_base_url=base_url)
+        endpoints = parse_postman_endpoints(doc, allow_write=allow_write)
+        if not endpoints:
+            raise ValueError("Postman Collection 中没有可导入的接口")
+        return endpoints
+    doc = load_openapi_document(spec_url, settings, timeout_s=timeout_s, target_base_url=base_url)
+    endpoints = parse_openapi_endpoints(doc, allow_write=allow_write)
+    if not endpoints:
+        raise ValueError("OpenAPI 文档中没有可导入的接口")
+    return endpoints
+
+
 def serialize_target(row: TestTarget) -> dict[str, Any]:
     auth_config = _stored_auth(row)
     headers = _stored_headers(row)
@@ -69,6 +94,8 @@ def serialize_target(row: TestTarget) -> dict[str, Any]:
         "auth_config": _mask_auth(auth_config),
         "has_credentials": _has_credentials(auth_config),
         "headers": mask_mapping(headers),
+        "variables": mask_mapping(_stored_variables(row)),
+        "variable_count": len(_stored_variables(row)),
         "endpoints": list(row.endpoints_json or []),
         "endpoint_count": len(row.endpoints_json or []),
         "description": row.description,
@@ -95,13 +122,11 @@ def create_target(payload: TargetCreate, settings: Settings | None = None) -> di
     base_url = _validate_base_url(payload.base_url, settings)
     endpoints = [e.model_dump() for e in payload.endpoints] if payload.endpoints else []
     spec_url = (payload.spec_url or "").strip() or None
-    if payload.adapter_type == "openapi":
+    if payload.adapter_type in {"openapi", "postman"}:
         if not spec_url:
-            raise ValueError("OpenAPI 目标必须提供 spec_url（本地 OpenAPI JSON/YAML 路径或 URL）")
-        doc = load_openapi_document(spec_url, settings, timeout_s=payload.timeout_s, target_base_url=base_url)
-        endpoints = parse_openapi_endpoints(doc, allow_write=payload.allow_write)
-        if not endpoints:
-            raise ValueError("OpenAPI 文档中没有可导入的接口")
+            label = "Postman Collection" if payload.adapter_type == "postman" else "OpenAPI"
+            raise ValueError(f"{label} 目标必须提供 spec_url（本地 JSON 路径或 URL）")
+        endpoints = _import_endpoints(payload.adapter_type, spec_url, settings, payload.timeout_s, base_url, payload.allow_write)
     elif not endpoints:
         raise ValueError("HTTP 目标至少需要配置一个接口（method + path）")
     for ep in endpoints:
@@ -127,6 +152,7 @@ def create_target(payload: TargetCreate, settings: Settings | None = None) -> di
             auth_type=payload.auth_type,
             auth_config_json=encrypt_sensitive(dict(payload.auth_config or {})),
             headers_json=encrypt_sensitive(dict(payload.headers or {})),
+            variables_json=encrypt_sensitive(normalize_variables(payload.variables or {})),
             endpoints_json=endpoints,
             description=payload.description or "",
             environment=payload.environment,
@@ -156,6 +182,7 @@ def get_target(target_id: str, settings: Settings | None = None, *, raw: bool = 
             # Unmasked values for adapter resolution only; never returned by HTTP handlers.
             data["auth_config"] = _stored_auth(row)
             data["headers"] = _stored_headers(row)
+            data["variables"] = _stored_variables(row)
             data["authorized_scope"] = dict(row.authorized_scope_json) if row.authorized_scope_json else None
             return data
         return serialize_target(row)
@@ -191,6 +218,10 @@ def update_target(target_id: str, payload: TargetUpdate, settings: Settings | No
         if "headers" in data and data["headers"] is not None:
             merged_headers = merge_masked_mapping(dict(data["headers"]), _stored_headers(row))
             row.headers_json = encrypt_sensitive(merged_headers)
+        if "variables" in data and data["variables"] is not None:
+            incoming_variables = dict(data["variables"])
+            merged_variables = merge_masked_mapping(incoming_variables, _stored_variables(row)) if incoming_variables else {}
+            row.variables_json = encrypt_sensitive(normalize_variables(merged_variables))
         if "description" in data and data["description"] is not None:
             row.description = str(data["description"])
         if "environment" in data and data["environment"]:
@@ -211,15 +242,18 @@ def update_target(target_id: str, payload: TargetUpdate, settings: Settings | No
                     raise ValueError(str(exc)) from exc
         else:
             row.authorized_scope_json = None
-        # Re-import OpenAPI spec whenever type/spec/write scope changes.
-        if row.adapter_type == "openapi" and ({"spec_url", "adapter_type", "allow_write"} & set(data.keys())):
-            doc = load_openapi_document(
-                str(row.spec_url or ""),
+        # Re-import OpenAPI/Postman spec whenever type/spec/write scope changes.
+        if row.adapter_type in {"openapi", "postman"} and ({"spec_url", "adapter_type", "allow_write"} & set(data.keys())):
+            if not row.spec_url:
+                raise ValueError(f"{'Postman Collection' if row.adapter_type == 'postman' else 'OpenAPI'} 目标必须提供 spec_url")
+            row.endpoints_json = _import_endpoints(
+                row.adapter_type,
+                str(row.spec_url),
                 settings,
-                timeout_s=float(row.timeout_s or 10),
-                target_base_url=row.base_url,
+                float(row.timeout_s or 10),
+                row.base_url,
+                bool(row.allow_write),
             )
-            row.endpoints_json = parse_openapi_endpoints(doc, allow_write=row.allow_write)
         if row.adapter_type == "http" and not (row.endpoints_json or []):
             raise ValueError("HTTP 目标至少需要配置一个接口")
         session.flush()

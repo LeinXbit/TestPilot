@@ -61,12 +61,13 @@ class TestTarget(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     name: Mapped[str] = mapped_column(String(160))
-    adapter_type: Mapped[str] = mapped_column(String(40), default="http")  # openapi | http | gin_vue_admin | mock_shop
+    adapter_type: Mapped[str] = mapped_column(String(40), default="http")  # openapi | postman | http | gin_vue_admin | mock_shop
     base_url: Mapped[str] = mapped_column(String(500))
     spec_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     auth_type: Mapped[str] = mapped_column(String(20), default="none")  # none | bearer | basic | api_key
     auth_config_json: Mapped[dict] = mapped_column(JSON, default=dict)
     headers_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    variables_json: Mapped[dict] = mapped_column(JSON, default=dict)
     endpoints_json: Mapped[list] = mapped_column(JSON, default=list)
     description: Mapped[str] = mapped_column(Text, default="")
     environment: Mapped[str] = mapped_column(String(30), default="development")

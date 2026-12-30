@@ -178,6 +178,8 @@ export interface ConfiguredTarget {
   auth_config?: Record<string, unknown>;
   has_credentials?: boolean;
   headers?: Record<string, string>;
+  variables?: Record<string, string>;
+  variable_count?: number;
   endpoints?: EndpointSpec[];
   endpoint_count?: number;
   description?: string;
@@ -201,12 +203,13 @@ export interface TargetsResponse {
 
 export interface TargetCreateInput {
   name: string;
-  adapter_type: 'openapi' | 'http';
+  adapter_type: 'openapi' | 'postman' | 'http';
   base_url: string;
   spec_url?: string | null;
   auth_type?: 'none' | 'bearer' | 'basic' | 'api_key';
   auth_config?: Record<string, unknown>;
   headers?: Record<string, string>;
+  variables?: Record<string, string>;
   endpoints?: EndpointSpec[];
   description?: string;
   environment?: 'development' | 'testing' | 'staging' | 'production';

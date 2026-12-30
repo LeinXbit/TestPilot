@@ -84,17 +84,22 @@ def _redact_response(text: str) -> str:
 def _request_excerpt(request: dict) -> str:
     safe_params = redact_payload(request.get("params"))
     safe_json = redact_payload(request.get("json"))
+    safe_form = redact_payload(request.get("form"))
     # Embedded raw JSON strings (rare) also pass through pattern redaction.
     if isinstance(safe_params, str):
         safe_params = redact_secrets(safe_params)
     if isinstance(safe_json, str):
         safe_json = redact_secrets(safe_json)
+    if isinstance(safe_form, str):
+        safe_form = redact_secrets(safe_form)
     payload = {
         "method": request.get("method"),
         "path": redact_secrets(str(request.get("path") or "")),
         "headers": _redact_headers(request.get("headers") or {}),
+        "cookies": _redact_headers(request.get("cookies") or {}),
         "params": safe_params,
         "json": safe_json,
+        "form": safe_form,
     }
     return redact_secrets(json.dumps(payload, ensure_ascii=False, default=str))[:REQUEST_EXCERPT_LIMIT]
 
@@ -108,6 +113,8 @@ def _send_request(
     json_body: Any,
     record: dict,
     reset_url: str = "",
+    form_body: dict | None = None,
+    cookies: dict | None = None,
 ) -> tuple[httpx.Response | None, str | None]:
     """Send one HTTP request with bounded retry only when it was definitively not sent."""
     try:
@@ -121,12 +128,25 @@ def _send_request(
         for attempt in range(1, MAX_NOT_SENT_ATTEMPTS + 1):
             record["attempt"] = attempt
             try:
+                content_type = next(
+                    (str(v).lower() for k, v in (headers or {}).items() if str(k).lower() == "content-type"),
+                    "",
+                )
+                extra: dict[str, Any] = {"cookies": cookies or None}
+                if form_body is not None:
+                    if "multipart/form-data" in content_type:
+                        # Text fields only; binary file uploads are outside the deterministic MVP scope.
+                        extra["files"] = {str(k): (None, "" if v is None else str(v)) for k, v in form_body.items()}
+                    else:
+                        extra["data"] = form_body
+                else:
+                    extra["json"] = json_body
                 response = client.request(
                     method,
                     path,
                     headers=headers,
                     params=params,
-                    json=json_body,
+                    **extra,
                 )
                 record["request_state"] = "response_received"
                 record["duration_ms"] = round((time.perf_counter() - request_started) * 1000, 2)
@@ -209,6 +229,8 @@ def _run_case(case: dict) -> None:
                 request.get("json"),
                 record,
                 reset_url=RESET_URL,
+                form_body=request.get("form"),
+                cookies=request.get("cookies"),
             )
             record.pop("_case_elapsed_started", None)
             if response is None:
@@ -437,6 +459,8 @@ def _run_step_case(case: dict) -> None:
                     resolved_request.get("json"),
                     step_record,
                     reset_url=RESET_URL if not reset_done else "",
+                    form_body=resolved_request.get("form"),
+                    cookies=resolved_request.get("cookies"),
                 )
             reset_done = True
         except httpx.HTTPError as exc:

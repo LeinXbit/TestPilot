@@ -17,6 +17,8 @@ class TargetAdapter(ABC):
     description: str
     auth_scheme: str = "bearer"
     auth_header: str = "Authorization"
+    auth_location: str = "header"
+    auth_name: str = ""
 
     @property
     @abstractmethod
@@ -71,6 +73,8 @@ class TargetAdapter(ABC):
             "default_base_url": self.default_base_url,
             "auth_scheme": self.auth_scheme,
             "auth_header": self.auth_header,
+            "auth_location": getattr(self, "auth_location", "header"),
+            "auth_name": getattr(self, "auth_name", "") or self.auth_header,
             "endpoints": self.endpoints(settings),
             "error_codes": self.error_codes(settings),
             "fixtures": self.placeholder_catalog(settings),

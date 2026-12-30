@@ -28,7 +28,7 @@ def targets_endpoint() -> dict:
         "configured": configured,
         "default_target": None,
         "explicit_target_required": True,
-        "adapter_types": ["openapi", "http", "gin_vue_admin", "mock_shop"],
+        "adapter_types": ["openapi", "postman", "http", "gin_vue_admin", "mock_shop"],
     }
 
 

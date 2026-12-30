@@ -97,6 +97,11 @@ def _normalize_headers(case: dict[str, Any], auth_header: str, allowed_placehold
         request["headers"] = {}
         headers = {}
     auth_lower = (auth_header or "").lower()
+    if not auth_lower:
+        # Query/Cookie API key targets declare their credential location through fixtures;
+        # requests carry the placeholder in params/cookies rather than a header.
+        request["headers"] = headers
+        return actions
     # Mock Shop keeps raw token values in fixtures, so a bare {{token:alice}} needs the Bearer scheme.
     # Configured targets keep "Bearer xxx" inside the fixture value and must not be prefixed twice.
     needs_bearer_prefix = {"token:alice", "token:bob"} <= set(allowed_placeholders or set())
@@ -470,7 +475,9 @@ def _scenario_key(case: dict[str, Any]) -> str:
                     "path_params": {str(k): str(v) for k, v in (step_request.get("path_params") or {}).items()},
                     "params": step_request.get("params") or {},
                     "headers": {str(k).lower(): str(v).strip() for k, v in (step_request.get("headers") or {}).items()},
+                    "cookies": step_request.get("cookies") or {},
                     "json": step_request.get("json"),
+                    "form": step_request.get("form"),
                     "status_code": step_expected.get("status_code"),
                     "json_assertions": step_expected.get("json_assertions") or [],
                 }
@@ -486,7 +493,9 @@ def _scenario_key(case: dict[str, Any]) -> str:
         "path_params": path_params,
         "params": request.get("params") or {},
         "headers": headers,
+        "cookies": request.get("cookies") or {},
         "json": request.get("json"),
+        "form": request.get("form"),
         "status_code": expected.get("status_code"),
     }
     return json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
@@ -615,8 +624,38 @@ def _validate_request_shape(dumped: dict[str, Any], reasons: list[str]) -> None:
                     elif isinstance(item, str) and _contains_control_chars(item):
                         reasons.append(f"query parameter {name} contains control characters")
 
+    cookies = request.get("cookies")
+    if cookies is not None:
+        if not isinstance(cookies, dict):
+            reasons.append("request.cookies must be an object of cookie name -> string value")
+        else:
+            for name, value in cookies.items():
+                if not isinstance(name, str) or not name.strip():
+                    reasons.append(f"invalid cookie name: {name!r}")
+                elif _contains_control_chars(name):
+                    reasons.append(f"cookie name contains control characters: {name!r}")
+                if not isinstance(value, str):
+                    reasons.append(f"cookie {name} value must be a string")
+                elif _contains_control_chars(value):
+                    reasons.append(f"cookie {name} value contains control characters (CR/LF injection risk)")
+
+    form = request.get("form")
+    if form is not None:
+        if not isinstance(form, dict):
+            reasons.append("request.form must be an object of form field -> value")
+        else:
+            for name, value in form.items():
+                if not isinstance(name, str) or not name.strip():
+                    reasons.append(f"invalid form field name: {name!r}")
+                elif _contains_control_chars(name):
+                    reasons.append(f"form field name contains control characters: {name!r}")
+
+    if request.get("json") not in (None, {}) and form not in (None, {}):
+        reasons.append("request cannot contain both json and form bodies")
     if method in {"GET", "HEAD"} and request.get("json") not in (None, {}):
         reasons.append(f"{method} request must not send a JSON body")
+    if method in {"GET", "HEAD"} and form not in (None, {}):
+        reasons.append(f"{method} request must not send a form body")
 
 
 def _validate_error_assertions(
@@ -877,25 +916,52 @@ def _validate_contract_semantics(
     method = str(request.get("method") or "").upper()
     path = str(request.get("path") or "")
     expected_status = int(dumped["expected"].get("status_code") or 0)
-    body = request.get("json")
     headers = request.get("headers") or {}
     path_params = request.get("path_params") or {}
     params = request.get("params") or {}
+    request_content_type = str(contract.get("request_content_type") or "").lower()
+    form_contract = request_content_type in {"application/x-www-form-urlencoded", "multipart/form-data"} or isinstance(
+        contract.get("request_form_schema"), dict
+    )
+    form_body = request.get("form")
+    # For form-encoded endpoints the structured body is request.form; otherwise request.json.
+    body = form_body if form_contract else request.get("json")
 
     # Request body schema against catalog example/required fields.
-    contract_body = contract.get("request_body")
-    if method in {"POST", "PUT", "PATCH"} and isinstance(contract_body, dict) and contract_body:
-        if not isinstance(body, dict):
-            reasons.append(f"request body must be a JSON object with fields: {sorted(contract_body)}")
-        else:
-            required_fields = contract.get("request_body_required")
-            required_keys = list(required_fields) if isinstance(required_fields, list) else list(contract_body)
-            missing = [key for key in required_keys if key not in body]
-            if missing:
-                reasons.append(f"request body missing fields: {', '.join(missing)}")
-    elif method in {"POST", "PUT", "PATCH"} and contract_body is None and body not in (None, {}):
-        # Bodyless mutation endpoint (e.g. /cancel) must not send stray JSON.
-        reasons.append("endpoint expects no request body; remove request.json")
+    if form_contract:
+        contract_body = contract.get("request_body") if isinstance(contract.get("request_body"), dict) else {}
+        form_schema = contract.get("request_form_schema") if isinstance(contract.get("request_form_schema"), dict) else {}
+        documented_fields = list(contract_body or {}) or list(form_schema.get("fields") or form_schema.get("properties") or {})
+        if method in {"POST", "PUT", "PATCH"}:
+            if not isinstance(form_body, dict):
+                reasons.append(
+                    f"request.form must be an object with fields: {sorted(documented_fields)} for {request_content_type or 'form'} endpoints"
+                )
+                if request.get("json") not in (None, {}):
+                    reasons.append("form-encoded endpoint must use request.form, not request.json")
+            else:
+                required_fields = contract.get("request_body_required")
+                if not isinstance(required_fields, list) or not required_fields:
+                    required_fields = form_schema.get("required") if isinstance(form_schema.get("required"), list) else documented_fields
+                missing = [key for key in required_fields if key not in form_body]
+                if missing:
+                    reasons.append(f"request form missing fields: {', '.join(str(k) for k in missing)}")
+                if request.get("json") not in (None, {}):
+                    reasons.append("form-encoded endpoint must not send both json and form bodies")
+    else:
+        contract_body = contract.get("request_body")
+        if method in {"POST", "PUT", "PATCH"} and isinstance(contract_body, dict) and contract_body:
+            if not isinstance(body, dict):
+                reasons.append(f"request body must be a JSON object with fields: {sorted(contract_body)}")
+            else:
+                required_fields = contract.get("request_body_required")
+                required_keys = list(required_fields) if isinstance(required_fields, list) else list(contract_body)
+                missing = [key for key in required_keys if key not in body]
+                if missing:
+                    reasons.append(f"request body missing fields: {', '.join(missing)}")
+        elif method in {"POST", "PUT", "PATCH"} and contract_body is None and (body not in (None, {}) or form_body not in (None, {})):
+            # Bodyless mutation endpoint (e.g. /cancel) must not send stray JSON/form body.
+            reasons.append("endpoint expects no request body; remove request.json / request.form")
 
     # OpenAPI query parameter contract: required params must be present.
     query_contract = [q for q in (contract.get("query_params") or []) if isinstance(q, dict) and q.get("name")]

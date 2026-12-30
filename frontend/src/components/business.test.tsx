@@ -66,6 +66,15 @@ describe('TargetCards business components', () => {
     expect(buildAuthConfig({ ...EMPTY_FORM, auth_type: 'none' })).toEqual({});
     expect(buildAuthConfig({ ...EMPTY_FORM, auth_type: 'bearer', auth_token: '  tok  ' })).toEqual({ token: 'tok' });
     expect(buildAuthConfig({ ...EMPTY_FORM, auth_type: 'api_key', auth_api_key: '' })).toEqual({ api_key: undefined, header: 'X-API-Key' });
+    expect(
+      buildAuthConfig({
+        ...EMPTY_FORM,
+        auth_type: 'api_key',
+        auth_api_key: 'k',
+        auth_api_key_location: 'query',
+        auth_api_key_name: 'api_key',
+      }),
+    ).toEqual({ api_key: 'k', location: 'query', name: 'api_key' });
     expect(buildAuthConfig({ ...EMPTY_FORM, auth_type: 'basic', auth_username: 'u', auth_password: 'p' })).toEqual({ username: 'u', password: 'p' });
   });
 });

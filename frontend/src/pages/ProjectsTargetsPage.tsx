@@ -151,47 +151,48 @@ export function ProjectsTargetsPage() {
     setFormError('');
     if (!form.name.trim()) return setFormError('请填写目标名称');
     if (!form.base_url.trim()) return setFormError('请填写 base_url');
-    let payload: TargetCreateInput;
-    try {
-      if (form.adapter_type === 'openapi') {
-        if (!form.spec_url.trim()) return setFormError('OpenAPI 目标必须填写 spec_url');
-        payload = {
-          name: form.name.trim(),
-          adapter_type: 'openapi',
-          base_url: form.base_url.trim(),
-          spec_url: form.spec_url.trim(),
-          auth_type: form.auth_type,
-          auth_config: buildAuthConfig(form),
-          description: form.description.trim(),
-          environment: form.environment,
-          timeout_s: Number(form.timeout_s) || 15,
-          allow_write: form.allow_write,
-          authorized: form.authorized,
-        };
-      } else {
-        let endpoints: unknown;
-        try {
-          endpoints = JSON.parse(form.endpoints_text);
-        } catch {
-          return setFormError('Endpoints JSON 格式不正确');
+    let variables: Record<string, string> = {};
+    if (form.variables_text.trim()) {
+      try {
+        const parsedVariables = JSON.parse(form.variables_text);
+        if (!parsedVariables || typeof parsedVariables !== 'object' || Array.isArray(parsedVariables)) {
+          return setFormError('目标变量必须是 JSON 对象（字符串 -> 字符串）');
         }
-        if (!Array.isArray(endpoints) || endpoints.length === 0) return setFormError('HTTP 目标至少需要一个 endpoint');
-        payload = {
-          name: form.name.trim(),
-          adapter_type: 'http',
-          base_url: form.base_url.trim(),
-          auth_type: form.auth_type,
-          auth_config: buildAuthConfig(form),
-          endpoints: endpoints as TargetCreateInput['endpoints'],
-          description: form.description.trim(),
-          environment: form.environment,
-          timeout_s: Number(form.timeout_s) || 15,
-          allow_write: form.allow_write,
-          authorized: form.authorized,
-        };
+        variables = Object.fromEntries(
+          Object.entries(parsedVariables as Record<string, unknown>).map(([key, value]) => [key, value == null ? '' : String(value)]),
+        );
+      } catch {
+        return setFormError('目标变量 JSON 格式不正确');
       }
-    } catch {
-      return setFormError('表单内容不完整');
+    }
+    const basePayload: TargetCreateInput = {
+      name: form.name.trim(),
+      adapter_type: form.adapter_type,
+      base_url: form.base_url.trim(),
+      auth_type: form.auth_type,
+      auth_config: buildAuthConfig(form),
+      variables,
+      description: form.description.trim(),
+      environment: form.environment,
+      timeout_s: Number(form.timeout_s) || 15,
+      allow_write: form.allow_write,
+      authorized: form.authorized,
+    };
+    let payload: TargetCreateInput;
+    if (form.adapter_type === 'http') {
+      let endpoints: unknown;
+      try {
+        endpoints = JSON.parse(form.endpoints_text);
+      } catch {
+        return setFormError('Endpoints JSON 格式不正确');
+      }
+      if (!Array.isArray(endpoints) || endpoints.length === 0) return setFormError('HTTP 目标至少需要一个 endpoint');
+      payload = { ...basePayload, endpoints: endpoints as TargetCreateInput['endpoints'] };
+    } else {
+      if (!form.spec_url.trim()) {
+        return setFormError(form.adapter_type === 'postman' ? 'Postman Collection 目标必须填写 Collection JSON 路径或 URL' : 'OpenAPI 目标必须填写 spec_url');
+      }
+      payload = { ...basePayload, spec_url: form.spec_url.trim() };
     }
     createMutation.mutate(payload, { onError: (error) => setFormError(describeError(error)) });
   };
@@ -457,9 +458,10 @@ export function ProjectsTargetsPage() {
             <Field label="适配器类型" required>
               <Select
                 value={form.adapter_type}
-                onChange={(value) => setForm({ ...form, adapter_type: value as 'openapi' | 'http' })}
+                onChange={(value) => setForm({ ...form, adapter_type: value as 'openapi' | 'postman' | 'http' })}
                 options={[
                   { value: 'openapi', label: 'OpenAPI (自动导入接口)' },
+                  { value: 'postman', label: 'Postman Collection v2.1' },
                   { value: 'http', label: 'HTTP (手工接口目录)' },
                 ]}
               />
@@ -479,9 +481,14 @@ export function ProjectsTargetsPage() {
             <Field label="Base URL" required className="full">
               <input type="url" value={form.base_url} onChange={(event) => setForm({ ...form, base_url: event.target.value })} placeholder="http://127.0.0.1:8010" />
             </Field>
-            {form.adapter_type === 'openapi' ? (
-              <Field label="OpenAPI 文档 URL / 服务端路径" required className="full" hint="支持 JSON / YAML 的 URL 或服务端本地文件路径">
-                <input type="text" value={form.spec_url} onChange={(event) => setForm({ ...form, spec_url: event.target.value })} placeholder="https://your-service.example/openapi.json" />
+            {form.adapter_type !== 'http' ? (
+              <Field
+                label={form.adapter_type === 'postman' ? 'Postman Collection JSON URL / 服务端路径' : 'OpenAPI 文档 URL / 服务端路径'}
+                required
+                className="full"
+                hint={form.adapter_type === 'postman' ? '支持 Postman Collection v2.1 JSON 的 URL 或服务端本地文件路径（沿用允许目录/符号链接/SSRF 安全限制）' : '支持 JSON / YAML 的 URL 或服务端本地文件路径'}
+              >
+                <input type="text" value={form.spec_url} onChange={(event) => setForm({ ...form, spec_url: event.target.value })} placeholder={form.adapter_type === 'postman' ? 'https://your-service.example/collection.json' : 'https://your-service.example/openapi.json'} />
               </Field>
             ) : (
               <Field label="Endpoints JSON" required className="full" hint='数组元素形如 {"method":"GET","path":"/health","description":"...","auth":"none"}'>
@@ -495,7 +502,7 @@ export function ProjectsTargetsPage() {
                 options={[
                   { value: 'none', label: '无需认证' },
                   { value: 'bearer', label: 'Bearer Token' },
-                  { value: 'api_key', label: 'API Key 请求头' },
+                  { value: 'api_key', label: 'API Key' },
                   { value: 'basic', label: 'Basic 认证' },
                 ]}
               />
@@ -509,9 +516,29 @@ export function ProjectsTargetsPage() {
               </Field>
             )}
             {form.auth_type === 'api_key' && (
-              <Field label="API key" className="full">
-                <input type="password" value={form.auth_api_key} onChange={(event) => setForm({ ...form, auth_api_key: event.target.value })} autoComplete="new-password" />
-              </Field>
+              <>
+                <Field label="API key 位置" className="full" hint="请求头 / 查询参数 / Cookie；执行器与 Agent 夹具目录会据此给出占位符位置">
+                  <Select
+                    value={form.auth_api_key_location}
+                    onChange={(value) => setForm({
+                      ...form,
+                      auth_api_key_location: value as TargetFormState['auth_api_key_location'],
+                      auth_api_key_name: value === 'header' ? 'X-API-Key' : 'api_key',
+                    })}
+                    options={[
+                      { value: 'header', label: '请求头 (Header)' },
+                      { value: 'query', label: '查询参数 (Query)' },
+                      { value: 'cookie', label: 'Cookie' },
+                    ]}
+                  />
+                </Field>
+                <Field label="API key 参数名" className="full" hint="例如 X-API-Key、api_key 或 session_id">
+                  <input type="text" value={form.auth_api_key_name} onChange={(event) => setForm({ ...form, auth_api_key_name: event.target.value })} autoComplete="off" />
+                </Field>
+                <Field label="API key" className="full" hint="凭据仅存储在本地数据库，接口返回时会脱敏">
+                  <input type="password" value={form.auth_api_key} onChange={(event) => setForm({ ...form, auth_api_key: event.target.value })} autoComplete="new-password" />
+                </Field>
+              </>
             )}
             {form.auth_type === 'basic' && (
               <>
@@ -523,6 +550,9 @@ export function ProjectsTargetsPage() {
                 </Field>
               </>
             )}
+            <Field label="目标变量（可选）" className="full" hint='JSON 对象，用例中通过 {{var:变量名}} 引用；名称匹配 [A-Za-z_][A-Za-z0-9_]*，值加密存储并按敏感名脱敏'>
+              <textarea rows={3} value={form.variables_text} onChange={(event) => setForm({ ...form, variables_text: event.target.value })} placeholder='{"tenant_id":"demo"}' style={{ fontFamily: 'var(--font-mono)', fontSize: 11 }} />
+            </Field>
             <Field label="描述" className="full">
               <input type="text" value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} placeholder="可选：目标用途与测试范围说明" />
             </Field>
@@ -536,7 +566,7 @@ export function ProjectsTargetsPage() {
             </label>
           </div>
           <InlineNotice tone="info">
-            保存前不会对目标执行任何请求。OpenAPI 导入会在服务端解析 spec 并生成接口白名单，生产环境禁止开启写操作。
+            保存前不会对目标执行任何请求。OpenAPI / Postman 导入会在服务端解析文档并生成接口白名单，生产环境禁止开启写操作。
           </InlineNotice>
         </div>
       </Modal>

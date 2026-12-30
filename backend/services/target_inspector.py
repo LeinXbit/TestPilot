@@ -6,7 +6,7 @@ from typing import Any, Callable
 
 from backend.config import Settings, get_settings
 from backend.services.target_access import TargetAccessError, verify_configured_target
-from backend.targets.configurable import build_configured_adapter, load_openapi_document
+from backend.targets.configurable import build_configured_adapter, load_openapi_document, load_postman_document, parse_postman_endpoints
 
 SECRET_KEYS = {"token", "api_key", "password"}
 
@@ -71,11 +71,19 @@ def inspect_target(
                     checks.append(_check("openapi", "OpenAPI 文档解析", "pass", f"解析成功，共 {ops} 个操作"))
                 except Exception as exc:  # noqa: BLE001
                     checks.append(_check("openapi", "OpenAPI 文档解析", "fail", str(exc)[:200]))
+            elif raw.get("adapter_type") == "postman":
+                try:
+                    doc = load_postman_document(str(raw.get("spec_url") or ""), settings, timeout_s=timeout_s, target_base_url=base_url)
+                    ops = len(parse_postman_endpoints(doc, allow_write=allow_write))
+                    checks.append(_check("postman", "Postman Collection 解析", "pass", f"解析成功，共 {ops} 个操作"))
+                except Exception as exc:  # noqa: BLE001
+                    checks.append(_check("postman", "Postman Collection 解析", "fail", str(exc)[:200]))
             if auth_type == "none":
                 checks.append(_check("auth", "身份认证", "pass", "目标声明无需鉴权"))
             else:
                 configured = any(bool(raw.get("auth_config", {}).get(k)) for k in SECRET_KEYS)
-                checks.append(_check("auth", "身份认证", "pass" if configured else "fail", "鉴权凭据已配置（执行器准备夹具时使用）" if configured else f"auth_type={auth_type} 但未配置凭据"))
+                auth_detail = str(raw.get("auth_config", {}).get("location") or "header")
+                checks.append(_check("auth", "身份认证", "pass" if configured else "fail", f"鉴权凭据已配置（位置 {auth_detail}，执行器准备夹具时使用）" if configured else f"auth_type={auth_type} 但未配置凭据"))
         checks.append(_check("safety", "测试范围与写操作", "fail" if (environment == "production" and allow_write) else ("warn" if allow_write else "pass"), "生产环境禁止写操作" if (environment == "production" and allow_write) else ("已允许写操作（请谨慎）" if allow_write else "只读/安全探测模式"), blocking=environment == "production" and allow_write))
     else:
         key = target_key or "mock_shop"

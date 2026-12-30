@@ -6,15 +6,18 @@ import { Badge, Button, StatusPill } from './ui';
 
 export interface TargetFormState {
   name: string;
-  adapter_type: 'openapi' | 'http';
+  adapter_type: 'openapi' | 'postman' | 'http';
   base_url: string;
   spec_url: string;
   auth_type: 'none' | 'bearer' | 'basic' | 'api_key';
   auth_token: string;
   auth_api_key: string;
+  auth_api_key_location: 'header' | 'query' | 'cookie';
+  auth_api_key_name: string;
   auth_username: string;
   auth_password: string;
   endpoints_text: string;
+  variables_text: string;
   description: string;
   environment: 'development' | 'testing' | 'staging' | 'production';
   timeout_s: string;
@@ -30,9 +33,12 @@ export const EMPTY_FORM: TargetFormState = {
   auth_type: 'none',
   auth_token: '',
   auth_api_key: '',
+  auth_api_key_location: 'header',
+  auth_api_key_name: 'X-API-Key',
   auth_username: '',
   auth_password: '',
   endpoints_text: '[{"method":"GET","path":"/health","description":"health probe","auth":"none"}]',
+  variables_text: '{}',
   description: '',
   environment: 'testing',
   timeout_s: '15',
@@ -42,7 +48,13 @@ export const EMPTY_FORM: TargetFormState = {
 
 export function buildAuthConfig(form: TargetFormState): Record<string, unknown> {
   if (form.auth_type === 'bearer' && form.auth_token.trim()) return { token: form.auth_token.trim() };
-  if (form.auth_type === 'api_key') return { api_key: form.auth_api_key.trim() || undefined, header: 'X-API-Key' };
+  if (form.auth_type === 'api_key') {
+    const name = form.auth_api_key_name.trim() || (form.auth_api_key_location === 'header' ? 'X-API-Key' : 'api_key');
+    if (form.auth_api_key_location === 'header') {
+      return { api_key: form.auth_api_key.trim() || undefined, header: name };
+    }
+    return { api_key: form.auth_api_key.trim() || undefined, location: form.auth_api_key_location, name };
+  }
   if (form.auth_type === 'basic') return { username: form.auth_username.trim(), password: form.auth_password };
   return {};
 }
@@ -179,8 +191,11 @@ export function ConfiguredTargetCard({
         <span className={`tag ${target.allow_write ? 'tone-warning' : ''}`}>{target.allow_write ? '允许写操作' : '只读'}</span>
         {target.spec_url && (
           <span className="tag" title={target.spec_url}>
-            已关联 OpenAPI
+            {target.adapter_type === 'postman' ? '已关联 Postman Collection' : '已关联 OpenAPI'}
           </span>
+        )}
+        {(target.variable_count ?? 0) > 0 && (
+          <span className="tag tone-info">{target.variable_count} 个变量</span>
         )}
       </div>
       {report && <TargetInspector report={report} />}

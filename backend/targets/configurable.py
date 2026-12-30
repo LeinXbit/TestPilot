@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -46,7 +47,7 @@ def _lexical_spec_roots(settings: Settings) -> list[Path]:
     return roots
 
 
-def _reject_symlinks_in_allowed_tree(raw_candidate: Path, settings: Settings, spec_url: str) -> None:
+def _reject_symlinks_in_allowed_tree(raw_candidate: Path, settings: Settings, spec_url: str, label: str = "OpenAPI") -> None:
     """Inspect the path before resolve() so a link is reported as a link, not merely
     as an out-of-root target after it has already been dereferenced."""
     candidate = Path(os.path.abspath(raw_candidate))
@@ -56,21 +57,21 @@ def _reject_symlinks_in_allowed_tree(raw_candidate: Path, settings: Settings, sp
             for part in candidate.relative_to(root).parts:
                 probe = probe / part
                 if probe.is_symlink():
-                    raise ValueError(f"OpenAPI 文档路径不允许包含符号链接：{spec_url}")
+                    raise ValueError(f"{label} 文档路径不允许包含符号链接：{spec_url}")
             return
 
 
-def _resolve_spec_location(spec_url: str, settings: Settings) -> Path | None:
+def _resolve_spec_location(spec_url: str, settings: Settings, label: str = "OpenAPI") -> Path | None:
     if not spec_url:
         return None
     if spec_url.startswith(("http://", "https://")):
         return None
     if "\x00" in spec_url:
-        raise ValueError("OpenAPI 文档路径包含非法字符")
+        raise ValueError(f"{label} 文档路径包含非法字符")
     raw_path = Path(spec_url)
     candidate = raw_path if raw_path.is_absolute() else (PROJECT_ROOT / raw_path)
     # Follow no symlinks: reject links by their configured-tree path before dereferencing.
-    _reject_symlinks_in_allowed_tree(candidate, settings, spec_url)
+    _reject_symlinks_in_allowed_tree(candidate, settings, spec_url, label)
     resolved = candidate.resolve(strict=False)
     roots = _allowed_spec_roots(settings)
     matched_root: Path | None = None
@@ -80,7 +81,7 @@ def _resolve_spec_location(spec_url: str, settings: Settings) -> Path | None:
             break
     if matched_root is None:
         raise ValueError(
-            "OpenAPI 本地文档只能从允许目录读取（OPENAPI_ALLOWED_DIRS，默认项目根目录）；"
+            f"{label} 本地文档只能从允许目录读取（OPENAPI_ALLOWED_DIRS，默认项目根目录）；"
             f"拒绝路径：{spec_url}"
         )
     # Reject symlinks anywhere under the allowed root so a link cannot escape the directory.
@@ -88,7 +89,7 @@ def _resolve_spec_location(spec_url: str, settings: Settings) -> Path | None:
     for part in resolved.relative_to(matched_root).parts:
         probe = probe / part
         if probe.is_symlink():
-            raise ValueError(f"OpenAPI 文档路径不允许包含符号链接：{spec_url}")
+            raise ValueError(f"{label} 文档路径不允许包含符号链接：{spec_url}")
     return resolved
 
 
@@ -101,7 +102,13 @@ def _effective_allowed_hosts(settings: Settings) -> set[str]:
         return set(settings.allowed_hosts)
 
 
-def _fetch_openapi_url(url: str, settings: Settings, timeout_s: float | None, target_base_url: str | None) -> str:
+def _fetch_openapi_url(
+    url: str,
+    settings: Settings,
+    timeout_s: float | None,
+    target_base_url: str | None,
+    label: str = "OpenAPI",
+) -> str:
     try:
         parsed, rows = inspect_url(url, allow_special=settings.target_allow_special_ips, label="spec_url")
     except NetworkPolicyError as exc:
@@ -116,7 +123,7 @@ def _fetch_openapi_url(url: str, settings: Settings, timeout_s: float | None, ta
                 same_origin = False
         if not same_origin and not host_in_allowlist(parsed, _effective_allowed_hosts(settings)):
             raise ValueError(
-                "spec_url 指向内网/回环地址，仅允许与目标 base_url 同源或在 allowed_target_hosts 白名单中的主机"
+                f"{label} spec_url 指向内网/回环地址，仅允许与目标 base_url 同源或在 allowed_target_hosts 白名单中的主机"
             )
     max_bytes = max(1024, int(settings.openapi_max_bytes))
     limit_s = min(float(timeout_s or 10.0), 15.0)
@@ -124,29 +131,29 @@ def _fetch_openapi_url(url: str, settings: Settings, timeout_s: float | None, ta
         with httpx.Client(timeout=limit_s, follow_redirects=False) as client:
             with client.stream("GET", url) as response:
                 if 300 <= response.status_code < 400:
-                    raise ValueError("spec_url 返回重定向，已按安全策略拒绝跟随")
+                    raise ValueError(f"{label} spec_url 返回重定向，已按安全策略拒绝跟随")
                 response.raise_for_status()
                 declared = response.headers.get("content-length")
                 if declared and declared.isdigit() and int(declared) > max_bytes:
-                    raise ValueError(f"OpenAPI 文档超过下载大小限制（{max_bytes} bytes）")
+                    raise ValueError(f"{label} 文档超过下载大小限制（{max_bytes} bytes）")
                 chunks: list[bytes] = []
                 total = 0
                 for chunk in response.iter_bytes():
                     total += len(chunk)
                     if total > max_bytes:
-                        raise ValueError(f"OpenAPI 文档超过下载大小限制（{max_bytes} bytes）")
+                        raise ValueError(f"{label} 文档超过下载大小限制（{max_bytes} bytes）")
                     chunks.append(chunk)
                 data = b"".join(chunks)
     except ValueError:
         raise
     except httpx.TimeoutException as exc:
-        raise ValueError(f"OpenAPI 文档下载超时：{limit_s}s") from exc
+        raise ValueError(f"{label} 文档下载超时：{limit_s}s") from exc
     except httpx.HTTPError as exc:
-        raise ValueError(f"OpenAPI 文档下载失败：{type(exc).__name__}: {str(exc)[:160]}") from exc
+        raise ValueError(f"{label} 文档下载失败：{type(exc).__name__}: {str(exc)[:160]}") from exc
     try:
         return data.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
-        raise ValueError("OpenAPI 文档不是有效的 UTF-8 文本") from exc
+        raise ValueError(f"{label} 文档不是有效的 UTF-8 文本") from exc
 
 
 def _load_yaml_no_aliases(text: str) -> Any:
@@ -174,6 +181,40 @@ def _load_yaml_no_aliases(text: str) -> Any:
         raise ValueError(f"YAML 解析失败：{exc}") from exc
 
 
+def _load_document_text(
+    spec_url: str,
+    settings: Settings,
+    timeout_s: float | None,
+    *,
+    target_base_url: str | None = None,
+    label: str = "OpenAPI",
+) -> str:
+    if not spec_url:
+        raise ValueError(f"{label} 目标需要 spec_url（文件路径或 URL）")
+    if spec_url.startswith(("http://", "https://")):
+        return _fetch_openapi_url(spec_url, settings, timeout_s, target_base_url, label=label)
+    path = _resolve_spec_location(spec_url, settings, label=label)
+    if path is None or not path.exists() or not path.is_file():
+        raise ValueError(f"{label} 文档不存在：{spec_url}")
+    max_bytes = max(1024, int(settings.openapi_max_bytes))
+    if path.stat().st_size > max_bytes:
+        raise ValueError(f"{label} 文档超过大小限制（{max_bytes} bytes）")
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{label} 文档不是有效的 UTF-8 文本") from exc
+
+
+def _parse_document_text(text: str, label: str = "OpenAPI") -> dict[str, Any]:
+    try:
+        doc = json.loads(text)
+    except json.JSONDecodeError:
+        doc = _load_yaml_no_aliases(text)
+    if not isinstance(doc, dict):
+        raise ValueError(f"{label} 文档根节点必须是 JSON/YAML 对象")
+    return doc
+
+
 def load_openapi_document(
     spec_url: str,
     settings: Settings | None = None,
@@ -183,43 +224,49 @@ def load_openapi_document(
 ) -> dict[str, Any]:
     """Load a Swagger/OpenAPI JSON (or YAML) document from an allowed file path or HTTP URL."""
     settings = settings or get_settings()
-    if not spec_url:
-        raise ValueError("OpenAPI 目标需要 spec_url（文件路径或 URL）")
-    if spec_url.startswith(("http://", "https://")):
-        text = _fetch_openapi_url(spec_url, settings, timeout_s, target_base_url)
-    else:
-        path = _resolve_spec_location(spec_url, settings)
-        if path is None or not path.exists() or not path.is_file():
-            raise ValueError(f"OpenAPI 文档不存在：{spec_url}")
-        max_bytes = max(1024, int(settings.openapi_max_bytes))
-        if path.stat().st_size > max_bytes:
-            raise ValueError(f"OpenAPI 文档超过大小限制（{max_bytes} bytes）")
-        try:
-            text = path.read_text(encoding="utf-8-sig")
-        except UnicodeDecodeError as exc:
-            raise ValueError("OpenAPI 文档不是有效的 UTF-8 文本") from exc
-    try:
-        doc = json.loads(text)
-    except json.JSONDecodeError:
-        doc = _load_yaml_no_aliases(text)
-    if not isinstance(doc, dict) or not (doc.get("paths") or doc.get("openapi") or doc.get("swagger")):
+    text = _load_document_text(spec_url, settings, timeout_s, target_base_url=target_base_url, label="OpenAPI")
+    doc = _parse_document_text(text, label="OpenAPI")
+    if not (doc.get("paths") or doc.get("openapi") or doc.get("swagger")):
         raise ValueError("文档不包含 OpenAPI/Swagger 的 paths 字段")
     return doc
 
 
-def _resolve_schema(node: Any, doc: dict[str, Any], depth: int = 0) -> dict[str, Any]:
-    if not isinstance(node, dict) or depth > 4:
+def load_postman_document(
+    spec_url: str,
+    settings: Settings | None = None,
+    timeout_s: float | None = None,
+    *,
+    target_base_url: str | None = None,
+) -> dict[str, Any]:
+    """Load a Postman Collection v2.x JSON document with the same path/URL safety rules."""
+    settings = settings or get_settings()
+    text = _load_document_text(spec_url, settings, timeout_s, target_base_url=target_base_url, label="Collection")
+    doc = _parse_document_text(text, label="Collection")
+    if not isinstance(doc.get("info"), dict) or not isinstance(doc.get("item"), list):
+        raise ValueError("文档不是有效的 Postman Collection v2.x（缺少 info/item）")
+    schema = str(doc["info"].get("schema") or "")
+    if schema and "getpostman.com" not in schema and "schema.getpostman.com" not in schema:
+        raise ValueError(f"不支持的 Postman Collection schema：{schema[:120]}")
+    return doc
+
+
+def _resolve_schema(node: Any, doc: dict[str, Any], depth: int = 0, _seen: frozenset[str] = frozenset()) -> dict[str, Any]:
+    if not isinstance(node, dict) or depth > 8:
         return {}
     if "$ref" in node:
         ref = str(node["$ref"])
-        parts = ref.lstrip("#/").split("/")
+        if not ref.startswith("#/"):
+            return {}
+        if ref in _seen:
+            return {"type": "object", "description": f"recursive $ref: {ref}"}
+        parts = [part.replace("~1", "/").replace("~0", "~") for part in ref[2:].split("/")]
         cur: Any = doc
         for part in parts:
             if isinstance(cur, dict):
                 cur = cur.get(part)
             else:
                 return {}
-        return _resolve_schema(cur, doc, depth + 1) if isinstance(cur, dict) else {}
+        return _resolve_schema(cur, doc, depth + 1, _seen | {ref}) if isinstance(cur, dict) else {}
     return node
 
 
@@ -259,58 +306,141 @@ def _example_from_schema(schema: Any, doc: dict[str, Any], depth: int = 0) -> An
     return "string"
 
 
-def _operation_request_schema(operation: dict[str, Any], doc: dict[str, Any]) -> dict[str, Any] | None:
+_JSON_MIMES = ("application/json", "application/*+json", "*/*")
+_FORM_MIMES = ("application/x-www-form-urlencoded", "multipart/form-data")
+
+
+def _request_body_payload(operation: dict[str, Any], doc: dict[str, Any]) -> dict[str, Any] | None:
+    """Extract request body content type, schema, example and required fields.
+
+    Supports OpenAPI 3.x requestBody content maps and Swagger 2.0 body/formData
+    parameters. JSON stays first priority to preserve existing contract output.
+    """
     body = operation.get("requestBody")
     if isinstance(body, dict):
         body = _resolve_schema(body, doc)
         content = body.get("content") or {}
-        for mime in ("application/json", "application/*+json", "*/*"):
-            if mime in content:
-                schema = content[mime].get("schema")
-                resolved = _resolve_schema(schema, doc)
-                return resolved if isinstance(resolved, dict) else {}
-        return {}
-    # Swagger 2.0: parameters in body
-    for param in operation.get("parameters") or []:
-        if isinstance(param, dict) and param.get("in") == "body":
-            resolved = _resolve_schema(param.get("schema"), doc)
-            return resolved if isinstance(resolved, dict) else {}
+        ordered = [mime for mime in _JSON_MIMES if mime in content]
+        ordered += [mime for mime in _FORM_MIMES if mime in content]
+        ordered += [mime for mime in content if mime not in ordered]
+        for mime in ordered:
+            media = content.get(mime)
+            if not isinstance(media, dict):
+                continue
+            schema = _resolve_schema(media.get("schema"), doc)
+            schema = schema if isinstance(schema, dict) else {}
+            example = media.get("example")
+            if example is None:
+                example = _example_from_schema(schema, doc)
+            return {
+                "content_type": str(mime).split(";", 1)[0].strip().lower(),
+                "schema": schema,
+                "example": example,
+                "required_fields": [str(name) for name in (schema.get("required") or []) if isinstance(name, str)],
+            }
+        return {"content_type": "", "schema": {}, "example": {}, "required_fields": []}
+
+    parameters = [
+        _resolve_schema(raw, doc)
+        for raw in [*(operation.get("parameters") or [])]
+        if isinstance(_resolve_schema(raw, doc), dict)
+    ]
+    body_param = next((param for param in parameters if param.get("in") == "body"), None)
+    form_params = [param for param in parameters if param.get("in") == "formData"]
+    consumes = operation.get("consumes") or doc.get("consumes") or []
+    if body_param is not None:
+        schema = _resolve_schema(body_param.get("schema"), doc)
+        schema = schema if isinstance(schema, dict) else {}
+        mime = next((str(m).split(";", 1)[0].strip().lower() for m in consumes if isinstance(m, str)), "application/json")
+        return {
+            "content_type": mime,
+            "schema": schema,
+            "example": _example_from_schema(schema, doc),
+            "required_fields": [str(name) for name in (schema.get("required") or []) if isinstance(name, str)],
+        }
+    if form_params:
+        props: dict[str, Any] = {}
+        required: list[str] = []
+        example: dict[str, Any] = {}
+        for param in form_params:
+            name = str(param.get("name") or "").strip()
+            if not name:
+                continue
+            schema = _resolve_schema(param.get("schema"), doc)
+            if not isinstance(schema, dict) or not schema:
+                schema = {"type": str(param.get("type") or "string")}
+            props[name] = schema
+            if param.get("required"):
+                required.append(name)
+            example[name] = _example_from_schema(schema, doc)
+        schema = {"type": "object", "properties": props, "required": required}
+        preferred = next((str(m).split(";", 1)[0].strip().lower() for m in consumes if isinstance(m, str)), "application/x-www-form-urlencoded")
+        if preferred not in _FORM_MIMES:
+            preferred = "application/x-www-form-urlencoded"
+        return {"content_type": preferred, "schema": schema, "example": example, "required_fields": required}
     return None
 
 
-def _operation_request_body(operation: dict[str, Any], doc: dict[str, Any]) -> dict[str, Any] | None:
-    schema = _operation_request_schema(operation, doc)
-    if schema is None:
+def _operation_request_schema(operation: dict[str, Any], doc: dict[str, Any]) -> dict[str, Any] | None:
+    payload = _request_body_payload(operation, doc)
+    if payload is None:
         return None
-    example = _example_from_schema(schema, doc)
-    return example if isinstance(example, dict) else ({} if schema is not None else None)
+    schema = payload.get("schema")
+    return schema if isinstance(schema, dict) else {}
+
+
+def _operation_request_body(operation: dict[str, Any], doc: dict[str, Any]) -> dict[str, Any] | None:
+    payload = _request_body_payload(operation, doc)
+    if payload is None:
+        return None
+    example = payload.get("example")
+    return example if isinstance(example, dict) else {}
 
 
 def _required_body_fields(operation: dict[str, Any], doc: dict[str, Any]) -> list[str]:
-    schema = _operation_request_schema(operation, doc)
-    if not isinstance(schema, dict):
-        return []
-    return [str(name) for name in (schema.get("required") or []) if isinstance(name, str)]
+    payload = _request_body_payload(operation, doc)
+    return list(payload.get("required_fields") or []) if payload else []
 
 
-def _query_parameters(path_item: dict[str, Any], operation: dict[str, Any], doc: dict[str, Any]) -> list[dict[str, Any]]:
-    merged: dict[str, dict[str, Any]] = {}
+def _collect_parameters(path_item: dict[str, Any], operation: dict[str, Any], doc: dict[str, Any]) -> list[dict[str, Any]]:
+    merged: dict[tuple[str, str], dict[str, Any]] = {}
     for raw in [*(path_item.get("parameters") or []), *(operation.get("parameters") or [])]:
         param = _resolve_schema(raw, doc)
-        if not isinstance(param, dict) or param.get("in") != "query":
+        if not isinstance(param, dict):
+            continue
+        location = str(param.get("in") or "").strip().lower()
+        if location not in {"path", "query", "header", "cookie"}:
             continue
         name = str(param.get("name") or "").strip()
         if not name:
             continue
         schema = _resolve_schema(param.get("schema"), doc)
+        if not isinstance(schema, dict) or not schema:
+            schema = {"type": str(param.get("type") or "string")}
         typ = schema.get("type") or ("array" if isinstance(schema.get("items"), dict) else "string")
-        merged[name] = {
+        if isinstance(typ, list):
+            typ = next((str(item) for item in typ if item != "null"), "string")
+        merged[(location, name)] = {
             "name": name,
-            "required": bool(param.get("required")),
+            "in": location,
+            "required": bool(param.get("required")) or location == "path",
             "type": str(typ),
             "description": str(param.get("description") or "")[:120],
         }
     return list(merged.values())
+
+
+def _query_parameters(path_item: dict[str, Any], operation: dict[str, Any], doc: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {
+            "name": param["name"],
+            "required": param["required"],
+            "type": param["type"],
+            "description": param["description"],
+        }
+        for param in _collect_parameters(path_item, operation, doc)
+        if param["in"] == "query"
+    ]
 
 
 def _compact_schema(node: Any, doc: dict[str, Any], depth: int = 0) -> dict[str, Any]:
@@ -502,7 +632,20 @@ def parse_openapi_endpoints(doc: dict[str, Any], *, allow_write: bool = False, m
             secured = bool(operation.get("security", path_security))
             responses = operation.get("responses") or {}
             success_code, success_desc, response_schema = _success_response(operation, doc)
-            query_params = _query_parameters(path_item, operation, doc)
+            parameters = _collect_parameters(path_item, operation, doc)
+            query_params = [
+                {
+                    "name": param["name"],
+                    "required": param["required"],
+                    "type": param["type"],
+                    "description": param["description"],
+                }
+                for param in parameters
+                if param["in"] == "query"
+            ]
+            request_payload = _request_body_payload(operation, doc)
+            request_schema = request_payload.get("schema") if request_payload else None
+            request_content_type = str(request_payload.get("content_type") or "") if request_payload else ""
             errors: list[dict[str, Any]] = []
             for code, resp in responses.items():
                 if str(code).startswith(("4", "5")):
@@ -519,15 +662,21 @@ def parse_openapi_endpoints(doc: dict[str, Any], *, allow_write: bool = False, m
                             errors.append(entry)
                     else:
                         errors.append({"http_status": http_status, "message": message})
-            request_schema = _operation_request_schema(operation, doc)
             endpoint: dict[str, Any] = {
                 "method": method.upper(),
                 "path": str(path),
                 "description": summary,
                 "auth": "required" if secured else "none",
                 "request_body": _operation_request_body(operation, doc),
-                "request_body_required": _required_body_fields(operation, doc),
-                "request_body_schema": _compact_schema(request_schema, doc) if isinstance(request_schema, dict) else None,
+                "request_body_required": list(request_payload.get("required_fields") or []) if request_payload else [],
+                "request_body_schema": _compact_schema(request_schema, doc) if isinstance(request_schema, dict) and request_schema else None,
+                "request_content_type": request_content_type,
+                "request_form_schema": (
+                    _compact_schema(request_schema, doc)
+                    if request_content_type in _FORM_MIMES and isinstance(request_schema, dict) and request_schema
+                    else None
+                ),
+                "parameters": parameters,
                 "query_params": query_params,
                 "success": f"{success_code or '2xx'}: {success_desc}",
                 "errors": errors[:12],
@@ -537,6 +686,226 @@ def parse_openapi_endpoints(doc: dict[str, Any], *, allow_write: bool = False, m
             if response_schema:
                 endpoint["response_schema"] = response_schema
             endpoints.append(endpoint)
+    return endpoints
+
+
+def _normalize_postman_path(raw_path: str) -> str:
+    path = str(raw_path or "").strip()
+    if not path:
+        path = "/"
+    if not path.startswith("/"):
+        path = "/" + path
+    # Postman uses :id path variables and may embed {{collectionVar}} segments.
+    segments: list[str] = []
+    for segment in path.split("/"):
+        if segment.startswith(":") and len(segment) > 1:
+            segments.append("{" + segment[1:] + "}")
+        elif segment.startswith("{{") and segment.endswith("}}") and len(segment) > 4:
+            segments.append("{" + segment[2:-2].strip() + "}")
+        else:
+            segments.append(segment)
+    return "/".join(segments) or "/"
+
+
+def _postman_raw_path(raw: str) -> str:
+    from urllib.parse import urlsplit
+
+    text = re.sub(r"^\{\{[^{}]+\}\}", "", str(raw or "").strip())
+    if text.startswith("//"):
+        text = "http:" + text
+    return urlsplit(text).path or "/"
+
+
+def _postman_url_parts(raw_url: Any) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
+    from urllib.parse import parse_qsl, urlsplit
+
+    query_entries: list[dict[str, Any]] = []
+    raw_url_text = raw_url.get("raw") if isinstance(raw_url, dict) and isinstance(raw_url.get("raw"), str) else None
+    if isinstance(raw_url, dict):
+        raw_path = ""
+        if isinstance(raw_url.get("path"), list):
+            pieces = []
+            for piece in raw_url["path"]:
+                if isinstance(piece, dict):
+                    pieces.append(str(piece.get("value") or ""))
+                elif piece is not None:
+                    pieces.append(str(piece))
+            raw_path = "/" + "/".join(pieces)
+        elif raw_url_text:
+            raw_path = _postman_raw_path(raw_url_text)
+        query_entries = [q for q in (raw_url.get("query") or []) if isinstance(q, dict) and not q.get("disabled")]
+        if not query_entries and raw_url_text:
+            query_entries = [
+                {"key": key, "value": value}
+                for key, value in parse_qsl(urlsplit(raw_url_text).query, keep_blank_values=True)
+            ]
+    elif isinstance(raw_url, str):
+        raw_path = _postman_raw_path(raw_url)
+        split = urlsplit(raw_url)
+        query_entries = [
+            {"key": key, "value": value}
+            for key, value in parse_qsl(split.query, keep_blank_values=True)
+        ]
+    else:
+        raw_path = "/"
+    path = _normalize_postman_path(raw_path)
+    parameters: list[dict[str, Any]] = []
+    for name in dict.fromkeys(re.findall(r"\{([^{}]+)\}", path)):
+        if "{{" in name or "}}" in name:
+            continue
+        parameters.append({"name": name, "in": "path", "required": True, "type": "string", "description": ""})
+    query_params: list[dict[str, Any]] = []
+    seen_query: set[str] = set()
+    for entry in query_entries:
+        name = str(entry.get("key") or "").strip()
+        if not name or name in seen_query:
+            continue
+        seen_query.add(name)
+        description = str(entry.get("description") or "")[:120]
+        info = {"name": name, "required": False, "type": "string", "description": description}
+        query_params.append(info)
+        parameters.append({**info, "in": "query"})
+    return path, parameters, query_params
+
+
+def _postman_request_body(request: dict[str, Any], request_headers: list[dict[str, Any]]) -> tuple[str, Any, dict[str, Any] | None]:
+    body = request.get("body")
+    if not isinstance(body, dict):
+        return "", None, None
+    mode = str(body.get("mode") or "").lower()
+    content_type = ""
+    for header in request_headers:
+        if str(header.get("key") or "").lower() == "content-type":
+            content_type = str(header.get("value") or "").split(";", 1)[0].strip().lower()
+    if mode == "raw":
+        raw = body.get("raw")
+        if not isinstance(raw, str) or not raw.strip():
+            return "", None, None
+        if not content_type:
+            try:
+                json.loads(raw)
+                content_type = "application/json"
+            except json.JSONDecodeError:
+                language = str((body.get("options") or {}).get("raw", {}).get("language") or "").lower()
+                content_type = "application/json" if language == "json" else "text/plain"
+        example: Any = {}
+        if "json" in content_type:
+            try:
+                parsed = json.loads(raw)
+                example = parsed if isinstance(parsed, dict) else {}
+            except json.JSONDecodeError:
+                example = {}
+        schema = None
+        if isinstance(example, dict) and example:
+            props = {key: {"type": "string"} for key in example}
+            schema = {"type": "object", "fields": list(example), "required": list(example), "properties": props}
+        return content_type, example, schema
+    if mode in {"urlencoded", "formdata"}:
+        fields = [entry for entry in (body.get(mode) or []) if isinstance(entry, dict) and not entry.get("disabled")]
+        example_form: dict[str, Any] = {}
+        props: dict[str, Any] = {}
+        required: list[str] = []
+        for entry in fields[:40]:
+            name = str(entry.get("key") or "").strip()
+            if not name:
+                continue
+            entry_type = str(entry.get("type") or "text")
+            value = entry.get("src") if entry_type == "file" else entry.get("value")
+            if isinstance(value, list):
+                value = value[0] if value else ""
+            example_form[name] = "" if value is None else (str(value) if not isinstance(value, str) else value)
+            props[name] = {"type": "string", **({"format": "binary"} if entry_type == "file" else {})}
+            required.append(name)
+        schema = {"type": "object", "fields": list(props), "required": required, "properties": props}
+        if mode == "formdata" or content_type == "multipart/form-data":
+            return "multipart/form-data", example_form, schema
+        return "application/x-www-form-urlencoded", example_form, schema
+    return "", None, None
+
+
+def parse_postman_endpoints(doc: dict[str, Any], *, allow_write: bool = False, max_operations: int = 30) -> list[dict[str, Any]]:
+    """Parse a Postman Collection v2.x document into the shared endpoint catalogue."""
+    collection_auth = doc.get("auth")
+    flattened: list[tuple[dict[str, Any], Any]] = []
+
+    def walk(items: Any, inherited_auth: Any) -> None:
+        if not isinstance(items, list):
+            return
+        for item in items:
+            if not isinstance(item, dict) or len(flattened) >= max_operations:
+                continue
+            if isinstance(item.get("item"), list):
+                walk(item["item"], item.get("auth", inherited_auth))
+                continue
+            if isinstance(item.get("request"), (dict, str)):
+                flattened.append((item, item.get("auth", inherited_auth)))
+
+    walk(doc.get("item") or [], collection_auth)
+    endpoints: list[dict[str, Any]] = []
+    for item, inherited_auth in flattened:
+        raw_request = item.get("request")
+        if isinstance(raw_request, str):
+            request: dict[str, Any] = {"method": "GET", "url": raw_request}
+        else:
+            request = raw_request if isinstance(raw_request, dict) else {}
+        method = str(request.get("method") or "GET").upper()
+        if method.lower() not in HTTP_METHODS:
+            continue
+        path, parameters, query_params = _postman_url_parts(request.get("url"))
+        header_entries = [h for h in (request.get("header") or []) if isinstance(h, dict) and not h.get("disabled")]
+        for header in header_entries[:20]:
+            name = str(header.get("key") or "").strip()
+            if not name:
+                continue
+            if name.lower() == "cookie":
+                for pair in str(header.get("value") or "").split(";"):
+                    cookie_name = pair.split("=", 1)[0].strip()
+                    if cookie_name:
+                        parameters.append({"name": cookie_name, "in": "cookie", "required": False, "type": "string", "description": "Cookie"})
+                continue
+            parameters.append({"name": name, "in": "header", "required": False, "type": "string", "description": str(header.get("value") or "")[:120]})
+        content_type, request_body, form_schema = _postman_request_body(request, header_entries)
+        auth = request.get("auth", inherited_auth)
+        auth_required = bool(isinstance(auth, dict) and str(auth.get("type") or "").lower() not in {"", "noauth"})
+        if not auth_required:
+            auth_required = any(str(h.get("key") or "").lower() in {"authorization", "x-api-key", "cookie"} for h in header_entries)
+        success_code = ""
+        errors: list[dict[str, Any]] = []
+        examples = item.get("response") or []
+        if isinstance(examples, list):
+            for example in examples[:12]:
+                if not isinstance(example, dict):
+                    continue
+                try:
+                    code = int(example.get("code") or 0)
+                except (TypeError, ValueError):
+                    code = 0
+                message = str(example.get("name") or example.get("status") or "")[:120]
+                if 200 <= code < 300 and not success_code:
+                    success_code = f"{code}: {message or 'success'}"
+                elif code >= 400:
+                    errors.append({"http_status": code, "message": message})
+        description = request.get("description") or item.get("description") or ""
+        if isinstance(description, dict):
+            description = description.get("content") or ""
+        endpoint: dict[str, Any] = {
+            "method": method,
+            "path": path,
+            "description": str(description or item.get("name") or f"{method} {path}")[:240],
+            "auth": "required" if auth_required else "none",
+            "request_body": request_body,
+            "request_body_required": list((form_schema or {}).get("required") or []) if isinstance(form_schema, dict) else [],
+            "request_body_schema": form_schema if content_type == "application/json" else None,
+            "request_content_type": content_type,
+            "request_form_schema": form_schema if content_type in _FORM_MIMES else None,
+            "parameters": parameters,
+            "query_params": query_params,
+            "success": success_code or "2xx: success",
+            "errors": errors[:12],
+            "idempotency_header": "",
+            "safe_mutating": method != "GET" and not allow_write,
+        }
+        endpoints.append(endpoint)
     return endpoints
 
 
@@ -550,20 +919,34 @@ class ConfigurableHttpAdapter(TargetAdapter):
         self.description = str(target.get("description") or "")
         self.auth_type = str(target.get("auth_type") or "none")
         self.auth_config = dict(target.get("auth_config_json") or target.get("auth_config") or {})
+        self.variables = {
+            str(key): str(value)
+            for key, value in dict(target.get("variables_json") or target.get("variables") or {}).items()
+            if value is not None
+        }
         self._base_url = str(target.get("base_url") or "").rstrip("/")
         self._endpoints_cache: list[dict[str, Any]] | None = None
+        self.auth_location = "header"
+        self.auth_name = ""
         if self.auth_type == "api_key":
+            location = str(self.auth_config.get("location") or "header").strip().lower()
+            self.auth_location = location if location in {"header", "query", "cookie"} else "header"
+            default_name = "X-API-Key" if self.auth_location == "header" else "api_key"
+            self.auth_name = str(self.auth_config.get("name") or self.auth_config.get("header") or default_name).strip() or default_name
             self.auth_scheme = "api_key"
-            self.auth_header = str(self.auth_config.get("header") or "X-API-Key")
+            self.auth_header = self.auth_name if self.auth_location == "header" else ""
         elif self.auth_type == "basic":
             self.auth_scheme = "basic"
             self.auth_header = "Authorization"
+            self.auth_name = "Authorization"
         elif self.auth_type == "bearer":
             self.auth_scheme = "bearer"
             self.auth_header = "Authorization"
+            self.auth_name = "Authorization"
         else:
             self.auth_scheme = "none"
             self.auth_header = ""
+            self.auth_name = ""
 
     @property
     def default_base_url(self) -> str:
@@ -602,24 +985,33 @@ class ConfigurableHttpAdapter(TargetAdapter):
         return []
 
     def placeholder_catalog(self, settings: Settings) -> list[dict[str, str]]:
+        items: list[dict[str, str]] = []
         if self.auth_type == "bearer":
-            return [
+            items += [
                 {"placeholder": "{{token:valid}}", "meaning": "有效 Bearer Token"},
                 {"placeholder": "{{token:invalid}}", "meaning": "无效 Bearer Token"},
             ]
-        if self.auth_type == "api_key":
-            return [
-                {"placeholder": "{{api_key:valid}}", "meaning": f"有效 API Key（请求头 {self.auth_header}）"},
-                {"placeholder": "{{api_key:invalid}}", "meaning": "无效 API Key"},
+        elif self.auth_type == "api_key":
+            if self.auth_location == "query":
+                meaning = f"有效 API Key（查询参数 {self.auth_name}，放入 request.params）"
+            elif self.auth_location == "cookie":
+                meaning = f"有效 API Key（Cookie {self.auth_name}，放入 request.cookies）"
+            else:
+                meaning = f"有效 API Key（请求头 {self.auth_name}）"
+            items += [
+                {"placeholder": "{{api_key:valid}}", "meaning": meaning},
+                {"placeholder": "{{api_key:invalid}}", "meaning": f"无效 API Key（{self.auth_location}: {self.auth_name}）"},
             ]
-        if self.auth_type == "basic":
-            return [
+        elif self.auth_type == "basic":
+            items += [
                 {"placeholder": "{{token:valid}}", "meaning": "有效 Basic 认证头值"},
                 {"placeholder": "{{username:valid}}", "meaning": "测试账号用户名"},
                 {"placeholder": "{{password:valid}}", "meaning": "测试账号密码"},
                 {"placeholder": "{{password:wrong}}", "meaning": "错误密码"},
             ]
-        return []
+        for name in sorted(self.variables):
+            items.append({"placeholder": "{{var:%s}}" % name, "meaning": f"目标变量 {name}（已在测试目标中配置）"})
+        return items
 
     def placeholder_aliases(self, settings: Settings) -> dict[str, str]:
         return {
@@ -653,6 +1045,8 @@ class ConfigurableHttpAdapter(TargetAdapter):
             mapping["token:valid"] = "Basic " + base64.b64encode(raw).decode()
         elif self.auth_type == "bearer" and token and not token.lower().startswith("bearer "):
             mapping["token:valid"] = f"Bearer {token}"
+        for name, value in self.variables.items():
+            mapping[f"var:{name}"] = value
         if not self.base_url_available(base_url):
             raise FixturePreparationError(f"target unreachable: {base_url}")
         return mapping
@@ -686,6 +1080,16 @@ class ConfigurableHttpAdapter(TargetAdapter):
             except Exception as exc:  # noqa: BLE001
                 return {"supported": True, "mode": "openapi_import", "available": False, "error": str(exc)[:300], "operations": 0, "selected": [], "verified": [], "missing": []}
         endpoints = self.endpoints(settings)
+        if adapter_type == "postman":
+            return {
+                "supported": True,
+                "mode": "postman_import",
+                "available": bool(endpoints),
+                "operations": len(endpoints),
+                "selected": [f"{e.get('method', 'GET')} {e.get('path', '')}" for e in endpoints],
+                "verified": [f"{e.get('method', 'GET')} {e.get('path', '')}" for e in endpoints],
+                "missing": [],
+            }
         return {
             "supported": True,
             "mode": "manual_http",

@@ -24,8 +24,10 @@ class RequestSpec(BaseModel):
     path: str
     path_params: dict[str, Any] | None = None
     headers: dict[str, str] = Field(default_factory=dict)
+    cookies: dict[str, str] | None = None
     params: dict[str, Any] | None = None
     body: Any = Field(default=None, alias="json")
+    form: dict[str, Any] | None = None
 
     @field_validator("method", mode="before")
     @classmethod
@@ -40,6 +42,17 @@ class RequestSpec(BaseModel):
             path = "/" + path
         return path
 
+    @field_validator("cookies", mode="before")
+    @classmethod
+    def _cookies(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, list):
+            return {}
+        if isinstance(value, dict):
+            return {str(k): str(v) for k, v in value.items() if v is not None}
+        return value
+
     @model_validator(mode="before")
     @classmethod
     def _aliases(cls, data: Any) -> Any:
@@ -47,6 +60,8 @@ class RequestSpec(BaseModel):
             data = dict(data)
             if "json" not in data and "body" in data:
                 data["json"] = data.pop("body")
+            if data.get("form") and data.get("json") in (None, {}):
+                data["json"] = None
             if isinstance(data.get("headers"), list):
                 data["headers"] = {}
             if not data.get("headers"):
@@ -54,6 +69,12 @@ class RequestSpec(BaseModel):
             if "path_params" not in data and isinstance(data.get("pathParams"), dict):
                 data["path_params"] = data["pathParams"]
         return data
+
+    @model_validator(mode="after")
+    def _single_body(self) -> "RequestSpec":
+        if self.body not in (None, {}) and self.form not in (None, {}):
+            raise ValueError("request cannot contain both json and form bodies")
+        return self
 
 
 class JsonAssertion(BaseModel):
