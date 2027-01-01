@@ -1009,6 +1009,17 @@ class ConfigurableHttpAdapter(TargetAdapter):
                 {"placeholder": "{{password:valid}}", "meaning": "测试账号密码"},
                 {"placeholder": "{{password:wrong}}", "meaning": "错误密码"},
             ]
+        # Login endpoints on real targets often coexist with Bearer/API-key protection.
+        # Advertise configured account fixtures whenever credentials are available.
+        existing = {item["placeholder"] for item in items}
+        cfg = self.auth_config
+        if str(cfg.get("username") or "").strip() and "{{username:valid}}" not in existing:
+            items.append({"placeholder": "{{username:valid}}", "meaning": "测试账号用户名（用于登录接口）"})
+        if str(cfg.get("password") or "").strip():
+            if "{{password:valid}}" not in existing:
+                items.append({"placeholder": "{{password:valid}}", "meaning": "测试账号密码（用于登录接口）"})
+            if "{{password:wrong}}" not in existing:
+                items.append({"placeholder": "{{password:wrong}}", "meaning": "错误密码（用于登录失败用例）"})
         for name in sorted(self.variables):
             items.append({"placeholder": "{{var:%s}}" % name, "meaning": f"目标变量 {name}（已在测试目标中配置）"})
         return items

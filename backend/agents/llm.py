@@ -436,7 +436,23 @@ class LLMClient:
                 try:
                     response, latency_ms = _complete(messages)
                 except Exception as exc:  # noqa: BLE001 - record and re-raise provider error
-                    gen.update(level="ERROR", status_message=f"{type(exc).__name__}: {exc}"[:500])
+                    message = str(exc)
+                    lowered = message.lower()
+                    gen.update(level="ERROR", status_message=f"{type(exc).__name__}: {message}"[:500])
+                    if "model" in lowered and any(
+                        marker in lowered
+                        for marker in (
+                            "does not exist",
+                            "not found",
+                            "not exist",
+                            "invalid model",
+                            "unknown model",
+                            "no such model",
+                        )
+                    ):
+                        raise LLMConfigurationError(
+                            f"模型配置不可用（{self.resolved.model}）：{message[:240]}"
+                        ) from exc
                     raise
                 raw = response.choices[0].message.content or ""
                 usage = getattr(response, "usage", None)

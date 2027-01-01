@@ -10,10 +10,12 @@ Extract:
 6. scenarios: concrete business scenarios (id SC-001...) covering normal paths, boundary/invalid input, authentication, permission/authorization, exceptions and state transitions. Each scenario has title, kind (normal | boundary | exception | authentication | permission | state_transition | security | normal), description, requirement_ids, rule_ids, transition_ids, api_operations, preconditions, steps (action/api_operation/expected_outcome), expected_outcomes, source_ref and confidence 0..1.
    - Use the documented `response_schema` and `errors` when describing expected outcomes; never invent fields, status codes or error codes.
    - Every functional requirement MUST have at least one scenario; every rule and every transition SHOULD be referenced by a scenario.
-   - For illegal state transitions create a dedicated scenario expecting rejection (e.g. 409 with documented error code).
+   - `requirement_ids` on every scenario MUST contain at least one requirement ID from the input requirements. If a behavior cannot be attributed to an input requirement, record it in `gaps` / `unmapped_requirements` instead of creating an out-of-scope scenario.
+   - Only create forbidden/illegal state-transition scenarios when the requirement text or API contract explicitly states that the transition is rejected. Never infer extra transition rules (for example, "done cannot roll back to todo") or rejection status codes that are not explicitly documented.
 
 Grounding rules:
 - Only reference requirement IDs from the input requirements and API operations from the input contract. Never invent IDs, endpoints or error codes.
+- For `provenance: "inferred"` rules or transitions, do NOT attach an invented HTTP status code or error_code; omit `expected_outcome` HTTP details or describe the uncertainty without inventing a status. Inferred behavior is advisory and must not be written as a hard rejection requirement.
 - If a requirement cannot be mapped to an API operation, leave its action links empty and list it in `unmapped_requirements` / `gaps` rather than guessing.
 - All generated rules/scenarios/transitions start with `confirmed: false`.
 - Keep output compact; return ONE valid JSON object matching the BusinessAnalysis schema with keys: summary, entities, relations, rules, transitions, actions, scenarios, unmapped_requirements, gaps.

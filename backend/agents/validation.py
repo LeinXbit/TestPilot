@@ -343,6 +343,30 @@ def _is_placeholder(value: Any) -> bool:
     return isinstance(value, str) and "{{" in value and "}}" in value
 
 
+def _is_login_endpoint(path: str, contract: dict[str, Any] | None = None) -> bool:
+    """Detect login endpoints without relying on hard-coded paths or a single framework."""
+    clean = str(path or "").split("?", 1)[0].rstrip("/")
+    if clean in _LOGIN_PATHS or clean.endswith("/login") or clean.endswith("/signin"):
+        return True
+    if isinstance(contract, dict):
+        form_schema = contract.get("request_form_schema")
+        if isinstance(form_schema, dict):
+            props = form_schema.get("properties") or form_schema.get("fields") or {}
+            fields: set[str] = set()
+            if isinstance(props, dict):
+                fields.update(str(k) for k in props)
+            elif isinstance(props, list):
+                fields.update(str(k) for k in props)
+            if {"username", "password"} <= fields:
+                return True
+        cbody = contract.get("request_body")
+        content_type = str(contract.get("request_content_type") or "").lower()
+        if "form" in content_type and isinstance(cbody, dict):
+            if {"username", "password"} <= set(str(k) for k in cbody):
+                return True
+    return False
+
+
 def _has_any_prefix(allowed_placeholders: set[str], prefix: str) -> bool:
     return any(key.startswith(prefix) for key in allowed_placeholders)
 
@@ -789,12 +813,28 @@ def _validate_success_assertions(
     )
 
 
-def _auth_uses_valid_credential(auth_value: str) -> bool:
+def _auth_uses_valid_credential(auth_value: str, auth_scheme: str = "") -> bool:
     """Best-effort deterministic check whether an Authorization value carries a valid credential."""
-    lower = auth_value.strip().lower()
+    raw = str(auth_value or "").strip()
+    lower = raw.lower()
     if not lower:
         return False
-    classic = list(_ANY_PLACEHOLDER_RE.finditer(auth_value))
+    scheme = str(auth_scheme or "").strip().lower()
+    expected_scheme = "bearer" if scheme in {"bearer", "jwt"} else ("basic" if scheme == "basic" else "")
+    if expected_scheme:
+        parts = raw.split(None, 1)
+        if len(parts) >= 2 and parts[0].lower() in {"bearer", "basic"}:
+            if parts[0].lower() != expected_scheme:
+                return False
+            if not parts[1].strip():
+                return False
+        elif len(parts) == 1 and parts[0].lower() == expected_scheme:
+            # Scheme with no credentials is malformed, not a valid credential.
+            return False
+        elif not _ANY_PLACEHOLDER_RE.fullmatch(raw):
+            # A bare credential without the expected scheme is malformed for this target.
+            return False
+    classic = list(_ANY_PLACEHOLDER_RE.finditer(raw))
     if classic:
         keys = [m.group(1) for m in classic]
         token_keys = [k.split(":", 1)[1] for k in keys if k.startswith("token:")]
@@ -842,7 +882,10 @@ def _step_token_actor(dumped: dict[str, Any], auth_value: str) -> str | None:
     for step in dumped.get("steps") or []:
         if str(step.get("step_id") or "") != ref_step:
             continue
-        body = (step.get("request") or {}).get("json") or {}
+        step_request = step.get("request") or {}
+        body = step_request.get("json")
+        if not isinstance(body, dict):
+            body = step_request.get("form") or {}
         username = str(body.get("username") or "").strip() if isinstance(body, dict) else ""
         user_match = re.search(r"\{\{\s*username:([A-Za-z0-9_-]+)\s*\}\}", username)
         if user_match:
@@ -1036,17 +1079,19 @@ def _validate_contract_semantics(
         documented_fields = list(contract_body or {}) or list(form_schema.get("fields") or form_schema.get("properties") or {})
         if method in {"POST", "PUT", "PATCH"}:
             if not isinstance(form_body, dict):
-                reasons.append(
-                    f"request.form must be an object with fields: {sorted(documented_fields)} for {request_content_type or 'form'} endpoints"
-                )
-                if request.get("json") not in (None, {}):
-                    reasons.append("form-encoded endpoint must use request.form, not request.json")
+                # A missing body is valid input for a 400/422 validation-error test.
+                if not (form_body is None and expected_status in {400, 422}):
+                    reasons.append(
+                        f"request.form must be an object with fields: {sorted(documented_fields)} for {request_content_type or 'form'} endpoints"
+                    )
+                    if request.get("json") not in (None, {}):
+                        reasons.append("form-encoded endpoint must use request.form, not request.json")
             else:
                 required_fields = contract.get("request_body_required")
                 if not isinstance(required_fields, list) or not required_fields:
                     required_fields = form_schema.get("required") if isinstance(form_schema.get("required"), list) else documented_fields
                 missing = [key for key in required_fields if key not in form_body]
-                if missing:
+                if missing and expected_status not in {400, 422}:
                     reasons.append(f"request form missing fields: {', '.join(str(k) for k in missing)}")
                 if request.get("json") not in (None, {}):
                     reasons.append("form-encoded endpoint must not send both json and form bodies")
@@ -1054,12 +1099,13 @@ def _validate_contract_semantics(
         contract_body = contract.get("request_body")
         if method in {"POST", "PUT", "PATCH"} and isinstance(contract_body, dict) and contract_body:
             if not isinstance(body, dict):
-                reasons.append(f"request body must be a JSON object with fields: {sorted(contract_body)}")
+                if not (body is None and expected_status in {400, 422}):
+                    reasons.append(f"request body must be a JSON object with fields: {sorted(contract_body)}")
             else:
                 required_fields = contract.get("request_body_required")
                 required_keys = list(required_fields) if isinstance(required_fields, list) else list(contract_body)
                 missing = [key for key in required_keys if key not in body]
-                if missing:
+                if missing and expected_status not in {400, 422}:
                     reasons.append(f"request body missing fields: {', '.join(missing)}")
         elif method in {"POST", "PUT", "PATCH"} and contract_body is None and (body not in (None, {}) or form_body not in (None, {})):
             # Bodyless mutation endpoint (e.g. /cancel) must not send stray JSON/form body.
@@ -1069,7 +1115,7 @@ def _validate_contract_semantics(
     query_contract = [q for q in (contract.get("query_params") or []) if isinstance(q, dict) and q.get("name")]
     if isinstance(params, dict):
         missing_query = [str(q["name"]) for q in query_contract if q.get("required") and str(q["name"]) not in params]
-        if missing_query:
+        if missing_query and expected_status not in {400, 422}:
             reasons.append(f"missing required query parameters: {', '.join(missing_query)}")
 
     # Path params must be scalar and free of control characters.
@@ -1127,14 +1173,16 @@ def _validate_contract_semantics(
             if not _is_placeholder(value):
                 reasons.append(f"path parameter {key} must use a fixture placeholder such as {{{{order:alice_paid}}}} (got {value!r})")
     if has_token_fixtures and auth_value and not _is_placeholder(auth_value):
-        reasons.append(f"auth header {auth_header} must use a fixture token placeholder such as {{{{token:alice}}}}")
-    if has_user_fixtures and path in _LOGIN_PATHS and isinstance(body, dict):
+        malformed_negative = expected_status == 401 and not _auth_uses_valid_credential(auth_value, auth_scheme)
+        if not malformed_negative:
+            reasons.append(f"auth header {auth_header} must use a fixture token placeholder such as {{{{token:alice}}}}")
+    if has_user_fixtures and _is_login_endpoint(path, contract) and isinstance(body, dict):
         for field in ("username", "password", "captcha", "captchaId", "captcha_id"):
             value = body.get(field)
             if not isinstance(value, str) or not value.strip() or _is_placeholder(value):
                 continue
             # A literal nonexistent username or wrong password is a valid negative-login input.
-            if path == "/api/login" and expected_status == 401 and field in {"username", "password"}:
+            if expected_status >= 400 and field in {"username", "password"}:
                 continue
             reasons.append(f"login field {field} must use a fixture placeholder (got {value!r})")
 
@@ -1203,17 +1251,38 @@ def _validate_contract_semantics(
                     reasons.append(f"endpoint requires auth header {auth_header} but the case expects success {expected_status}")
                 elif "{{token:invalid}}" in auth_value:
                     reasons.append("invalid token placeholder paired with a success expectation")
-            elif expected_status in {401, 403} and auth_value and "{{token:invalid}}" not in auth_value and not _is_placeholder(auth_value):
+            elif (
+                expected_status in {401, 403}
+                and auth_value
+                and "{{token:invalid}}" not in auth_value
+                and _auth_uses_valid_credential(auth_value, auth_scheme)
+                and not _is_placeholder(auth_value)
+            ):
                 reasons.append("negative auth case should omit the token or use {{token:invalid}}")
 
         # A 401 expectation cannot carry a valid credential: valid fixture/step tokens prove authentication.
         if expected_status == 401 and auth_value.strip():
-            if _auth_uses_valid_credential(auth_value):
+            if _auth_uses_valid_credential(auth_value, auth_scheme):
                 reasons.append("401 UNAUTHORIZED case must omit the auth header or use {{token:invalid}}; a valid token would be authenticated")
 
-    # Status code must be documented by the endpoint contract (when statuses are known).
+    # Status code must be documented by the endpoint contract (when statuses are known),
+    # except standard HTTP 4xx outcomes on explicit negative/auth/permission cases.
+    # Real FastAPI/OpenAPI specs often omit 401/404/409 while requirements and README
+    # documents still require them; blocking those makes negative testing impossible.
     allowed_statuses = _allowed_statuses(contract)
-    if allowed_statuses and expected_status not in allowed_statuses:
+    standard_negative_statuses = {400, 401, 403, 404, 409, 422}
+    negative_category = str(dumped.get("category") or "positive").lower() in {
+        "negative",
+        "boundary",
+        "auth",
+        "security",
+        "permission",
+    }
+    if (
+        allowed_statuses
+        and expected_status not in allowed_statuses
+        and not (negative_category and expected_status in standard_negative_statuses)
+    ):
         reasons.append(f"expected status {expected_status} is not documented for {method} {path}; allowed: {sorted(allowed_statuses)}")
 
     # Actor/ownership/state consistency for order fixtures (prevents bad cases masquerading as target bugs).

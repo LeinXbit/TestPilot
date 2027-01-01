@@ -100,9 +100,32 @@ def _case_has_negative_value(case: dict[str, Any]) -> bool:
     return False
 
 
+def _case_effective_status(case: dict[str, Any]) -> int:
+    """Return the case's rejection status, including assertions made inside multi-step cases.
+
+    Multi-step cases carry no top-level ``expected``; their status codes live on each
+    step. The first 4xx/5xx step is the rejection signal used by scenario coverage.
+    """
+    statuses: list[int] = []
+    expected = case.get("expected") or {}
+    if isinstance(expected, dict) and expected.get("status_code"):
+        statuses.append(int(expected.get("status_code") or 0))
+    for step in case.get("steps") or []:
+        if not isinstance(step, dict):
+            continue
+        step_expected = step.get("expected") or {}
+        if isinstance(step_expected, dict) and step_expected.get("status_code"):
+            statuses.append(int(step_expected.get("status_code") or 0))
+    for status in statuses:
+        if status >= 400:
+            return status
+    return statuses[-1] if statuses else 0
+
+
 def critical_scenario_gaps(
     business_analysis: dict[str, Any] | None,
     cases: list[dict[str, Any]],
+    requirements: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Deterministically detect uncovered rejection/negative business scenarios.
 
@@ -110,6 +133,10 @@ def critical_scenario_gaps(
     focuses on high-risk scenarios (exception/auth/permission/security/illegal state
     transitions and numeric rejection boundaries) so a suite cannot pass review with
     only happy-path cases.
+
+    Scenarios inferred from unstated behavior (``provenance == "inferred"``), or attached
+    to endpoints outside a requirement's actual case scope, are advisory only: they must
+    not veto an otherwise valid suite for a real third-party contract.
     """
     if not isinstance(business_analysis, dict):
         return []
@@ -117,7 +144,10 @@ def critical_scenario_gaps(
     if not scenarios:
         return []
     rule_by_id = {
-        str(r.get("id")): str(r.get("statement") or "")
+        str(r.get("id")): {
+            "statement": str(r.get("statement") or ""),
+            "provenance": str(r.get("provenance") or "").lower(),
+        }
         for r in (business_analysis.get("rules") or [])
         if isinstance(r, dict) and r.get("id")
     }
@@ -126,6 +156,13 @@ def critical_scenario_gaps(
         for t in (business_analysis.get("transitions") or [])
         if isinstance(t, dict) and t.get("id")
     }
+    known_req_ids: set[str] | None = None
+    if requirements is not None:
+        known_req_ids = {
+            str(r.get("req_key") or r.get("id") or "")
+            for r in requirements
+            if isinstance(r, dict) and (r.get("req_key") or r.get("id"))
+        }
     prepared_cases = []
     for case in cases:
         if not isinstance(case, dict):
@@ -136,10 +173,14 @@ def critical_scenario_gaps(
                 "requirements": {str(x) for x in (case.get("requirement_ids") or [])},
                 "ops": _case_operations(case),
                 "category": str(case.get("category") or "positive").lower(),
-                "status": int(((case.get("expected") or {}).get("status_code")) or 0),
+                "status": _case_effective_status(case),
                 "has_negative": _case_has_negative_value(case),
             }
         )
+    case_ops_by_requirement: dict[str, set[str]] = {}
+    for item in prepared_cases:
+        for rid in item["requirements"]:
+            case_ops_by_requirement.setdefault(rid, set()).update(item["ops"])
 
     allowed_categories = {
         "exception": {"negative", "boundary"},
@@ -155,6 +196,28 @@ def critical_scenario_gaps(
         kind = str(scenario.get("kind") or "normal").lower()
         if kind == "normal":
             continue
+        req_ids = {str(x) for x in (scenario.get("requirement_ids") or []) if str(x)}
+        if requirements is not None:
+            # Scenarios that cannot be tied to an input requirement are out of scope
+            # (the business prompt records those in gaps/unmapped_requirements).
+            if not req_ids or not (req_ids & (known_req_ids or set())):
+                continue
+        rule_ids = [str(x) for x in (scenario.get("rule_ids") or [])]
+        linked_rules = [rule_by_id[rid] for rid in rule_ids if rid in rule_by_id]
+        if linked_rules and all(rule["provenance"] == "inferred" for rule in linked_rules):
+            # Purely inferred rules (e.g. an assumed rollback-forbidden 409) must not
+            # become blocking coverage requirements.
+            continue
+        scenario_ops = _scenario_operations(scenario)
+        if requirements is not None and scenario_ops:
+            scoped_case_ops: set[str] = set()
+            for rid in req_ids:
+                scoped_case_ops.update(case_ops_by_requirement.get(rid, set()))
+            # If this requirement is exercised on other operations only (for example a
+            # single-endpoint smoke requirement), auto-derived scenarios on unrelated
+            # endpoints are advisory, not blocking.
+            if scoped_case_ops and not _ops_overlap(scoped_case_ops, scenario_ops):
+                continue
         own_text_parts = [
             str(scenario.get("title") or ""),
             str(scenario.get("description") or ""),
@@ -167,8 +230,8 @@ def critical_scenario_gaps(
                 )
         own_text = " ".join(own_text_parts)
         text_parts = list(own_text_parts)
-        for rid in scenario.get("rule_ids") or []:
-            text_parts.append(rule_by_id.get(str(rid), ""))
+        for rid in rule_ids:
+            text_parts.append(rule_by_id.get(rid, {}).get("statement", ""))
         base_text = " ".join(text_parts)
         for tid in scenario.get("transition_ids") or []:
             transition = transition_by_id.get(str(tid)) or {}
@@ -186,8 +249,7 @@ def critical_scenario_gaps(
             is_high_risk = bool(_REJECTION_4XX_RE.search(own_text))
         if not is_high_risk:
             continue
-        req_ids = {str(x) for x in (scenario.get("requirement_ids") or [])}
-        sc_ops = _scenario_operations(scenario)
+        sc_ops = scenario_ops
         matched = []
         for item in prepared_cases:
             if req_ids and not (item["requirements"] & req_ids):
@@ -340,7 +402,7 @@ def deterministic_review(
                     suggestion="修复被拒绝用例的路径/断言/占位符问题",
                 )
             )
-    gaps = critical_scenario_gaps(business_analysis, cases or []) if business_analysis else []
+    gaps = critical_scenario_gaps(business_analysis, cases or [], requirements=requirements) if business_analysis else []
     for gap in gaps[:6]:
         expected = f"，期望：{gap['expected']}" if gap.get("expected") else ""
         issues.append(

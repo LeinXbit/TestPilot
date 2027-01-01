@@ -331,7 +331,9 @@ def test_profile_connection(
                     models = [str(item.get("id")) for item in (data.get("data") or []) if isinstance(item, dict) and item.get("id")]
                     found = model in models if models else None
                     result.update(
-                        ok=True,
+                        # Connectivity alone is not a passing test when /models explicitly
+                        # proves the configured model is unavailable.
+                        ok=found is not False,
                         model_found=found,
                         available_models=models[:20],
                         detail=(
