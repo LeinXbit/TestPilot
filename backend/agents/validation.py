@@ -300,6 +300,13 @@ def _validate_assertion_types(
             if not isinstance(value, str) or value not in valid_types:
                 reasons.append(f"assertion {path} has invalid type value {value!r}")
                 continue
+            if documented_type and documented_type not in {"unknown", ""} and value != documented_type:
+                numeric_pair = {value, documented_type} == {"integer", "number"}
+                if not numeric_pair:
+                    reasons.append(
+                        f"assertion {path} type expects {value!r} but documented response type is {documented_type!r}"
+                    )
+                    continue
         if op not in {"eq", "ne", "in"}:
             continue
         enum = target.get("enum") if isinstance(target.get("enum"), list) else []
@@ -718,6 +725,27 @@ def _validate_error_assertions(
     endpoint_codes = _endpoint_error_codes(contract, preferred)
     allowed_codes = set(endpoint_codes) | {str(c) for c in (error_codes or [])}
     status = int(expected.get("status_code") or 0)
+
+    if status >= 400 and not preferred and not endpoint_codes and not allowed_codes:
+        # The OpenAPI contract declares an HTTP error status (e.g. FastAPI's default 422)
+        # without documenting any error body schema/code.  Generated assertions such as
+        # ``$.detail`` or ``$.error_code`` would be guesses that turn a correct 4xx into a
+        # false failure on targets with a custom error envelope.  Keep status/header
+        # checks and drop only those ungrounded error-body field assertions.
+        error_prefixes = ("$.error", "$.error_code", "$.detail", "$.message", "$.msg", "$.code", "$.errors")
+        kept: list[dict[str, Any]] = []
+        for assertion in assertions:
+            path = str(assertion.get("path") or "").strip()
+            if any(
+                path == prefix or path.startswith(prefix + ".") or path.startswith(prefix + "[")
+                for prefix in error_prefixes
+            ):
+                actions.append(f"removed undocumented error body assertion {path} for HTTP {status}")
+                continue
+            kept.append(assertion)
+        if len(kept) != len(assertions):
+            expected["json_assertions"] = kept
+            assertions = kept
 
     for assertion in assertions:
         path = str(assertion.get("path") or "")

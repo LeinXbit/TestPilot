@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from backend.agents.review import critical_scenario_gaps, deterministic_review
 from backend.agents.validation import validate_cases
+from backend.executor.fixtures import resolve_placeholders
 from backend.llm.management import ProfileTestInput, test_profile_connection as check_profile_connection
 from backend.schemas.target import EndpointSpec, TargetCreate
 from backend.services.targets import create_target
@@ -463,3 +464,101 @@ def test_model_profile_test_passes_when_model_found(monkeypatch):
     )
     assert result["model_found"] is True
     assert result["ok"] is True
+
+
+def test_resolve_placeholders_collapses_duplicate_bearer_prefix():
+    mapping = {
+        "token:valid": "Bearer eyJ.valid.token",
+        "token:invalid": "invalid.token.value",
+        "var:second_token": "Bearer eyJ.second.token",
+    }
+    assert resolve_placeholders("Bearer {{token:valid}}", mapping) == "Bearer eyJ.valid.token"
+    assert resolve_placeholders("{{token:valid}}", mapping) == "Bearer eyJ.valid.token"
+    assert resolve_placeholders("Bearer {{var:second_token}}", mapping) == "Bearer eyJ.second.token"
+    assert resolve_placeholders("Bearer {{token:invalid}}", mapping) == "Bearer invalid.token.value"
+
+
+def test_validator_strips_undocumented_error_body_assertions():
+    endpoint = {
+        "method": "POST",
+        "path": "/v1/auth/login",
+        "auth": "none",
+        "request_content_type": "application/x-www-form-urlencoded",
+        "request_form_schema": {
+            "type": "object",
+            "properties": {"username": {"type": "string"}, "password": {"type": "string"}},
+            "required": ["username", "password"],
+        },
+        "success": "200 {access_token, token_type}",
+        "errors": [{"status": 401, "description": "Unauthorized"}],
+    }
+    case = CaseSchema.model_validate(
+        {
+            "case_key": "TC-LOGIN-401",
+            "title": "wrong password returns 401",
+            "requirement_ids": ["REQ-001"],
+            "category": "auth",
+            "priority": "P1",
+            "preconditions": ["test account ready"],
+            "request": {
+                "method": "POST",
+                "path": "/v1/auth/login",
+                "headers": {},
+                "form": {"username": "{{username:valid}}", "password": "{{password:wrong}}"},
+            },
+            "expected": {
+                "status_code": 401,
+                "json_assertions": [
+                    {"path": "$.error_code", "op": "exists"},
+                    {"path": "$.detail", "op": "exists"},
+                ],
+            },
+        }
+    )
+    valid, rejected = validate_cases(
+        [case],
+        allowed_placeholders={"username:valid", "password:wrong"},
+        requirement_ids={"REQ-001"},
+        endpoints=[endpoint],
+    )
+    assert valid and not rejected, rejected
+    assert valid[0]["expected"]["json_assertions"] == []
+
+
+def test_validator_rejects_root_type_conflicting_with_documented_schema():
+    endpoint = {
+        "method": "GET",
+        "path": "/v1/projects",
+        "auth": "required",
+        "success": "200 {items, total, limit, offset}",
+        "response_schema": {"type": "object", "fields": ["items", "total", "limit", "offset"]},
+        "errors": [{"status": 422, "description": "Validation Error"}],
+    }
+    case = CaseSchema.model_validate(
+        {
+            "case_key": "TC-LIST-TYPE",
+            "title": "list projects root must not be asserted as array",
+            "requirement_ids": ["REQ-001"],
+            "category": "positive",
+            "priority": "P1",
+            "preconditions": ["test account ready"],
+            "request": {
+                "method": "GET",
+                "path": "/v1/projects",
+                "headers": {"Authorization": "Bearer {{token:valid}}"},
+            },
+            "expected": {
+                "status_code": 200,
+                "json_assertions": [{"path": "$", "op": "type", "value": "array"}],
+            },
+        }
+    )
+    valid, rejected = validate_cases(
+        [case],
+        allowed_placeholders={"token:valid"},
+        requirement_ids={"REQ-001"},
+        endpoints=[endpoint],
+        auth_scheme="bearer",
+    )
+    assert not valid and rejected
+    assert any("documented response type is 'object'" in " ".join(item["reasons"]) for item in rejected)

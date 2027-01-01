@@ -11,6 +11,7 @@ import httpx
 from backend.config import Settings, get_settings
 
 PLACEHOLDER_RE = re.compile(r"\{\{([a-zA-Z0-9_]+:[a-zA-Z0-9_]+)\}\}")
+_DUPLICATE_AUTH_SCHEME_RE = re.compile(r"^(\s*)(bearer|basic)\s+\2\s+", re.IGNORECASE)
 FIXTURES_PATH = Path(__file__).resolve().parents[2] / "mock_api" / "fixtures.json"
 
 
@@ -115,7 +116,17 @@ def resolve_placeholders(value: Any, mapping: dict[str, str]) -> Any:
                 raise FixtureError(f"unknown or unavailable placeholder: {{{{{key}}}}}")
             return mapping[key]
 
-        return PLACEHOLDER_RE.sub(_replace, value)
+        resolved = PLACEHOLDER_RE.sub(_replace, value)
+        if "{{" in value:
+            # Some targets expose token fixtures already prefixed with ``Bearer ``
+            # while generated cases commonly write ``Authorization: Bearer {{token:valid}}``.
+            # Collapse the resulting duplicate auth scheme instead of sending
+            # ``Bearer Bearer <token>`` to the target.
+            resolved = _DUPLICATE_AUTH_SCHEME_RE.sub(
+                lambda match: f"{match.group(1)}{match.group(2)} ",
+                resolved,
+            )
+        return resolved
     if isinstance(value, dict):
         return {k: resolve_placeholders(v, mapping) for k, v in value.items()}
     if isinstance(value, list):
