@@ -173,6 +173,8 @@ def test_positive_step_and_fixture_constraints_are_not_exception_scenarios():
     statements = [
         "必须使用上一步响应提取的ID，引用格式 {{steps.<step_id>.<变量名>}}",
         "不得使用未配置的 {{var:project_id}} 或 {{var:task_id}}",
+        "不得使用未配置的var:project_id或var:task_id",
+        "成功响应JSON包含非空access_token和token_type=bearer字段",
     ]
     for statement in statements:
         rule = BusinessRule(
@@ -182,6 +184,41 @@ def test_positive_step_and_fixture_constraints_are_not_exception_scenarios():
             provenance="requirement",
         )
         assert _scenario_kind_for_rule(rule) == "normal", statement
+    auth_rule = BusinessRule(
+        statement="系统应返回 HTTP 401 状态码。",
+        kind=_classify_rule("系统应返回 HTTP 401 状态码。"),
+        requirement_ids=["REQ-004"],
+        provenance="requirement",
+    )
+    assert _scenario_kind_for_rule(auth_rule) == "authentication"
+
+
+def test_gate_does_not_require_4xx_for_mislabeled_success_scenario():
+    requirements = [{"id": "NFR-001", "title": "登录成功响应"}]
+    business = {
+        "rules": [{"id": "BR-1", "statement": "成功响应JSON包含非空access_token和token_type=bearer字段", "provenance": "requirement"}],
+        "scenarios": [
+            {
+                "id": "SC-023",
+                "title": "成功响应JSON包含非空access_token和token_type=bearer字段",
+                "kind": "exception",
+                "requirement_ids": ["NFR-001"],
+                "rule_ids": ["BR-1"],
+                "api_operations": ["POST /v1/auth/login"],
+                "expected_outcomes": ["使用有效凭据登录，返回HTTP 200及正确令牌格式"],
+            }
+        ],
+    }
+    cases = [
+        {
+            "case_key": "TC-LOGIN-OK",
+            "requirement_ids": ["NFR-001"],
+            "category": "positive",
+            "request": {"method": "POST", "path": "/v1/auth/login", "form": {"username": "u", "password": "p"}},
+            "expected": {"status_code": 200},
+        }
+    ]
+    assert critical_scenario_gaps(business, cases, requirements=requirements) == []
 
 
 def test_gate_counts_4xx_inside_multistep_case():

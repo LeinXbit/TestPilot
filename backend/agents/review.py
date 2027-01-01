@@ -8,7 +8,14 @@ from backend.agents.prompts import load_prompt
 from backend.schemas.review import ReviewIssue, ReviewResult
 
 _HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
-_REJECTION_4XX_RE = re.compile(r"(?:返回|returns?|must\s+return)\s*(?:HTTP\s*)?4\d\d|error_code|INVALID_[A-Z_]+|<=|>=|负数|negative|非法|invalid|reject", re.I)
+_REJECTION_4XX_RE = re.compile(
+    r"(?:返回|returns?|must\s+return|HTTP)\s*(?:HTTP\s*)?(?:状态码\s*)?(?:为\s*)?4\d\d"
+    r"|error_code|INVALID_[A-Z_]+|<=|>=|负数|negative|非法|invalid|reject"
+    r"|拒绝|未认证|未登录|未授权|无权|越权|非本人|缺少\s*Authorization"
+    r"|不能(?:访问|创建|查询|操作|修改|删除)|无法访问|不允许"
+    r"|错误|失败|必填|重复注册|不存在|过短",
+    re.I,
+)
 _NEGATIVE_VALUE_RE = re.compile(r"负数|negative|小于\s*0|<\s*0", re.I)
 
 
@@ -230,14 +237,7 @@ def critical_scenario_gaps(
                 str(transition.get(k) or "") for k in ("expected_outcome", "guard", "from_state", "to_state", "action")
             )
         text = " ".join(text_parts)
-        is_high_risk = kind in {"exception", "authentication", "permission", "security"}
-        if kind == "state_transition":
-            # NFR/persistence scenarios are sometimes tagged as state_transition. Judge
-            # rejection risk by this scenario's own wording/outcomes, not unrelated rules
-            # or linked transitions that may describe other error branches.
-            is_high_risk = bool(_REJECTION_4XX_RE.search(own_text))
-        if kind == "boundary":
-            is_high_risk = bool(_REJECTION_4XX_RE.search(own_text))
+        is_high_risk = bool(_REJECTION_4XX_RE.search(own_text))
         if not is_high_risk:
             continue
         sc_ops = scenario_ops

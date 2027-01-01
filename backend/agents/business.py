@@ -362,23 +362,37 @@ def _transitions(
 
 
 def _scenario_kind_for_rule(rule: BusinessRule) -> str:
+    statement = str(rule.statement or "").strip()
     # Multi-step/test-authoring constraints such as "must extract IDs from the
-    # previous step" or "do not use unconfigured {{var:...}}" are positive flow
-    # composition rules, not API rejection scenarios.  Classifying them as
-    # exception/boundary would make the quality gate demand a unrelated 4xx case.
-    if any(marker in rule.statement for marker in ("{{steps.", "{{var:", "上一步", "引用格式")):
+    # previous step" or "do not use unconfigured var:project_id" are positive
+    # flow composition rules, not API rejection scenarios.
+    if any(marker in statement for marker in ("steps.", "var:project_id", "var:task_id", "上一步", "引用格式")):
         return "normal"
-    if rule.kind == "authorization":
-        if any(word in rule.statement for word in ("未认证", "未登录", "缺少", "无效", "401", "token")):
-            return "authentication"
+    if (
+        "401" in statement
+        or any(
+            word in statement
+            for word in (
+                "未登录", "未认证", "未授权", "缺少 Authorization", "缺少Authorization",
+                "无效令牌", "token:invalid", "password:wrong", "错误密码", "密码错误",
+            )
+        )
+    ):
+        return "authentication"
+    if "403" in statement or any(
+        word in statement for word in ("无权", "越权", "非本人", "不能访问其他用户", "无法访问非本人", "不能访问非本人", "不能在用户")
+    ):
         return "permission"
-    if rule.kind == "validation":
-        if any(word in rule.statement for word in ("正整数", "边界", "数量", "长度", "范围")):
-            return "boundary"
-        return "exception"
-    if rule.kind == "state_transition":
-        return "state_transition"
-    if any(word in rule.statement for word in _NEGATIVE_WORDS):
+    if any(word in statement for word in ("正整数", "负数", "边界", "小于0", "< 0")):
+        return "boundary"
+    if re.search(
+        r"(?:返回|returns?|HTTP)\s*(?:状态码\s*)?(?:为\s*)?(?:HTTP\s*)?4\d\d\b",
+        statement,
+        re.I,
+    ) or any(
+        word in statement
+        for word in ("非法", "无效", "过短", "重复注册", "必填", "不存在", "不允许", "拒绝")
+    ):
         return "exception"
     return "normal"
 
