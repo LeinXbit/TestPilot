@@ -362,6 +362,12 @@ def _transitions(
 
 
 def _scenario_kind_for_rule(rule: BusinessRule) -> str:
+    # Multi-step/test-authoring constraints such as "must extract IDs from the
+    # previous step" or "do not use unconfigured {{var:...}}" are positive flow
+    # composition rules, not API rejection scenarios.  Classifying them as
+    # exception/boundary would make the quality gate demand a unrelated 4xx case.
+    if any(marker in rule.statement for marker in ("{{steps.", "{{var:", "上一步", "引用格式")):
+        return "normal"
     if rule.kind == "authorization":
         if any(word in rule.statement for word in ("未认证", "未登录", "缺少", "无效", "401", "token")):
             return "authentication"

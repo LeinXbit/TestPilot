@@ -182,15 +182,6 @@ def critical_scenario_gaps(
         for rid in item["requirements"]:
             case_ops_by_requirement.setdefault(rid, set()).update(item["ops"])
 
-    allowed_categories = {
-        "exception": {"negative", "boundary"},
-        "boundary": {"negative", "boundary"},
-        "authentication": {"auth", "security", "negative", "boundary"},
-        "permission": {"permission", "security", "negative", "boundary"},
-        "security": {"security", "auth", "permission", "negative", "boundary"},
-        "state_transition": {"negative", "boundary"},
-        "normal": {"positive", "negative", "boundary", "auth", "permission", "security"},
-    }
     gaps: list[dict[str, Any]] = []
     for scenario in scenarios:
         kind = str(scenario.get("kind") or "normal").lower()
@@ -258,8 +249,10 @@ def critical_scenario_gaps(
                 continue
             if item["status"] < 400:
                 continue
-            if item["category"] not in allowed_categories.get(kind, {"negative", "boundary"}):
-                continue
+            # Any valid 4xx case that matches the scenario's requirement and API
+            # operations satisfies rejection coverage.  Category labels (auth,
+            # security, negative, boundary) vary across models; the effective 4xx
+            # status is the deterministic signal the gate should enforce.
             matched.append(item)
         reason = "" if matched else "没有覆盖该场景的 4xx 有效用例（类别/接口/需求需匹配）"
         if not reason and _NEGATIVE_VALUE_RE.search(base_text):

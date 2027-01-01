@@ -132,6 +132,58 @@ def test_gate_ignores_inferred_rule_scenarios():
     assert critical_scenario_gaps(business, cases, requirements=requirements) == []
 
 
+def test_gate_accepts_auth_category_4xx_for_auth_state_transition_scenario():
+    requirements = [{"id": "REQ-005", "title": "当前用户"}]
+    business = {
+        "rules": [
+            {
+                "id": "BR-1",
+                "statement": "有效令牌返回200，无效令牌返回401",
+                "provenance": "requirement",
+            }
+        ],
+        "scenarios": [
+            {
+                "id": "SC-023",
+                "title": "当前用户响应",
+                "kind": "state_transition",
+                "requirement_ids": ["REQ-005"],
+                "rule_ids": ["BR-1"],
+                "api_operations": ["GET /v1/auth/me"],
+                "expected_outcomes": ["有效令牌请求返回200及用户信息。", "无效令牌请求返回401。"],
+            }
+        ],
+    }
+    cases = [
+        {
+            "case_key": "TC-AUTH-401",
+            "requirement_ids": ["REQ-005"],
+            "category": "auth",
+            "request": {"method": "GET", "path": "/v1/auth/me"},
+            "expected": {"status_code": 401},
+        }
+    ]
+    assert critical_scenario_gaps(business, cases, requirements=requirements) == []
+
+
+def test_positive_step_and_fixture_constraints_are_not_exception_scenarios():
+    from backend.agents.business import _classify_rule, _scenario_kind_for_rule
+    from backend.schemas.business import BusinessRule
+
+    statements = [
+        "必须使用上一步响应提取的ID，引用格式 {{steps.<step_id>.<变量名>}}",
+        "不得使用未配置的 {{var:project_id}} 或 {{var:task_id}}",
+    ]
+    for statement in statements:
+        rule = BusinessRule(
+            statement=statement,
+            kind=_classify_rule(statement),
+            requirement_ids=["REQ-011"],
+            provenance="requirement",
+        )
+        assert _scenario_kind_for_rule(rule) == "normal", statement
+
+
 def test_gate_counts_4xx_inside_multistep_case():
     requirements = [{"id": "REQ-005", "title": "非法状态"}]
     business = {
