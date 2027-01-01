@@ -1105,6 +1105,28 @@ def _validate_contract_semantics(
         contract_body = contract.get("request_body") if isinstance(contract.get("request_body"), dict) else {}
         form_schema = contract.get("request_form_schema") if isinstance(contract.get("request_form_schema"), dict) else {}
         documented_fields = list(contract_body or {}) or list(form_schema.get("fields") or form_schema.get("properties") or {})
+        documented_names = {str(name) for name in documented_fields if str(name)}
+        # Models occasionally put login/register form fields into request.json even when
+        # the contract declares application/x-www-form-urlencoded.  For non-4xx cases
+        # carrying only documented form keys, move the payload to request.form instead of
+        # discarding an otherwise valid case.  Explicit 400/415/422 content-type tests
+        # are left untouched so wrong-encoding negative tests remain enforceable.
+        json_body = request.get("json")
+        if (
+            method in {"POST", "PUT", "PATCH"}
+            and documented_names
+            and isinstance(json_body, dict)
+            and json_body
+            and not (isinstance(form_body, dict) and form_body)
+            and expected_status not in {400, 415, 422}
+            and all(str(key) in documented_names for key, value in json_body.items() if value is not None)
+        ):
+            coerced_form = {str(key): value for key, value in json_body.items() if value is not None}
+            if coerced_form:
+                request["form"] = coerced_form
+                request["json"] = {}
+                form_body = coerced_form
+                body = form_body
         if method in {"POST", "PUT", "PATCH"}:
             if not isinstance(form_body, dict):
                 # A missing body is valid input for a 400/422 validation-error test.

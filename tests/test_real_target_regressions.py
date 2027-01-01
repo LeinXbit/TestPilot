@@ -525,6 +525,41 @@ def test_validator_strips_undocumented_error_body_assertions():
     assert valid[0]["expected"]["json_assertions"] == []
 
 
+def test_validator_normalizes_json_body_to_form_for_form_endpoints():
+    endpoint = {
+        "method": "POST",
+        "path": "/v1/auth/login",
+        "auth": "none",
+        "request_content_type": "application/x-www-form-urlencoded",
+        "request_form_schema": {
+            "type": "object",
+            "properties": {"username": {"type": "string"}, "password": {"type": "string"}},
+            "required": ["username", "password"],
+        },
+        "success": "200 {access_token, token_type}",
+        "errors": [{"status": 401, "description": "Unauthorized"}],
+    }
+    case = _schema_case(
+        key="TC-LOGIN-JSON-IN-FORM",
+        method="POST",
+        path="/v1/auth/login",
+        headers={},
+        json_body={"username": "{{username:valid}}", "password": "{{password:valid}}", "scope": None},
+        status=200,
+        category="positive",
+    )
+    case.expected.json_assertions = [{"path": "$.access_token", "op": "exists"}]
+    valid, rejected = validate_cases(
+        [case],
+        allowed_placeholders={"username:valid", "password:valid"},
+        requirement_ids={"REQ-001"},
+        endpoints=[endpoint],
+    )
+    assert valid and not rejected, rejected
+    assert valid[0]["request"]["form"] == {"username": "{{username:valid}}", "password": "{{password:valid}}"}
+    assert not valid[0]["request"].get("json")
+
+
 def test_validator_rejects_root_type_conflicting_with_documented_schema():
     endpoint = {
         "method": "GET",
