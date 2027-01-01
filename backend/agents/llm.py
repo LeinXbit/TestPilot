@@ -252,6 +252,11 @@ class LLMClient:
             "prompt": prompt,
             "stream": False,
             "format": "json",
+            # Structured agent output must be the JSON answer, not hidden reasoning.
+            # Thinking-capable local models (e.g. Qwen3.5) otherwise spend the whole
+            # num_predict budget in the separate `thinking` field and return an empty
+            # `response`, which breaks JSON schema validation.
+            "think": False,
             "keep_alive": self.resolved.keep_alive,
             "options": {
                 "temperature": self.resolved.temperature,

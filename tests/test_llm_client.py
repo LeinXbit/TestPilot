@@ -99,3 +99,44 @@ def test_missing_api_key_raises_clear_error():
     with pytest.raises(Exception) as exc_info:
         client.structured(node="unit_test", schema_cls=Answer, system_prompt="x", context={})
     assert "LLM_API_KEY" in str(exc_info.value)
+
+
+def test_ollama_generate_disables_thinking_for_structured_output(monkeypatch):
+    from backend.llm import ResolvedModel
+
+    captured: dict = {}
+
+    class _Response:
+        status_code = 200
+        text = "{}"
+
+        def json(self):
+            return {"response": '{"value": 1}', "prompt_eval_count": 3, "eval_count": 2}
+
+    class _HTTP:
+        def post(self, path, json=None):
+            captured["path"] = path
+            captured["payload"] = json
+            return _Response()
+
+    settings = Settings(llm_mode="api", llm_api_key="sk-test")
+    client = LLMClient(settings, task_id=None)
+    client.resolved = ResolvedModel(
+        role="default",
+        provider="ollama",
+        model="qwen3.5:4b",
+        base_url="http://127.0.0.1:11434",
+        api_key="",
+        temperature=0.1,
+        num_predict=128,
+        num_ctx=2048,
+        keep_alive="5m",
+        timeout_s=30.0,
+        profile="local",
+        source="test",
+    )
+    client._http = _HTTP()
+    client._ollama_generate("return json")
+    assert captured["path"] == "/api/generate"
+    assert captured["payload"]["think"] is False
+    assert captured["payload"]["format"] == "json"
