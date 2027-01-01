@@ -160,5 +160,5 @@ def analyze_defect(
         system_prompt=load_prompt("defect_v1.md"),
         prompt_name="defect_v1.md",
         context=context,
-        num_predict=320,
+        num_predict=600,
     )

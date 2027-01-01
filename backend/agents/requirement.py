@@ -108,7 +108,7 @@ def analyze_requirement(llm: LLMClient, requirement_text: str) -> LLMResult:
         system_prompt=load_prompt("requirement_v1.md"),
                 prompt_name="requirement_v1.md",
         context={"requirement_text": requirement_text},
-        num_predict=760,
+        num_predict=1000,
     )
 
 
@@ -137,7 +137,7 @@ def analyze_requirements(llm: LLMClient, requirement_text: str, max_chars: int |
                 system_prompt=load_prompt("requirement_v1.md"),
                 prompt_name="requirement_v1.md",
                 context={"requirement_text": text, "chunk": f"{index}/{len(sections)}"},
-                num_predict=720,
+                num_predict=1000,
             )
         except Exception as exc:  # noqa: BLE001 - keep processing other sections
             errors.append(f"section {index}: {exc}")

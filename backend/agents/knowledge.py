@@ -32,7 +32,7 @@ def plan_retrieval(llm: LLMClient, requirements: list[dict[str, Any]], target_ke
         system_prompt=load_prompt("knowledge_plan_v1.md"),
         prompt_name="knowledge_plan_v1.md",
         context={"requirements": compact},
-        num_predict=220,
+        num_predict=700,
     )
 
 
@@ -53,7 +53,7 @@ def grade_evidence(
         system_prompt=load_prompt("knowledge_grade_v1.md"),
         prompt_name="knowledge_grade_v1.md",
         context={"requirements": compact_reqs, "evidence_headings": compact_evidence},
-        num_predict=220,
+        num_predict=700,
     )
 
 

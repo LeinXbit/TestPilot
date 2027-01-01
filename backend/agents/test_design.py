@@ -271,7 +271,7 @@ def design_test_cases(
                 system_prompt=load_prompt("test_design_v1.md"),
             prompt_name="test_design_v1.md",
                 context=context,
-                num_predict=700,
+                num_predict=1400,
             )
         except Exception as exc:  # noqa: BLE001 - record and continue with remaining requirements
             outcome.errors.append(f"{req_id}: {exc}")

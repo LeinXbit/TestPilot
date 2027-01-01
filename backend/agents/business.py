@@ -808,7 +808,7 @@ def analyze_business(
         system_prompt=load_prompt("business_v1.md"),
         prompt_name="business_v1.md",
         context=context,
-        num_predict=2600,
+        num_predict=3400,
     )
 
 
